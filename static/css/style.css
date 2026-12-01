@@ -535,6 +535,17 @@ a:hover{color:var(--neo-coral);}
 .wa-history-results {
   border-bottom: 1px solid var(--neo-line);
 }
+.wa-chat-history-search {
+  flex: 0 0 auto;
+  font-size: 0.875rem;
+}
+.wa-chat-history-search summary {
+  cursor: pointer;
+}
+.wa-chat-history-results {
+  max-height: min(30vh, 240px);
+  overflow-y: auto;
+}
 .wa-history-result {
   display: block;
   padding: 10px 8px;

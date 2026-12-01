@@ -722,8 +722,18 @@ function registerRoutes(app, router) {
   router.post('/whatsapp/site-link/settings', (ctx) => {
     const back = '/whatsapp/site-link';
     const result = waSiteLink.configure(ctx.user.id, ctx.body);
-    if (result.error) return fail(ctx, result.error, back);
-    return ok(ctx, ctx.body.action === 'pause' ? '后台发送已暂停' : '设置已保存，后台发送已启动', back);
+    if (result.error) {
+      return ctx.res.send(pagesWa.siteLinkPage(ctx, {
+        error: result.error,
+        messages: ctx.body.message,
+        dailyLimit: ctx.body.daily_limit,
+        gapSeconds: ctx.body.gap_seconds,
+      }));
+    }
+    const success = ctx.body.action === 'pause' ? '后台发送已暂停'
+      : ctx.body.action === 'save_messages' ? '已保存 ' + result.count + ' 条营销信息'
+        : '已保存 ' + result.count + ' 条营销信息，后台发送已启动';
+    return ok(ctx, success, back);
   });
   router.post('/whatsapp/site-link', async (ctx) => {
     const back = '/whatsapp/site-link';
@@ -753,7 +763,7 @@ function registerRoutes(app, router) {
 
   router.post('/whatsapp/connect', async (ctx) => {
     const r = await wa.connect(ctx.user.id, { force: String(ctx.body.force || '') === '1' });
-    const msg = r.ok ? (r.msg || (r.reused ? '正在连接中，稍等二维码刷新' : '正在连接，请用手机扫码')) : (r.error || '连接失败');
+    const msg = r.ok ? (r.msg || '正在连接。已有登录态会自动恢复，需要关联时页面会显示二维码。') : (r.error || '连接失败');
     ok(ctx, msg, waBack(ctx));
   });
 
@@ -839,13 +849,18 @@ function registerRoutes(app, router) {
     ok(ctx, category ? '已手动标为新询盘' : '已清除手动分类，后续按业务数据自动判断', '/whatsapp/session?chat=' + chat.id);
   });
 
-  // 会话置顶：重要但暂时回不了的先置顶，列表里始终排在最前。
+  // 「全部」与「置顶」互斥，置顶状态变化后打开会话所在的页签。
   router.post('/whatsapp/chat/:id/pin', (ctx) => {
     const chat = visibleChat(ctx.params.id, ctx.user.id);
     if (!chat) return fail(ctx, '会话不存在或无权操作', '/whatsapp/session');
     const pin = String(ctx.body.pin || '') === '1';
+    const chatUrl = '/whatsapp/session?chat=' + chat.id;
     const back = String(ctx.body.back || '').trim();
-    const target = back.indexOf('/whatsapp/session') === 0 ? back : '/whatsapp/session?chat=' + chat.id;
+    const [backPath, backQuery] = back.split('?', 2);
+    const filter = new URLSearchParams(backQuery).get('filter') || 'all';
+    let target = backPath === '/whatsapp/session' ? back : chatUrl;
+    if (pin && filter === 'all') target = chatUrl + '&filter=pinned';
+    if (!pin && filter === 'pinned') target = chatUrl;
     const t = nowStr();
     run('UPDATE wa_chats SET pinned_at=?, updated_at=? WHERE id=?', pin ? t : '', t, chat.id);
     ok(ctx, pin ? '已置顶，稍后处理' : '已取消置顶', target);

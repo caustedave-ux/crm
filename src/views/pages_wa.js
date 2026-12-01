@@ -476,13 +476,15 @@ const HISTORY_PAGE_SIZE = 30;
 const CHAT_PAGE_SIZE = 100;
 const CHAT_IS_PINNED = "TRIM(COALESCE(c.pinned_at,'')) <> ''";
 const CHAT_FILTERS = {
+  all: `NOT (${CHAT_IS_PINNED})`,
   unread: 'c.unread > 0',
   unbound: 'c.customer_id IS NULL',
   bound: 'c.customer_id IS NOT NULL',
   pinned: CHAT_IS_PINNED,
 };
 
-function searchMessageHistory(userId, filter, keyword, offset, todayRange) {
+function searchMessageHistory(userId, filter, keyword, offset, todayRange, chatId) {
+  const scope = chatId ? 'c.id=?' : CHAT_FILTERS[filter];
   const pattern = '%' + keyword.replace(/[/%_]/g, '/$&') + '%';
   const dateFilter = todayRange ? 'AND m.from_me=0 AND m.ts>=? AND m.ts<?' : '';
   const textFilter = keyword ? "AND (m.text LIKE ? ESCAPE '/' OR m.translated LIKE ? ESCAPE '/' OR m.media_name LIKE ? ESCAPE '/')" : '';
@@ -491,11 +493,18 @@ function searchMessageHistory(userId, filter, keyword, offset, todayRange) {
     FROM wa_chats c
     JOIN wa_messages m ON m.account_id=c.account_id AND m.chat_jid=c.jid
     LEFT JOIN customers cu ON cu.id=c.customer_id AND cu.user_id=?
-    WHERE ${wa.visibleChatsSql()} AND ${CHAT_FILTERS[filter] || '1=1'}
+    WHERE ${wa.visibleChatsSql()} AND ${scope}
       ${dateFilter} ${textFilter}
     ORDER BY m.ts DESC, m.id DESC LIMIT ? OFFSET ?`,
-  userId, userId, userId, ...(todayRange || []), ...(keyword ? [pattern, pattern, pattern] : []),
+  userId, userId, userId, ...(chatId ? [chatId] : []), ...(todayRange || []),
+  ...(keyword ? [pattern, pattern, pattern] : []),
   HISTORY_PAGE_SIZE + 1, offset);
+}
+
+function messageSearchPage(value) {
+  const page = Number(value);
+  return Number.isSafeInteger(page) && page > 0
+    && page <= Math.floor(Number.MAX_SAFE_INTEGER / HISTORY_PAGE_SIZE) ? page : 1;
 }
 
 function historyPreview(message, keyword) {
@@ -542,90 +551,94 @@ function customerVerificationResultHtml({ number, country, type, valid, customer
       </section>` : ''}`;
 }
 
-function siteLinkPage(ctx) {
+function siteLinkPage(ctx, draft = {}) {
   const list = waSiteLink.preview(ctx.user.id, ctx.query.page);
+  const submitted = Array.isArray(draft.messages) ? draft.messages : [draft.messages];
+  const messageValues = draft.messages === undefined ? list.messages
+    : submitted.filter(message => typeof message === 'string');
+  const messages = messageValues.length ? messageValues : [''];
   const actions = '<a class="btn btn-sm btn-outline-secondary" href="/whatsapp/session">返回 WhatsApp</a>';
   const scheduled = !!list.job?.enabled;
   const enabled = list.online && list.remaining > 0 && !scheduled;
   const scheduleStatus = !scheduled ? '已暂停' : !list.online ? '等待 WhatsApp 连接'
     : !list.remaining ? '等待额度恢复' : !list.total ? '等待符合条件的会话' : '后台发送已启用';
-  const rows = list.chats.map(chat => `<tr>
-    <td><input type="checkbox" class="form-check-input wa-site-link-selection" name="chat_id" value="${Number(chat.id)}"
-      aria-label="选择 ${esc(chatLabel(chat))}" ${enabled ? '' : 'disabled'}></td>
-    <td><a href="/whatsapp/session?chat=${Number(chat.id)}">${esc(chatLabel(chat))}</a></td>
-    <td>${esc(chat.last_msg_at)}</td>
-  </tr>`).join('');
-  const pagination = list.pages > 1 ? `<nav aria-label="会话分页" class="d-flex align-items-center gap-3 mt-3">
-    ${list.page > 1 ? `<a href="?page=${list.page - 1}">上一页</a>` : ''}
-    <span>${list.page} / ${list.pages} 页</span>
-    ${list.page < list.pages ? `<a href="?page=${list.page + 1}">下一页</a>` : ''}
-  </nav>` : '';
-  const content = `
-    ${pageHead('发送独立站链接', '待绑定会话 · 最后聊天时间从旧到新', actions)}
-    ${card({ title: '消息预览', body: `
-      <textarea class="form-control" id="waSiteLinkMessage" name="message" form="waSiteLinkForm"
-        rows="4" maxlength="${waSiteLink.MESSAGE_LIMIT}" required aria-label="消息预览" aria-describedby="waSiteLinkMessageHelp">${esc(list.job?.message || waSiteLink.MESSAGE)}</textarea>
-      <p class="small text-muted mt-2 mb-0" id="waSiteLinkMessageHelp">可以修改正文和链接，发送时请保留一个 FOEVE 站内链接。</p>
-      <p class="small text-muted mt-2 mb-0">近 ${waSiteLink.RESEND_DAYS} 天发过 FOEVE 链接的会话不会列出。手动发送每批最多 ${waSiteLink.BATCH_LIMIT} 个，逐条间隔至少 ${waSiteLink.GAP_MS / 1000} 秒。</p>
-      ${list.online ? '' : '<p class="text-danger mb-0 mt-2">请先连接 WhatsApp。</p>'}` })}
-    <form action="/whatsapp/site-link" method="post" id="waSiteLinkForm">
-      ${card({ title: '后台发送', body: `
-        <p class="mb-2">${scheduleStatus} · 滚动 24 小时最多 ${list.dailyLimit} 个，剩余 ${list.remaining} 个</p>
-        ${list.job?.last_error ? '<p class="text-danger" role="status">' + esc(list.job.last_error) + '</p>' : ''}
-        <div class="row g-3 mb-3">
-          <div class="col-sm-6 col-lg-3">
-            <label class="form-label" for="waSiteDailyLimit">24 小时发送上限</label>
-            <input class="form-control" type="number" name="daily_limit" id="waSiteDailyLimit" min="1"
-              max="${waSiteLink.MAX_DAILY_LIMIT}" value="${list.job?.daily_limit ?? waSiteLink.DEFAULT_AUTO_LIMIT}">
-          </div>
-          <div class="col-sm-6 col-lg-3">
-            <label class="form-label" for="waSiteGap">发送间隔（秒）</label>
-            <input class="form-control" type="number" name="gap_seconds" id="waSiteGap" min="${waSiteLink.GAP_MS / 1000}"
-              max="${waSiteLink.MAX_GAP_SECONDS}" value="${list.job?.gap_seconds ?? waSiteLink.DEFAULT_AUTO_GAP}">
-          </div>
-        </div>
-        <p class="small text-muted">启动后，CRM 会按最后聊天时间从旧到新自动发送上方文案。</p>
-        <button class="btn btn-primary" type="submit" name="action" value="start" formaction="/whatsapp/site-link/settings">${scheduled ? '保存设置' : '保存并启动'}</button>
-        ${scheduled ? '<button class="btn btn-outline-secondary ms-2" type="submit" name="action" value="pause" formaction="/whatsapp/site-link/settings" formnovalidate>暂停</button>' : ''}
-      ` })}
-      ${card({ title: '可选会话（' + list.total + '）', body: rows ? `
-        <div class="table-responsive"><table class="table align-middle">
-          <thead><tr><th scope="col">选择</th><th scope="col">会话</th><th scope="col">最后聊天时间</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table></div>
-        <button type="submit" id="waSiteLinkManual" class="btn btn-outline-primary" ${enabled ? '' : 'disabled'}>向所选会话发送</button>
-        <span class="ms-2 small text-muted" role="status" id="waSiteLinkStatus"></span>
-      ${pagination}` : '<p class="mb-0 text-muted">暂无符合条件的待绑定会话。</p>' })}
-    </form>
-    <script>
-      (function () {
-        var message = document.getElementById('waSiteLinkMessage');
-        var draftKey = 'waSiteLinkDraft:${Number(ctx.user.id)}';
-        try {
-          var draft = sessionStorage.getItem(draftKey);
-          if (draft !== null) message.value = draft;
-        } catch (e) {}
-        message.addEventListener('input', function () {
-          try { sessionStorage.setItem(draftKey, message.value); } catch (e) {}
-        });
-        var form = document.getElementById('waSiteLinkForm');
-        var status = document.getElementById('waSiteLinkStatus');
-        var limit = ${Math.min(waSiteLink.BATCH_LIMIT, list.remaining)};
-        form.addEventListener('submit', function (event) {
-          if (event.submitter?.id !== 'waSiteLinkManual') return;
-          var checked = form.querySelectorAll('input[name="chat_id"]:checked').length;
-          if (!checked || checked > limit) {
-            event.preventDefault();
-            status.textContent = '请选择 1 至 ' + limit + ' 个会话。';
-            return;
-          }
-          event.submitter.disabled = true;
-          status.textContent = '正在逐条发送，请等待结果。';
-        });
-      })();
-    </script>
-  `;
-  return page({ title: '发送独立站链接', active: 'wa', user: ctx.user, content, flash: ctx.flash() });
+  const rows = list.chats.map(chat => '<tr>' +
+    '<td><input type="checkbox" class="form-check-input wa-site-link-selection" name="chat_id" value="' + Number(chat.id) +
+    '" aria-label="选择 ' + esc(chatLabel(chat)) + '"' + (enabled ? '' : ' disabled') + '></td>' +
+    '<td><a href="/whatsapp/session?chat=' + Number(chat.id) + '">' + esc(chatLabel(chat)) + '</a></td>' +
+    '<td>' + esc(chat.last_msg_at) + '</td></tr>').join('');
+  const messageCards = messages.map((message, index) => '<div class="wa-marketing-message card card-body p-3 mb-2" data-marketing-message>' +
+    '<label class="form-label" for="waMarketingMessage' + (index + 1) + '">营销信息 ' + (index + 1) + '</label>' +
+    '<textarea class="form-control" id="waMarketingMessage' + (index + 1) + '" name="message" form="waSiteLinkForm" rows="4" maxlength="' +
+    waSiteLink.MESSAGE_LIMIT + '" required aria-describedby="waSiteLinkMessageHelp">' + esc(message) + '</textarea>' +
+    '<button class="btn btn-sm btn-link text-danger align-self-start px-0" type="button" data-remove-marketing-message>删除这条</button></div>').join('');
+  const pagination = list.pages > 1 ? '<nav aria-label="会话分页" class="d-flex align-items-center gap-3 mt-3">' +
+    (list.page > 1 ? '<a href="/whatsapp/site-link?page=' + (list.page - 1) + '">上一页</a>' : '') +
+    '<span>' + list.page + ' / ' + list.pages + ' 页</span>' +
+    (list.page < list.pages ? '<a href="/whatsapp/site-link?page=' + (list.page + 1) + '">下一页</a>' : '') + '</nav>' : '';
+  const content = pageHead('信息营销', '待绑定会话 · 最后聊天时间从旧到新', actions) +
+    '<form action="/whatsapp/site-link" method="post" id="waSiteLinkForm">' +
+    card({ title: '营销信息', body:
+      (draft.error ? '<p class="alert alert-danger" role="alert">' + esc(draft.error) + '</p>' : '') +
+      '<div id="waMarketingMessages">' + messageCards + '</div>' +
+      '<button class="btn btn-sm btn-outline-primary mt-1" id="waAddMarketingMessage" type="button"><i class="bi bi-plus-lg me-1"></i>添加营销信息</button>' +
+      '<p class="small text-muted mt-2 mb-0" id="waSiteLinkMessageHelp">可以保存纯文字或带链接的信息。每位客户随机收到一条。</p>' +
+      '<p class="small text-muted mt-2 mb-0">近 ' + waSiteLink.RESEND_DAYS + ' 天发过营销信息或 FOEVE 链接的会话不会列出。手动发送每批最多 ' +
+      waSiteLink.BATCH_LIMIT + ' 个，逐条间隔至少 ' + waSiteLink.GAP_MS / 1000 + ' 秒。</p>' +
+      (list.online ? '' : '<p class="text-danger mb-0 mt-2">请先连接 WhatsApp。</p>') +
+      '<button class="btn btn-outline-primary mt-3" type="submit" name="action" value="save_messages" ' +
+      'formaction="/whatsapp/site-link/settings">保存营销信息</button>' }) +
+    card({ title: '后台发送', body:
+      '<p class="mb-2">' + scheduleStatus + ' · 滚动 24 小时最多 ' + list.dailyLimit + ' 个，剩余 ' + list.remaining + ' 个</p>' +
+      (list.job?.last_error ? '<p class="text-danger" role="status">' + esc(list.job.last_error) + '</p>' : '') +
+      '<div class="row g-3 mb-3"><div class="col-sm-6 col-lg-3">' +
+      '<label class="form-label" for="waSiteDailyLimit">24 小时发送上限</label>' +
+      '<input class="form-control" type="number" name="daily_limit" id="waSiteDailyLimit" min="1" max="' + waSiteLink.MAX_DAILY_LIMIT +
+      '" value="' + esc(draft.dailyLimit ?? list.job?.daily_limit ?? waSiteLink.DEFAULT_AUTO_LIMIT) + '"></div><div class="col-sm-6 col-lg-3">' +
+      '<label class="form-label" for="waSiteGap">发送间隔（秒）</label>' +
+      '<input class="form-control" type="number" name="gap_seconds" id="waSiteGap" min="' + waSiteLink.GAP_MS / 1000 +
+      '" max="' + waSiteLink.MAX_GAP_SECONDS + '" value="' + esc(draft.gapSeconds ?? list.job?.gap_seconds ?? waSiteLink.DEFAULT_AUTO_GAP) +
+      '"></div></div><p class="small text-muted">启动后，CRM 会按最后聊天时间从旧到新自动发送，每位客户随机收到一条营销信息。</p>' +
+      '<button class="btn btn-primary" type="submit" name="action" value="start" formaction="/whatsapp/site-link/settings">' +
+      (scheduled ? '保存设置' : '保存并启动') + '</button>' +
+      (scheduled ? '<button class="btn btn-outline-secondary ms-2" type="submit" name="action" value="pause" ' +
+        'formaction="/whatsapp/site-link/settings" formnovalidate>暂停</button>' : '') }) +
+    card({ title: '可选会话（' + list.total + '）', body: rows ?
+      '<div class="table-responsive"><table class="table align-middle"><thead><tr><th scope="col">选择</th>' +
+      '<th scope="col">会话</th><th scope="col">最后聊天时间</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<button type="submit" id="waSiteLinkManual" class="btn btn-outline-primary"' + (enabled ? '' : ' disabled') +
+      '>向所选会话发送</button><span class="ms-2 small text-muted" role="status" id="waSiteLinkStatus"></span>' + pagination :
+      '<p class="mb-0 text-muted">暂无符合条件的待绑定会话。</p>' }) +
+    '</form><script>(function () {' +
+      'var messageList=document.getElementById("waMarketingMessages");' +
+      'var addButton=document.getElementById("waAddMarketingMessage");' +
+      'var form=document.getElementById("waSiteLinkForm");' +
+      'var status=document.getElementById("waSiteLinkStatus");' +
+      'function updateLabels(){var items=messageList.querySelectorAll("[data-marketing-message]");' +
+        'items.forEach(function(item,index){var number=index+1;var label=item.querySelector("label");' +
+        'var textarea=item.querySelector("textarea");label.textContent="营销信息 "+number;' +
+        'label.htmlFor="waMarketingMessage"+number;textarea.id="waMarketingMessage"+number;' +
+        'item.querySelector("[data-remove-marketing-message]").disabled=items.length<=1;});}' +
+      'addButton.addEventListener("click",function(){var item=document.createElement("div");' +
+        'item.className="wa-marketing-message card card-body p-3 mb-2";item.setAttribute("data-marketing-message","");' +
+        'var label=document.createElement("label");label.className="form-label";' +
+        'var textarea=document.createElement("textarea");textarea.className="form-control";' +
+        'textarea.name="message";textarea.setAttribute("form","waSiteLinkForm");textarea.rows=4;' +
+        'textarea.maxLength=' + waSiteLink.MESSAGE_LIMIT + ';textarea.required=true;' +
+        'textarea.setAttribute("aria-describedby","waSiteLinkMessageHelp");' +
+        'var remove=document.createElement("button");remove.className="btn btn-sm btn-link text-danger align-self-start px-0";' +
+        'remove.type="button";remove.setAttribute("data-remove-marketing-message","");remove.textContent="删除这条";' +
+        'item.append(label,textarea,remove);messageList.appendChild(item);updateLabels();textarea.focus();});' +
+      'messageList.addEventListener("click",function(event){var remove=event.target.closest("[data-remove-marketing-message]");' +
+        'if(!remove||messageList.querySelectorAll("[data-marketing-message]").length<=1)return;' +
+        'remove.closest("[data-marketing-message]").remove();updateLabels();});updateLabels();' +
+      'var limit=' + Math.min(waSiteLink.BATCH_LIMIT, list.remaining) + ';' +
+      'form.addEventListener("submit",function(event){if(event.submitter?.id!=="waSiteLinkManual")return;' +
+        'var checked=form.querySelectorAll("input[name=chat_id]:checked").length;' +
+        'if(!checked||checked>limit){event.preventDefault();status.textContent="请选择 1 至 "+limit+" 个会话。";return;}' +
+        'event.submitter.disabled=true;status.textContent="正在逐条发送，请等待结果。";});' +
+    '})();</script>';
+  return page({ title: '信息营销', active: 'wa', user: ctx.user, content, flash: ctx.flash() });
 }
 
 function sessionPage(ctx) {
@@ -637,9 +650,7 @@ function sessionPage(ctx) {
   const metricParam = metric ? '&metric=' + metric : '';
   const requestedFilter = String(ctx.query.filter || '');
   const filter = ['all', 'unread', 'unbound', 'bound', 'pinned'].includes(requestedFilter) ? requestedFilter : 'all';
-  const requestedHistoryPage = Number(ctx.query.message_page || 1);
-  const historyPage = Number.isSafeInteger(requestedHistoryPage) && requestedHistoryPage > 0
-    && requestedHistoryPage <= Math.floor(Number.MAX_SAFE_INTEGER / HISTORY_PAGE_SIZE) ? requestedHistoryPage : 1;
+  const historyPage = messageSearchPage(ctx.query.message_page);
   const historyMatches = showHistory ? searchMessageHistory(ctx.user.id, filter, q,
     (historyPage - 1) * HISTORY_PAGE_SIZE, metric === 'messages' ? todayRange : null) : [];
   const requestedMessageId = Number(ctx.query.message || 0);
@@ -647,8 +658,9 @@ function sessionPage(ctx) {
   const stats = get(`SELECT COUNT(*) total,
       COALESCE(SUM(CASE WHEN COALESCE(c.unread,0)>0 THEN c.unread ELSE 0 END),0) unread_msgs,
       COALESCE(SUM(CASE WHEN c.customer_id IS NULL THEN 1 ELSE 0 END),0) unbound,
-      COALESCE(SUM(CASE WHEN COALESCE(c.pinned_at,'')<>'' THEN 1 ELSE 0 END),0) pinned
+      COALESCE(SUM(CASE WHEN ${CHAT_IS_PINNED} THEN 1 ELSE 0 END),0) pinned
     FROM wa_chats c WHERE ${baseWhere}`, ctx.user.id, ctx.user.id);
+  const unpinnedTotal = Number(stats.total) - Number(stats.pinned);
   const todayMessages = get(`SELECT COUNT(*) AS count FROM wa_messages m
     JOIN wa_chats c ON c.account_id=m.account_id AND c.jid=m.chat_jid
     WHERE ${baseWhere} AND m.from_me=0 AND m.ts>=? AND m.ts<?`, ctx.user.id, ctx.user.id, ...todayRange).count;
@@ -668,15 +680,13 @@ function sessionPage(ctx) {
     const like = '%' + q + '%';
     args.push(like, like, like, like, like);
   }
-  if (filter !== 'all') {
-    clauses.push(!q && (filter === 'bound' || filter === 'unbound')
-      ? `(${CHAT_FILTERS[filter]} OR ${CHAT_IS_PINNED})`
-      : CHAT_FILTERS[filter]);
-  }
+  clauses.push(!q && (filter === 'bound' || filter === 'unbound')
+    ? `(${CHAT_FILTERS[filter]} OR ${CHAT_IS_PINNED})`
+    : CHAT_FILTERS[filter]);
   const chatWhere = clauses.join(' AND ');
   let chatTotal = 0;
   if (metric !== 'messages') {
-    chatTotal = filter === 'all' && !q ? Number(metric === 'active' ? activeConversations : stats.total) : Number(get(`SELECT COUNT(*) AS total
+    chatTotal = filter === 'all' && !q && !metric ? unpinnedTotal : Number(get(`SELECT COUNT(*) AS total
     FROM wa_chats c LEFT JOIN customers cu ON cu.id=c.customer_id WHERE ${chatWhere}`, ...args).total);
   }
   const chatPageCount = Math.max(1, Math.ceil(chatTotal / CHAT_PAGE_SIZE));
@@ -736,6 +746,39 @@ function sessionPage(ctx) {
   let activeMessages = [];
   let pinnedMessages = [];
   if (active) {
+    const chatKeyword = String(ctx.query.chat_q || '').trim().slice(0, 120);
+    const chatSearchPage = messageSearchPage(ctx.query.chat_message_page);
+    const latestUrl = backUrl + historyPageParam;
+    const searchUrl = latestUrl + '&chat_q=' + encodeURIComponent(chatKeyword);
+    const searchPageUrl = number => searchUrl + (number > 1 ? '&chat_message_page=' + number : '');
+    const chatMatches = chatKeyword ? searchMessageHistory(ctx.user.id, filter, chatKeyword,
+      (chatSearchPage - 1) * HISTORY_PAGE_SIZE, null, active.id) : [];
+    const searchFields = [...new URLSearchParams(backParams.join('&') + historyPageParam)]
+      .map(([name, value]) => `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`).join('');
+    const chatSearchHtml = `<details class="wa-chat-history-search border-bottom px-3 py-2"${chatKeyword && !selectedHistoryMessage ? ' open' : ''}>
+        <summary><i class="bi bi-search me-1" aria-hidden="true"></i>搜索聊天记录</summary>
+        <form class="wa-chat-history-form mt-2" method="get" action="/whatsapp/session" role="search" aria-label="搜索当前会话">
+          ${searchFields}
+          <label class="visually-hidden" for="waChatHistoryKeyword">在当前会话中搜索</label>
+          <div class="input-group input-group-sm">
+            <input class="form-control" id="waChatHistoryKeyword" type="search" name="chat_q" maxlength="120" required
+              value="${esc(chatKeyword)}" placeholder="消息、译文或附件名称">
+            <button class="btn btn-outline-primary" type="submit">搜索</button>
+            ${chatKeyword ? `<a class="btn btn-outline-secondary" href="${esc(latestUrl)}">清除</a>` : ''}
+          </div>
+        </form>
+        ${chatKeyword ? `<section class="wa-history-results wa-chat-history-results mt-2" aria-label="当前会话搜索结果">
+          ${chatMatches.slice(0, HISTORY_PAGE_SIZE).map(message => `
+            <a class="wa-history-result" href="${esc(searchPageUrl(chatSearchPage) + '&message=' + message.id + '#wa-msg-' + message.id)}">
+              <div class="wa-history-meta"><span>${Number(message.from_me) === 1 ? '我方' : esc(message.sender_name || chatLabel(active))}</span><time>${esc(message.ts)}</time></div>
+              <div class="wa-history-preview">${historyPreview(message, chatKeyword)}</div>
+            </a>`).join('') || '<p class="text-muted small py-2 mb-0">当前会话没有匹配的聊天记录。</p>'}
+          ${chatSearchPage > 1 || chatMatches.length > HISTORY_PAGE_SIZE ? `<nav class="d-flex gap-2 px-2 py-2" aria-label="当前会话搜索分页">
+            ${chatSearchPage > 1 ? `<a class="btn btn-sm btn-outline-secondary" href="${esc(searchPageUrl(chatSearchPage - 1))}">上一页</a>` : ''}
+            ${chatMatches.length > HISTORY_PAGE_SIZE ? `<a class="btn btn-sm btn-outline-secondary" href="${esc(searchPageUrl(chatSearchPage + 1))}">下一页</a>` : ''}
+          </nav>` : ''}
+        </section>` : ''}
+      </details>`;
     const msgs = selectedHistoryMessage
       ? [
           ...all(`SELECT * FROM wa_messages WHERE account_id=? AND chat_jid=? AND (ts,id)>(?,?)
@@ -863,6 +906,7 @@ function sessionPage(ctx) {
           ${active.customer_name ? `<a href="/customers/${active.customer_id}" class="badge text-bg-success text-decoration-none"><i class="bi bi-buildings me-1"></i>${esc(active.customer_name)}</a>` : '<span class="badge text-bg-warning">未绑定客户</span>'}
         </div>
       </div>
+      ${chatSearchHtml}
       <div class="wa-note-strip ${activeRemark ? 'has-note' : ''}">
         <div class="wa-note-content">
           <i class="bi bi-journal-text"></i>
@@ -901,7 +945,10 @@ function sessionPage(ctx) {
       </div>
       ${selectedHistoryMessage ? `<div class="wa-history-context d-flex align-items-center justify-content-between flex-wrap gap-2 px-3 py-2 border-bottom">
         <span>历史消息 · ${esc(selectedHistoryMessage.ts)}</span>
-        <a href="${esc(backUrl + historyPageParam)}">返回最新消息</a>
+        <div class="d-flex gap-3">
+          ${chatKeyword ? `<a href="${esc(searchPageUrl(chatSearchPage))}" data-wa-chat-history-link>返回搜索结果</a>` : ''}
+          <a href="${esc(latestUrl)}" data-wa-chat-history-link>返回最新消息</a>
+        </div>
       </div>` : ''}
       <div id="waMsgs" class="wa-messages">${msgs.toReversed().map(m => msgHtml(m, active, msgByWaId)).join('') || '<div class="text-muted small py-4 text-center">暂无消息</div>'}</div>
       ${'' /* 翻译/快捷短语面板放在输入框前面（2026-11-23）：从右侧 AI 面板搬过来，默认收起，点附件边的按钮展开；放在输入框下面会被 sticky 置底的输入框盖住、点不到。面板在 #waSendForm 外面，里面的管理表单才不会嵌套进发送表单。 */}
@@ -1126,7 +1173,7 @@ function sessionPage(ctx) {
     </section>
   </aside>`;
   const content = `
-    ${pageHead('WhatsApp', '客户会话 · CRM 档案 · AI 销售助手', `<div class="d-flex gap-2 flex-wrap align-items-center"><span class="badge text-bg-light">${stats.total || 0} 个会话</span><span class="badge text-bg-danger">${stats.unread_msgs || 0} 条未读</span><span class="badge text-bg-warning">${stats.unbound || 0} 个待绑定</span><a class="btn btn-sm btn-outline-primary" href="/whatsapp/site-link">发送独立站链接</a></div>`)}
+    ${pageHead('WhatsApp', '客户会话 · CRM 档案 · AI 销售助手', `<div class="d-flex gap-2 flex-wrap align-items-center"><span class="badge text-bg-light">${stats.total || 0} 个会话</span><span class="badge text-bg-danger">${stats.unread_msgs || 0} 条未读</span><span class="badge text-bg-warning">${stats.unbound || 0} 个待绑定</span><a class="btn btn-sm btn-outline-primary" href="/whatsapp/site-link">信息营销</a></div>`)}
     <nav class="wa-workbench-metrics" aria-label="WhatsApp 工作台快捷入口">
       ${[
         ['messages', 'bi-chat-dots', todayMessages, '今日客户消息', '/whatsapp/session?metric=messages'],
@@ -1148,7 +1195,7 @@ function sessionPage(ctx) {
           </form>
         </div>
         <div class="wa-filter-tabs">
-          <a class="${filter === 'all' ? 'active' : ''}" href="${esc(filterUrl('all'))}">全部${metric ? '' : ' ' + (Number(stats.total) || 0)}</a>
+          <a class="${filter === 'all' ? 'active' : ''}" href="${esc(filterUrl('all'))}">全部${metric ? '' : ' ' + unpinnedTotal}</a>
           <a class="${filter === 'unread' ? 'active' : ''}${!metric && Number(stats.unread_msgs) > 0 ? ' unread-bounce' : ''}" href="${esc(filterUrl('unread'))}">未读${metric ? '' : ' ' + (Number(stats.unread_msgs) || 0)}</a>
           <a class="wa-filter-pinned ${filter === 'pinned' ? 'active' : ''}" href="${esc(filterUrl('pinned'))}">置顶${metric ? '' : ' ' + (Number(stats.pinned) || 0)}</a>
           <a class="${filter === 'unbound' ? 'active' : ''}" href="${esc(filterUrl('unbound'))}">待绑定</a>
@@ -1799,6 +1846,7 @@ function sessionPage(ctx) {
               if (sendState) sendState.textContent = files.length > 1 ? '准备发送 ' + files.length + ' 个附件…' : '正在发送…';
               var sentCount = 0;
               var remainingFiles = files.slice();
+              var attachmentErrors = new Set();
               var firstItemSent = !text && !quoteId;
               var chain = Promise.resolve();
               if (!files.length) {
@@ -1836,12 +1884,13 @@ function sessionPage(ctx) {
                       if (sendState) sendState.textContent = '正在发送附件 ' + (sentCount + 1) + ' / ' + files.length + '…';
                       return postMessage(payload, '/whatsapp/send-batch').then(function (data) {
                         var results = Array.isArray(data.results) ? data.results : [];
-                        results.forEach(function (result, resultIndex) {
-                          var unit = batch[resultIndex];
-                          if (!unit) return;
+                        batch.forEach(function (unit, index) {
+                          var result = results[index];
                           if (result && result.ok) {
                             sentIndexes.add(unit.index);
                             if (unit.index === 0) firstItemSent = true;
+                          } else {
+                            attachmentErrors.add(result?.error || '附件发送结果未确认，请先核对会话再重试');
                           }
                         });
                         sentCount = sentIndexes.size;
@@ -1864,7 +1913,8 @@ function sessionPage(ctx) {
                     try { sessionStorage.removeItem('waDraft:' + chatId); } catch (err) {}
                     clearQuote();
                   }
-                  if (sendState) sendState.textContent = '成功发送 ' + sentCount + ' 个，剩余 ' + remainingFiles.length + ' 个附件，请重试';
+                  if (sendState) sendState.textContent = '已发送 ' + sentCount + ' 个，剩余 ' + remainingFiles.length + ' 个附件。' +
+                    Array.from(attachmentErrors).join('；');
                   setSending(false);
                   return;
                 }
@@ -2448,6 +2498,10 @@ function sessionPage(ctx) {
         }, true);
 
         document.addEventListener('submit', function (e) {
+          if (e.target.matches('form.wa-chat-history-form')) {
+            saveDraft();
+            return;
+          }
           var deleteForm = e.target && e.target.closest ? e.target.closest('form.wa-swipe-delete') : null;
           if (deleteForm && inbox.contains(deleteForm)) {
             var name = String(deleteForm.dataset.chatName || '该');
@@ -2520,7 +2574,7 @@ function sessionPage(ctx) {
             applyQuote(quoteButton);
             return;
           }
-          var pinButton = e.target.closest ? e.target.closest('.wa-pin-btn') : null;
+          var pinButton = e.target.closest ? e.target.closest('[data-pin-msg-id]') : null;
           if (pinButton && inbox.contains(pinButton)) {
             e.preventDefault();
             pinMessage(pinButton);
@@ -2540,6 +2594,8 @@ function sessionPage(ctx) {
             if (quoteTextarea) quoteTextarea.focus();
             return;
           }
+          var historyLink = e.target.closest ? e.target.closest('.wa-chat-history-search a, [data-wa-chat-history-link]') : null;
+          if (historyLink && inbox.contains(historyLink)) saveDraft();
           var link = e.target.closest ? e.target.closest('a.wa-chat-row') : null;
           if (!link || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
           e.preventDefault();

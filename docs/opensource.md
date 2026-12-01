@@ -2,6 +2,26 @@
 
 按 [AGENTS.md](../AGENTS.md) 的约定，每个功能动工前先调研开源实现，这里记一行：需求 → 候选 → 选中项 + 原因 → 改动点。
 
+## 2026-12-01 · WhatsApp 聊天附件去重
+
+复用 Node.js（MIT）的 crypto SHA-256、原子文件重命名和 NTFS 硬链接。新附件在同一账号和扩展名下按内容复用，消息仍独立保存附件名和 MIME。已有附件按账号和内容合并物理副本，保留原文件路径，聊天、跟进和数据库备份中的附件引用可继续使用。
+
+## 2026-12-01 · WhatsApp 405 重连排查
+
+沿用 Baileys（MIT）的 fetchLatestWaWebVersion 和现有 undici（MIT）HTTP 代理。连接前读取并短暂缓存 WhatsApp Web 版本，查询失败时使用内置版本。已有设备恢复登录遇到 405 时强制刷新缓存，版本变化才用原凭据重连一次。恢复失败单独提示，不计入新设备注册失败次数。
+
+## 2026-11-30 · WhatsApp 会话内搜索
+
+沿用收件箱搜索对 MiniSearch（MIT）、FlexSearch（Apache-2.0）和 SQLite（公有领域）的选型。复用参数化 LIKE 和会话消息索引，直接在已授权的当前会话内匹配正文、译文及附件名称，并沿用历史消息定位。
+
+## 2026-11-30 · WhatsApp 附件上传失败
+
+复用 Baileys 7.0.0-rc14（MIT）的媒体连接刷新和加密文件上传接口，并继续使用现有 HTTPS/SOCKS 代理。媒体服务器均失败时只刷新连接并重试一次上传，页面显示对应失败原因。改动涉及 src/wa.js 和 src/views/pages_wa.js。
+
+## 2026-11-28 · WhatsApp 信息营销
+
+多条营销话术复用项目已有 Bootstrap 5（MIT）表单和 SQLite（公有领域）存储，不增加新的 UI 或任务队列依赖。支持每位客户随机抽取一条文案，并兼容升级前保存的单条文案。实现位于 src/waSiteLink.js、src/db.js 与 src/views/pages_wa.js。
+
 ## 2026-11-28 · WhatsApp 发送独立站链接
 
 后台发送比较了 [Croner](https://github.com/Hexagon/croner)（MIT）和 Node.js 定时器。选用现有定时器模式与 SQLite，按账号持久化文案、间隔、额度和启停状态，并与手动发送共用发送记录。
@@ -599,6 +619,8 @@ WhatsApp 会话、消息和关联业务记录复用 SQLite 内置的 [ORDER BY](
 **验证**：`node --check` 全部通过；`node tools/selftest.js` 41/41 通过；`npm test`（含 B 的 `tools/test-tasks-letters.js`）72/72 通过；临时端口 + 临时库拉起服务真渲染 `/`、`/maps`、`/tasks`、`/leads`、`/letters`、`/settings`，确认无 Key 态与页面结构，以及建任务、开发信渲染/标记已发送的端到端接口。
 - 2026-11-24 WhatsApp 全部列表支持搜索置顶客户：需求 → 在“全部”筛选中按客户名字搜索时，结果也要包含已置顶会话。候选 → 参考 Chatwoot（约 40,440 stars，2026-11-24 有更新，1,636 个 open issues；仓库核心 MIT，enterprise/ 单独许可）的收件箱置顶交互；完整收件箱框架与当前原生 Node.js + SQLite 服务端渲染栈不兼容，也无需引入搜索库。选中 → 沿用现有 SQL 搜索条件，仅让“全部”在存在搜索词时包含置顶会话；空搜索时保持原列表筛选，置顶页签行为不变。改动点：src/views/pages_wa.js + tools/test-wa-inbox.js。
 - 2026-11-24 WhatsApp 会话列表分页。评估了 Chatwoot 收件箱（核心 MIT）和 SQLite（公有领域）配合现有 Bootstrap（MIT）控件的方案。选用后者，在服务端分页并保留筛选及搜索条件，沿用当前消息时间降序。改动涉及 `src/views/pages_wa.js` 和 `tools/test-wa-inbox.js`。
+- 2026-11-28 WhatsApp「全部」排除置顶会话。沿用前述会话分页选型，复用 SQLite（公有领域）的 WHERE 条件，统一列表、搜索和分页的筛选，改动位于 `src/views/pages_wa.js`。
+- 2026-11-28 WhatsApp 会话置顶按钮修复。沿用会话置顶的原生 HTML 表单及 SQLite（公有领域）记录，限定单条消息置顶的事件处理范围，在「全部」和「置顶」操作后打开对应页签。改动涉及 src/views/pages_wa.js 和 src/routes.js。
 - 2026-11-24 WhatsApp 聊天框按消息时间升序，聊天记录搜索按消息时间降序。沿用 SQLite（公有领域）查询和浏览器原生滚动实现，打开会话时定位到最新消息，刷新时保留历史阅读位置。改动涉及 `src/views/pages_wa.js` 和 `tools/test-wa-inbox.js`。
 - 2026-11-25 WhatsApp 客户验证。对比 [libphonenumber-js](https://github.com/catamphetamine/libphonenumber-js)（MIT，3,005 stars，最近推送 2026-11-10，38 个 open issues）、[Google libphonenumber](https://github.com/google/libphonenumber)（Apache-2.0，18,365 stars，最近推送 2026-11-24，123 个 open issues）和 [PhoneInfoga](https://github.com/sundowndev/phoneinfoga)（GPL-3.0，18,671 stars，最近推送 2026-08-25，173 个 open issues）。选用 libphonenumber-js 的完整号码元数据和 Node.js 接口，配合项目已有 Baileys 和 Bing 解析器，结合 CRM 同号档案、WhatsApp 商家资料和公开网页线索。服务端设置可选环境变量 `CRM_WA_VERIFICATION_SERPAPI_KEY` 后优先使用 Google 搜索接口，接口不可用时使用 Bing。实现位于 `src/waCustomerVerification.js`、`src/routes.js` 和 `src/views/pages_wa.js`。
 - 2026-11-25 WhatsApp 数字快捷回复。评估了 [Tribute.js](https://github.com/zurb/tribute) 5.1.3（MIT）、[autoComplete.js](https://github.com/TarekRaafat/autoComplete.js) 10.2.10（Apache-2.0）和项目已有的 [Bootstrap](https://github.com/twbs/bootstrap) 5.3.3（MIT）。复用 Bootstrap 选择器和浏览器输入事件，共用同一份快捷回复数据并使用现有记录 ID 作为固定编号。实现位于 `src/views/pages_wa.js`。
@@ -607,3 +629,11 @@ WhatsApp 会话、消息和关联业务记录复用 SQLite 内置的 [ORDER BY](
 - 2026-11-25 WhatsApp 订单报价空白页。评估 [Floating UI](https://github.com/floating-ui/floating-ui)（MIT）和现有 [Bootstrap Dropdown](https://github.com/twbs/bootstrap)（MIT）。沿用现有下拉菜单及订单、报价表单，新建时带入当前客户。改动涉及 `src/views/pages_wa.js`、`src/views/pages_quotes.js`。
 - 2026-11-25 订单与报价导出 PNG。复用现有 [Puppeteer Core](https://github.com/puppeteer/puppeteer)（Apache-2.0）、本机浏览器及单据 HTML 模板，按当前登录用户验证归属后按需生成高清图片。订单沿用已保存的正式单据模板，报价采用客户版式且只包含售价与产品信息。实现位于 `src/documentPdf.js`、`src/quoteImage.js` 和对应导出路由。
 - 2026-11-25 WhatsApp 指标卡跳转。评估了 Bootstrap 5（MIT，约 175,130 stars，2026-11-24 更新，237 个 open issues）和 htmx 2（0BSD，约 49,661 stars，2026-11-20 更新，325 个 open issues）。复用 CRM 已内置的 Bootstrap 链接样式和服务端分页，支持今日来信、今日活跃会话和到期跟进，移除近 7 天报价卡。改动涉及 src/views/pages_wa.js、src/views/pages_core.js 和 static/css/style.css。
+
+## 2026-11-28 · 获客工作台下线
+
+**需求**：用户确认不再使用获客工作台，要求从系统彻底移除。
+
+**改动**：删除侧栏入口、工作台技能卡片、客户国家分布页的「去获客工作台」按钮；删除 `GET /leadgen` 路由与 `src/leadgen-bridge.js`；删除独立目录 `lead-gen/`（线索库先备份到 `docs/归档/`）；客户国家分布页不再聚合线索数；`src/waCustomerVerification.js` 原依赖 `lead-gen/src/sources.js` 的 `parseBing`，改为内置同名解析函数。
+
+

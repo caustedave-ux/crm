@@ -4,7 +4,40 @@ const { findPhoneNumbersInText, parsePhoneNumberFromString } = require('libphone
 const { all, get } = require('./db');
 const { iso2Country } = require('./country');
 const wa = require('./wa');
-const { parseBing } = require('../lead-gen/src/sources');
+// 原来自 lead-gen/src/sources.js 引入，获客系统下线后内置一份，只保留核验用到的 Bing 结果解析。
+function decodeEntities(s) {
+  if (!s) return '';
+  const map = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ensp: ' ', emsp: ' ', thinsp: ' ', ndash: '–', mdash: '—', rsquo: '’', lsquo: '‘', ldquo: '“', rdquo: '”', hellip: '…', middot: '·', bull: '•', para: '¶', sect: '§' };
+  return String(s)
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(parseInt(n, 10)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
+    .replace(/&([a-z]+);/gi, (m, k) => (map[k.toLowerCase()] !== undefined ? map[k.toLowerCase()] : m));
+}
+function stripTags(s) {
+  return decodeEntities(String(s || '').replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ').trim();
+}
+function attr(tag, name) {
+  const m = tag.match(new RegExp(`${name}\\s*=\\s*["']([^"']*)["']`, 'i'));
+  return m ? decodeEntities(m[1]) : '';
+}
+function parseBing(html, limit = 8) {
+  const out = [];
+  const blocks = String(html || '').split(/<li class="b_algo["\s]/).slice(1);
+  for (const b of blocks) {
+    const h2 = b.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i);
+    if (!h2) continue;
+    const href = attr((h2[1].match(/<a[^>]*>/i) || [''])[0], 'href');
+    const title = stripTags(h2[1]);
+    const cap = b.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+    const snippet = cap ? stripTags(cap[1]) : '';
+    if (href && href.startsWith('http')) out.push({ title, url: href, snippet });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
 
 const regionNames = new Intl.DisplayNames(['zh-CN'], { type: 'region' });
 const numberTypes = {

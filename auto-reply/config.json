@@ -1,6 +1,6 @@
 {
   "_说明": "外贸客户自动回复工作台配置。修改后需重启 worker（重新运行 start.bat）。",
-  "enabled": true,
+  "enabled": false,
   "_enabled说明": "总开关。推荐在 WhatsApp 页面使用“自动回复总开关”修改；true=真正发送，false=只记录不发送（观察模式）。",
   "crmBaseUrl": "http://127.0.0.1:5000",
   "_crmBaseUrl说明": "主系统地址。局域网版默认 5000 端口；若从别的机器跑脚本，改成 http://主系统IP:5000",

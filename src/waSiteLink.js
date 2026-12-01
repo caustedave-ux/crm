@@ -75,6 +75,47 @@ function settings(userId) {
   return get('SELECT * FROM wa_site_link_jobs WHERE user_id=?', userId);
 }
 
+function messages(userId) {
+  let rows = all('SELECT id,message FROM wa_site_link_messages WHERE user_id=? ORDER BY id', userId);
+  if (!rows.length) {
+    const legacy = settings(userId)?.message || MESSAGE;
+    const checked = validateMessage(legacy);
+    if (!checked.error) {
+      const now = nowStr();
+      run('INSERT INTO wa_site_link_messages(user_id,message,created_at,updated_at) VALUES(?,?,?,?)',
+        userId, checked.message, now, now);
+      rows = all('SELECT id,message FROM wa_site_link_messages WHERE user_id=? ORDER BY id', userId);
+    }
+  }
+  return rows;
+}
+
+function normalizeMessages(draft) {
+  const entries = Array.isArray(draft) ? draft : [draft];
+  if (!entries.length) return { error: '请至少添加一条营销信息' };
+  const checked = entries.map(validateMessage);
+  const invalidIndex = checked.findIndex(item => item.error);
+  if (invalidIndex !== -1) {
+    return { error: '第 ' + (invalidIndex + 1) + ' 条营销信息：' + checked[invalidIndex].error };
+  }
+  return { messages: checked.map(item => item.message) };
+}
+
+function saveMessages(userId, entries) {
+  const now = nowStr();
+  transaction(() => {
+    run('DELETE FROM wa_site_link_messages WHERE user_id=?', userId);
+    for (const message of entries) {
+      run('INSERT INTO wa_site_link_messages(user_id,message,created_at,updated_at) VALUES(?,?,?,?)',
+        userId, message, now, now);
+    }
+  });
+}
+
+function randomMessage(entries, chooseIndex = require('node:crypto').randomInt) {
+  return entries[chooseIndex(entries.length)];
+}
+
 function preview(userId, requestedPage) {
   const account = get('SELECT id FROM wa_accounts WHERE user_id=?', userId);
   const job = settings(userId);
@@ -88,7 +129,7 @@ function preview(userId, requestedPage) {
     page, pages, total: list.length, chats: list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
     remaining: account ? quota(account.id, Date.now(), dailyLimit, gapMs).remaining : 0,
     online: !!account && wa.sessions.get(userId)?.status === 'online',
-    job, dailyLimit, gapMs,
+    job, messages: messages(userId).map(row => row.message), dailyLimit, gapMs,
   };
 }
 
@@ -97,15 +138,6 @@ function validateMessage(draft) {
   if (!message || message.length > MESSAGE_LIMIT) {
     return { error: '请输入 1 至 ' + MESSAGE_LIMIT + ' 字的消息', sent: 0 };
   }
-  const hasSiteLink = (message.match(/https:\/\/[^\s<>"']+/gi) || []).some(link => {
-    try {
-      const url = new URL(link.replace(/[.,，。!?！？)）]+$/u, ''));
-      return ['foeve.vip', 'www.foeve.vip'].includes(url.host) && !url.username && !url.password;
-    } catch {
-      return false;
-    }
-  });
-  if (!hasSiteLink) return { error: '请在消息中保留一个 FOEVE 站内 HTTPS 链接', sent: 0 };
   return { message };
 }
 
@@ -114,7 +146,13 @@ function configure(userId, body) {
     run('UPDATE wa_site_link_jobs SET enabled=0 WHERE user_id=?', userId);
     return {};
   }
-  if (body.action !== 'start') return { error: '请选择启动或暂停' };
+  if (!['start', 'save_messages'].includes(body.action)) return { error: '请选择保存、启动或暂停' };
+  const { messages: entries, error } = normalizeMessages(body.message);
+  if (error) return { error };
+  if (body.action === 'save_messages') {
+    saveMessages(userId, entries);
+    return { count: entries.length };
+  }
   const dailyLimit = Number(body.daily_limit);
   const gapSeconds = Number(body.gap_seconds);
   if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > MAX_DAILY_LIMIT) {
@@ -123,12 +161,12 @@ function configure(userId, body) {
   if (!Number.isInteger(gapSeconds) || gapSeconds < GAP_MS / 1000 || gapSeconds > MAX_GAP_SECONDS) {
     return { error: '发送间隔须为 ' + GAP_MS / 1000 + ' 至 ' + MAX_GAP_SECONDS + ' 秒的整数' };
   }
-  const { message, error } = validateMessage(body.message);
-  if (error) return { error };
+  saveMessages(userId, entries);
+  const message = entries[0];
   run(`INSERT INTO wa_site_link_jobs(user_id,enabled,daily_limit,gap_seconds,message) VALUES(?,1,?,?,?)
     ON CONFLICT(user_id) DO UPDATE SET enabled=1,daily_limit=excluded.daily_limit,
       gap_seconds=excluded.gap_seconds,message=excluded.message,last_error=''`, userId, dailyLimit, gapSeconds, message);
-  return {};
+  return { count: entries.length };
 }
 
 async function sendOne(userId, account, chat, message, dailyLimit, gapMs) {
@@ -153,7 +191,8 @@ async function sendOne(userId, account, chat, message, dailyLimit, gapMs) {
 }
 
 async function sendBatch(userId, selected, draft) {
-  const { message, error } = validateMessage(draft);
+  const submitted = draft === undefined ? messages(userId).map(row => row.message) : draft;
+  const { messages: entries, error } = normalizeMessages(submitted);
   if (error) return { sent: 0, error };
   const ids = [...new Set((Array.isArray(selected) ? selected : [selected]).map(Number))];
   if (!ids.length || ids.length > BATCH_LIMIT || !ids.every(id => Number.isSafeInteger(id) && id > 0)) {
@@ -177,7 +216,7 @@ async function sendBatch(userId, selected, draft) {
       const { waitMs } = quota(account.id, Date.now(), dailyLimit, gapMs);
       if (waitMs) await wait(waitMs);
       if (wa.sessions.get(userId)?.status !== 'online') return { sent, skipped, error: 'WhatsApp 连接已断开' };
-      const status = await sendOne(userId, account, chat, message, dailyLimit, gapMs);
+      const status = await sendOne(userId, account, chat, randomMessage(entries), dailyLimit, gapMs);
       if (status === 'skipped') { skipped++; continue; }
       if (status !== 'sent') return { sent, skipped, error: '有一条发送结果未确认，本批已停止。请在会话中核对。' };
       sent++;
@@ -202,7 +241,8 @@ async function tick() {
     if (!chat) return;
     running.add(account.id);
     try {
-      const result = await sendOne(job.user_id, account, chat, job.message, job.daily_limit, gapMs);
+      const entries = messages(job.user_id).map(row => row.message);
+      const result = await sendOne(job.user_id, account, chat, randomMessage(entries), job.daily_limit, gapMs);
       if (result === 'unconfirmed') {
         run('UPDATE wa_site_link_jobs SET enabled=0,last_error=? WHERE user_id=?',
           '有一条发送结果未确认，任务已暂停。请检查 WhatsApp 后再启动。', job.user_id);
@@ -224,5 +264,5 @@ function stop() {
 
 module.exports = {
   MESSAGE, MESSAGE_LIMIT, BATCH_LIMIT, GAP_MS, RESEND_DAYS, DEFAULT_AUTO_LIMIT, DEFAULT_AUTO_GAP,
-  MAX_DAILY_LIMIT, MAX_GAP_SECONDS, preview, sendBatch, configure, start, stop,
+  MAX_DAILY_LIMIT, MAX_GAP_SECONDS, preview, sendBatch, configure, normalizeMessages, randomMessage, start, stop,
 };

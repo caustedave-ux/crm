@@ -328,7 +328,7 @@ eq(unreadWithPinned.includes('data-chat-id="' + privateChat.id + '"'), true, '�
 const unreadRows = [...unreadWithPinned.matchAll(/class="wa-chat-swipe" data-chat-id="(\d+)"/g)].map(match => Number(match[1]));
 eq(unreadRows.filter(id => [chat.id, quoteChat.id, privateChat.id].includes(id)).join(','),
   [privateChat.id, quoteChat.id, chat.id].join(','), '未读列表按消息时间倒序，置顶状态不影响顺序');
-eq(unreadWithPinned.includes('class="wa-pin-group-label"'), false, '全部/未读列表不出现置顶分组');
+eq(unreadWithPinned.includes('class="wa-pin-group-label"'), false, '未读列表不出现置顶分组');
 eq(get('SELECT pinned_at FROM wa_chats WHERE id=?', chat.id).pinned_at, t, '置顶时间写入数据库');
 eq(get('SELECT pinned_at FROM wa_chats WHERE id=?', quoteChat.id).pinned_at, '2026-01-01 00:00:00', '第二个会话也能独立置顶');
 const pinHtml = sessionPage({ query: { chat: String(chat.id), filter: 'pinned' }, user, flash: () => [] });
@@ -341,12 +341,18 @@ eq(pinHtml.includes('title="取消置顶"') && pinHtml.includes('已置顶'), tr
 const pinnedRows = [...pinHtml.matchAll(/class="wa-chat-swipe" data-chat-id="(\d+)"/g)].map(match => Number(match[1]));
 eq(pinnedRows.join(','), [quoteChat.id, chat.id].join(','), '置顶栏按最新消息时间倒序排列');
 const allWithPinnedHtml = sessionPage({ query: { chat: String(chat.id) }, user, flash: () => [] });
-eq((allWithPinnedHtml.match(/class="wa-chat-item [^"]*is-pinned/g) || []).length, 2, '全部筛选包含置顶会话');
 const allRows = [...allWithPinnedHtml.matchAll(/class="wa-chat-swipe" data-chat-id="(\d+)"/g)].map(match => Number(match[1]));
 eq(allRows.includes(privateChat.id), true, '全部筛选包含普通会话');
-eq(allRows.indexOf(privateChat.id) < allRows.indexOf(quoteChat.id) && allRows.indexOf(quoteChat.id) < allRows.indexOf(chat.id), true, '全部列表所有会话按最新消息时间倒序，置顶不特殊排序');
-const allSearchPinnedHtml = sessionPage({ query: { filter: 'all', q: 'WA Inbox Test Co' }, user, flash: () => [] });
-eq(allSearchPinnedHtml.includes('data-chat-id="' + chat.id + '"'), true, '全部中按客户名搜索可找到已置顶会话');
+eq(allRows.includes(quoteChat.id) || allRows.includes(chat.id), false, '全部列表排除置顶会话');
+eq(allWithPinnedHtml.includes('>全部 ' + allRows.length + '</a>'), true, '全部标签数量排除置顶会话');
+eq(allWithPinnedHtml.includes('id="waChatPanel" data-chat-id="' + chat.id + '"'), true, '仍可直接打开置顶会话');
+const searchPinned = (filter, q) => sessionPage({ query: { filter, q }, user, flash: () => [] });
+const chatRow = 'class="wa-chat-swipe" data-chat-id="' + chat.id + '"';
+eq(searchPinned('all', 'WA Inbox Test Co').includes(chatRow), false, '全部中按客户名搜索排除置顶会话');
+eq(searchPinned('pinned', 'WA Inbox Test Co').includes(chatRow), true, '置顶中可按客户名搜索置顶会话');
+const historyMatch = '<mark>quote 3000</mark>';
+eq(searchPinned('all', 'quote 3000').includes(historyMatch), false, '全部中搜索聊天记录排除置顶会话');
+eq(searchPinned('pinned', 'quote 3000').includes(historyMatch), true, '置顶中可搜索置顶会话的聊天记录');
 
 const pinnedOnly = sessionPage({ query: { filter: 'pinned' }, user, flash: () => [] });
 eq((pinnedOnly.match(/class="wa-chat-item [^"]*is-pinned/g) || []).length, 2, '置顶筛选显示全部置顶会话');
@@ -354,6 +360,7 @@ eq(pinnedOnly.includes('置顶 2'), true, '筛选标签显示多个置顶数量'
 run("UPDATE wa_chats SET pinned_at='' WHERE account_id=?", acc.id);
 const unpinnedHtml = sessionPage({ query: { chat: String(chat.id) }, user, flash: () => [] });
 eq(unpinnedHtml.includes('is-pinned'), false, '取消置顶后移除置顶标记');
+eq(unpinnedHtml.includes(chatRow), true, '取消置顶后回到全部列表');
 eq(unpinnedHtml.includes('name="pin" value="1"'), true, '未置顶时按钮提交置顶');
 eq(routesSource.includes("router.post('/whatsapp/chat/:id/pin'"), true, '置顶路由已注册');
 
@@ -406,6 +413,12 @@ eq(pageChatIds.flat().every((id, index) => id === expectedChatIds[index]), true,
 eq(chatPages[0].includes('filter=bound&amp;q=history%20page%20sample&amp;chat=' + chat.id + '&amp;message_page=2&amp;chat_page=2'), true, '会话翻页保留筛选、搜索词和当前会话');
 eq(chatPages[1].includes('chat_page=2&amp;message_page=3'), true, '聊天记录翻页保留会话页码');
 eq(chatPages[3].includes('4 / 4 页'), true, '最后一页显示页码');
+run("UPDATE wa_chats SET pinned_at=? WHERE account_id=? AND jid LIKE 'page-fixture-%' AND id NOT IN (" +
+  "SELECT id FROM wa_chats WHERE account_id=? AND jid LIKE 'page-fixture-%' ORDER BY last_msg_at DESC, id DESC LIMIT 99)",
+  t, acc.id, acc.id);
+const lastUnpinnedPage = renderHistory({ q: 'history page sample', filter: 'all', chat_page: '4' });
+eq((lastUnpinnedPage.match(/class="wa-chat-swipe"/g) || []).length, 99, '全部筛选的会话分页排除置顶会话');
+eq(lastUnpinnedPage.includes('aria-label="会话分页"'), false, '全部只剩一页时隐藏会话分页');
 run("DELETE FROM wa_chats WHERE account_id=? AND jid LIKE 'page-fixture-%'", acc.id);
 
 const oldMessageHtml = renderHistory({ q: '门锁报价', chat: String(chat.id), message: String(historyId) });
@@ -453,6 +466,25 @@ eq(renderHistory({ q: '门锁报价', filter: 'unbound' }).includes(matchLink), 
 eq(renderHistory({ q: '门锁报价' }, otherUser).includes(matchLink), false, '其他账号搜索结果看不到未授权记录');
 eq(renderHistory({ chat: String(chat.id), message: String(historyId) }, otherUser).includes('data-history-id="' + historyId + '"'), false, '直接打开未授权消息也不可见');
 eq(renderHistory({ chat: String(privateChat.id), message: String(historyId) }).includes('data-history-id="' + historyId + '"'), false, '消息必须属于指定会话');
+const chatSearchQuery = { chat: String(chat.id), filter: 'unbound', chat_q: '门锁报价' };
+const scopedSearch = renderHistory(chatSearchQuery);
+eq(scopedSearch.includes('aria-label="搜索当前会话"') && scopedSearch.includes(matchLink), true,
+  '会话内搜索能找到 500 条之外的消息，并独立于左侧筛选');
+eq(renderHistory({ ...chatSearchQuery, chat: String(privateChat.id) }).includes(matchLink), false,
+  '会话内搜索不显示其他会话中的匹配项');
+eq(renderHistory(chatSearchQuery, otherUser).includes(matchLink), false, '会话内搜索遵守会话访问权限');
+eq(renderHistory({ ...chatSearchQuery, chat_q: 'archive.pdf' }).includes(matchLink), true, '会话内搜索匹配附件名称');
+eq(renderHistory({ ...chatSearchQuery, chat_q: 'historic LOCK' }).includes(matchLink), true, '会话内搜索匹配译文');
+const scopedResultIds = [...renderHistory({ ...chatSearchQuery, chat_q: 'history page sample' })
+  .matchAll(/#wa-msg-(\d+)/g)].map(match => Number(match[1]));
+eq(scopedResultIds.length, 30, '会话内搜索按 30 条分页');
+eq(scopedResultIds[0], newerId, '会话内搜索按最新消息优先排列');
+const scopedSecondPage = renderHistory({ ...chatSearchQuery, chat_q: 'history page sample', chat_message_page: '2' });
+eq(scopedSecondPage.includes('当前会话搜索分页') && scopedSecondPage.includes('上一页') &&
+  !scopedSecondPage.includes('#wa-msg-' + newerId), true, '会话内搜索支持独立翻页');
+const scopedContext = renderHistory({ ...chatSearchQuery, message: String(historyId) });
+eq(scopedContext.includes('data-history-id="' + historyId + '"') && scopedContext.includes('返回搜索结果') &&
+  scopedContext.includes('相邻历史消息'), true, '会话内搜索可定位原文并返回结果');
 run("DELETE FROM wa_messages WHERE account_id=? AND chat_jid=? AND msg_id LIKE 'search-%'", acc.id, jid);
 
 console.log('\n=== 13. WhatsApp 会话左滑删除 ===');
@@ -700,6 +732,49 @@ eq(wa.isTranslationRefusal('不，兄弟。'), false, '正常短句译文不会�
   let localServer = null;
   const originalSendText = wa.sendText;
   try {
+    console.log('\n=== 附件上传失败恢复 ===');
+    const previousMediaSession = wa.sessions.get(user.id);
+    const file = { filename: 'upload-test.png', contentType: 'image/png', data: Buffer.from('upload fixture') };
+    const uploadCalls = [];
+    let mediaSendCalls = 0;
+    let refreshCalls = 0;
+    let failUpload = false;
+    const mediaSocket = {
+      async waUploadToServer(filePath, options) {
+        uploadCalls.push({ filePath, options });
+        if (uploadCalls.length === 1 || failUpload) throw new Error('Media upload failed on all hosts');
+        return { mediaUrl: 'fixture', directPath: '/fixture' };
+      },
+      async refreshMediaConn(force) {
+        eq(force, true, '上传失败后强制刷新媒体连接');
+        refreshCalls++;
+      },
+      async sendMessage(_jid, _payload, options) {
+        mediaSendCalls++;
+        const uploadOptions = { mediaType: 'image', timeoutMs: options.mediaUploadTimeoutMs };
+        await options.upload('encrypted-fixture', uploadOptions);
+        throw new Error('socket hang up while relaying');
+      },
+    };
+    wa.sessions.set(user.id, { status: 'online', sock: mediaSocket });
+    try {
+      const unconfirmed = await wa.sendMedia(user.id, jid, file);
+      eq(uploadCalls.length, 2, '同一次发送仅重试加密文件上传');
+      eq(uploadCalls[0].filePath === uploadCalls[1].filePath &&
+        uploadCalls[0].options === uploadCalls[1].options, true, '重试沿用同一个加密文件和上传参数');
+      eq(uploadCalls[0].options.timeoutMs, 15000, '附件上传设有超时');
+      eq(refreshCalls, 1, '一次失败只刷新一次媒体连接');
+      eq(mediaSendCalls, 1, '发送结果未确认时不重发消息');
+      eq(unconfirmed.error.includes('发送结果未确认'), true, '发送结果未确认时提示核对会话');
+      failUpload = true;
+      const failed = await wa.sendMedia(user.id, jid, file);
+      eq(uploadCalls.length, 4, '持续上传失败时最多重试一次');
+      eq(failed.error.includes('无法上传到 WhatsApp 媒体服务器'), true, '持续上传失败返回具体原因');
+    } finally {
+      if (previousMediaSession) wa.sessions.set(user.id, previousMediaSession);
+      else wa.sessions.delete(user.id);
+    }
+
     const originalFetch = global.fetch;
     try {
       let seenUrl = '';
@@ -741,9 +816,78 @@ eq(wa.isTranslationRefusal('不，兄弟。'), false, '正常短句译文不会�
       sentText = text;
       return { ok: true };
     };
+    const waSiteLink = require('../src/waSiteLink');
+    const marketingMessages = [
+      'Browse our handles: https://foeve.vip/catalog',
+      'See our new designs: https://foeve.vip/collections',
+    ];
+    eq(waSiteLink.randomMessage(marketingMessages, () => 1), marketingMessages[1], '营销信息随机选择器按抽取索引返回文案');
+    eq(!!waSiteLink.configure(user.id, { action: 'save_messages', message: marketingMessages }).error, false,
+      '多条营销信息通过校验并保存');
+    eq(waSiteLink.preview(user.id, 1).messages.join('|'), marketingMessages.join('|'), '多条营销信息持久保存并显示');
+    const marketingPage = pagesWa.siteLinkPage({ query: {}, user, flash: () => [] });
+    eq(marketingPage.includes('信息营销') && marketingPage.includes('添加营销信息') &&
+      (marketingPage.match(/name="message"/g) || []).length >= 2, true, '信息营销页展示多条文案编辑入口');
+    const marketingJid = '2348099990001@s.whatsapp.net';
+    run('DELETE FROM wa_site_link_sends WHERE account_id=? AND jid=?', acc.id, marketingJid);
+    run('DELETE FROM wa_messages WHERE account_id=? AND chat_jid=?', acc.id, marketingJid);
+    run('DELETE FROM wa_chats WHERE account_id=? AND jid=?', acc.id, marketingJid);
+    const marketingChatId = Number(run('INSERT INTO wa_chats(account_id,jid,name,phone,last_msg_at) VALUES(?,?,?,?,?)',
+      acc.id, marketingJid, 'Marketing fixture', '2348099990001', nowStr()).lastInsertRowid);
+    run('INSERT INTO wa_messages(account_id,chat_jid,msg_id,text,from_me,kind,ts) VALUES(?,?,?,?,0,?,?)',
+      acc.id, marketingJid, 'wa-marketing-customer', 'Please send your catalog', 'text', nowStr());
+    const previousMarketingSession = wa.sessions.get(user.id);
+    wa.sessions.set(user.id, { status: 'online', sock: {} });
+    const marketingSend = await waSiteLink.sendBatch(user.id, [marketingChatId], marketingMessages);
+    eq(marketingSend.sent, 1, '手动营销信息发送成功');
+    eq(marketingMessages.includes(sentText), true, '发送时随机使用一条已保存营销信息');
+    const marketingJob = waSiteLink.configure(user.id, {
+      action: 'start', daily_limit: 30, gap_seconds: 60, message: marketingMessages,
+    });
+    eq(!!marketingJob.error, false, '后台任务接受多条营销信息');
+    eq(waSiteLink.preview(user.id, 1).job.enabled, 1, '后台任务启动状态已保存');
+    eq(waSiteLink.configure(user.id, { action: 'pause' }).error, undefined, '后台任务仍可暂停');
+    eq(waSiteLink.preview(user.id, 1).job.enabled, 0, '后台任务暂停状态已保存');
+    if (previousMarketingSession) wa.sessions.set(user.id, previousMarketingSession);
+    else wa.sessions.delete(user.id);
+    run('DELETE FROM wa_site_link_sends WHERE account_id=? AND jid=?', acc.id, marketingJid);
+    run('DELETE FROM wa_messages WHERE account_id=? AND chat_jid=?', acc.id, marketingJid);
+    run('DELETE FROM wa_chats WHERE account_id=? AND jid=?', acc.id, marketingJid);
     await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
     localServer = app.server;
     const port = localServer.address().port;
+    const localUrl = 'http://127.0.0.1:' + port;
+    const marketingPath = localUrl + '/whatsapp/site-link';
+    const marketingHeaders = { Cookie: 'crm_sid=' + token };
+    const submitMarketing = messages => originalFetch(marketingPath + '/settings', {
+      method: 'POST',
+      headers: marketingHeaders,
+      body: new URLSearchParams([['action', 'save_messages'], ...messages.map(message => ['message', message])]),
+    });
+    const newMessages = ['Browse our handles: https://foeve.vip/catalog', '新品门锁欢迎询价。'];
+    const savedMarketingHtml = await (await submitMarketing(newMessages)).text();
+    eq(savedMarketingHtml.includes('已保存 2 条营销信息'), true, '表单返回实际保存条数');
+    const reloadedMarketingHtml = await (await originalFetch(marketingPath, { headers: marketingHeaders })).text();
+    eq(newMessages.every(message => reloadedMarketingHtml.includes(message)), true, '重新打开营销页显示全部已保存文案，支持纯文字');
+    const invalidMarketingHtml = await (await submitMarketing(['请保留这份草稿', '   '])).text();
+    eq(invalidMarketingHtml.includes('第 2 条营销信息') && invalidMarketingHtml.includes('请保留这份草稿'), true,
+      '保存失败标出有误的文案并保留草稿');
+    eq(waSiteLink.preview(user.id, 1).messages.join('|'), newMessages.join('|'), '保存失败保留此前已保存的文案');
+    const pinRequest = (pin, back) => originalFetch(localUrl + '/whatsapp/chat/' + chat.id + '/pin', {
+      method: 'POST',
+      headers: { Cookie: 'crm_sid=' + token },
+      body: new URLSearchParams({ pin, back }),
+      redirect: 'manual',
+    });
+    const openChatPath = '/whatsapp/session?chat=' + chat.id;
+    const pinResponse = await pinRequest('1', '/whatsapp/session?q=WA+Inbox+Test+Co');
+    eq(pinResponse.status, 302, '会话置顶表单提交成功');
+    eq(pinResponse.headers.get('location'), openChatPath + '&filter=pinned', '从全部置顶后打开置顶页签和该会话');
+    eq(!!get('SELECT pinned_at FROM wa_chats WHERE id=?', chat.id).pinned_at, true, '置顶接口写入会话状态');
+    const unpinResponse = await pinRequest('0', openChatPath + '&filter=pinned');
+    eq(unpinResponse.status, 302, '取消置顶表单提交成功');
+    eq(unpinResponse.headers.get('location'), openChatPath, '取消置顶后打开全部页签和该会话');
+    eq(get('SELECT pinned_at FROM wa_chats WHERE id=?', chat.id).pinned_at, '', '取消置顶接口清除会话置顶状态');
     const verificationUrl = 'http://127.0.0.1:' + port + '/api/wa/customer-verification';
     const checkCustomer = (chatId, session = token) => originalFetch(verificationUrl, {
       method: 'POST',

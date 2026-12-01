@@ -439,6 +439,14 @@ CREATE TABLE IF NOT EXISTS wa_site_link_jobs(
   message TEXT NOT NULL,
   last_error TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS wa_site_link_messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  message TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_wa_site_link_messages_user ON wa_site_link_messages(user_id,id);
 CREATE TABLE IF NOT EXISTS wa_quick_replies(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL,

@@ -19,7 +19,9 @@ const AUTH_DIR = process.env.CRM_WA_AUTH_DIR
 const WA_LOG = process.env.CRM_WA_LOG
   ? path.resolve(process.env.CRM_WA_LOG)
   : path.join(DATA_DIR, 'wa.log');
-const MEDIA_DIR = path.join(__dirname, '..', 'uploads', 'wa');
+const MEDIA_DIR = process.env.CRM_WA_MEDIA_DIR
+  ? path.resolve(process.env.CRM_WA_MEDIA_DIR)
+  : path.join(__dirname, '..', 'uploads', 'wa');
 const AVATAR_DIR = path.join(__dirname, '..', 'uploads', 'wa-avatars');
 const MAX_MEDIA = 20 * 1024 * 1024;
 const MAX_AVATAR = 8 * 1024 * 1024;
@@ -235,8 +237,7 @@ function buildAgent() {
 // Node 内置 fetch 使用的是 undici dispatcher；普通的 https.Agent 不会作用于媒体下载。
 // 单独缓存一个 ProxyAgent，让图片、语音和文件下载也走与 WebSocket 相同的 HTTP 代理。
 let mediaDispatcherCache = { url: '', dispatcher: null };
-function buildFetchDispatcher() {
-  const url = proxyUrl();
+function buildFetchDispatcher(url = proxyUrl()) {
   if (!url || /^socks/i.test(url)) return null;
   if (mediaDispatcherCache.url === url) return mediaDispatcherCache.dispatcher;
   try {
@@ -247,6 +248,35 @@ function buildFetchDispatcher() {
     waErr('媒体下载代理配置无效，已阻断直连:', e.message);
     throw e;
   }
+}
+
+let webVersionLookup;
+function lookupWebVersion(B, url, refresh = false) {
+  if (typeof B.fetchLatestWaWebVersion !== 'function' || /^socks/i.test(url)) return Promise.resolve(null);
+  const cached = webVersionLookup;
+  if (cached?.url === url && (cached.expiresAt === Infinity || (!refresh && cached.expiresAt > Date.now()))) {
+    return cached.promise;
+  }
+
+  const lookup = { url, expiresAt: Infinity };
+  lookup.promise = Promise.resolve().then(async () => {
+    let version = null;
+    try {
+      const result = await B.fetchLatestWaWebVersion({
+        dispatcher: buildFetchDispatcher(url) || undefined,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (result?.isLatest && result.version?.length === 3 && result.version.every(Number.isSafeInteger)) {
+        version = result.version;
+      }
+    } catch (e) {
+      // 版本端点暂时不可用时，仍可使用 Baileys 内置版本建立连接。
+    }
+    lookup.expiresAt = Date.now() + (version ? 10 * 60 * 1000 : 30 * 1000);
+    return version;
+  });
+  webVersionLookup = lookup;
+  return lookup.promise;
 }
 
 /** 测一下代理能不能出网（不碰 WhatsApp，只测连通性）。 */
@@ -1047,18 +1077,32 @@ async function getChatAvatarPath(chatId, userId) {
   return fetchChatAvatar(chat, false);
 }
 
-function saveMediaBuffer(accountId, messageId, buffer, meta) {
+function saveMediaBuffer(accountId, buffer, meta) {
   if (!buffer || !buffer.length || buffer.length > MAX_MEDIA) return '';
-  if (!fs.existsSync(MEDIA_DIR)) fs.mkdirSync(MEDIA_DIR, { recursive: true });
   const ext = safeMediaExt(meta.fileName, meta.mime, meta.kind);
-  const file = 'wa-' + accountId + '-' + messageId + '-' + crypto.randomBytes(4).toString('hex') + ext;
-  fs.writeFileSync(path.join(MEDIA_DIR, file), buffer);
+  const hash = crypto.createHash('sha256').update(buffer).digest('hex');
+  const file = 'wa-' + accountId + '-sha256-' + hash + ext;
+  const target = path.join(MEDIA_DIR, file);
+  if (!fs.existsSync(target)) {
+    fs.mkdirSync(MEDIA_DIR, { recursive: true });
+    // Publish a complete file so readers cannot see a partial write.
+    const temp = path.join(MEDIA_DIR, '.wa-write-' + crypto.randomUUID());
+    try {
+      fs.writeFileSync(temp, buffer, { flag: 'wx' });
+      fs.renameSync(temp, target);
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
+  }
   return '/uploads/wa/' + file;
 }
 
+const mediaDownloadsInFlight = new Set();
+
 async function downloadIncomingMedia(sock, accountId, msg, messageId) {
   const meta = mediaMeta(msg);
-  if (!meta || !messageId) return '';
+  if (!meta || !messageId || mediaDownloadsInFlight.has(messageId)) return '';
+  mediaDownloadsInFlight.add(messageId);
   try {
     const B = lib();
     const dispatcher = buildFetchDispatcher();
@@ -1070,7 +1114,9 @@ async function downloadIncomingMedia(sock, accountId, msg, messageId) {
     const buffer = ctx
       ? await B.downloadMediaMessage(msg, 'buffer', downloadOptions, ctx)
       : await B.downloadMediaMessage(msg, 'buffer', downloadOptions);
-    const mediaPath = saveMediaBuffer(accountId, messageId, buffer, meta);
+    const saved = get('SELECT media_path FROM wa_messages WHERE id=? AND account_id=?', messageId, accountId);
+    if (!saved || saved.media_path) return saved?.media_path || '';
+    const mediaPath = saveMediaBuffer(accountId, buffer, meta);
     if (!mediaPath) return '';
     run('UPDATE wa_messages SET media_path=?, media_name=?, media_mime=? WHERE id=?',
       mediaPath, String(meta.fileName || ''), String(meta.mime || ''), messageId);
@@ -1081,6 +1127,8 @@ async function downloadIncomingMedia(sock, accountId, msg, messageId) {
     const cause = e && e.cause ? (e.cause.code || e.cause.message || '') : '';
     waErr('媒体下载失败：', e.message + (cause ? '（' + cause + '）' : ''));
     return '';
+  } finally {
+    mediaDownloadsInFlight.delete(messageId);
   }
 }
 
@@ -1252,6 +1300,7 @@ async function connect(userId, opts) {
   const keepPhone = opts && opts.keepPhone ? String(opts.keepPhone) : '';
   const netRetry = !!(opts && opts.netRetry);   // TLS 握手失败后的自动重连，不算注册尝试
   const keepCreds = !!(opts && opts.keepCreds);  // 保留现有登录态（515 重连 / 关联完成后）
+  const versionRetry = !!opts?.versionRetry;
   const acc = ensureAccount(uid);
   if (!hasLib()) {
     setStatus(uid, 'error', { error: '未安装 @whiskeysockets/baileys，请先 npm install' });
@@ -1293,6 +1342,9 @@ async function connect(userId, opts) {
     return { ok: true, reused: true, wait, msg: '距上次尝试不到 45 秒，请再等 ' + wait + ' 秒' };
   }
   // 同一账号同时只允许一个 socket：重复点击只复用，不新建（否则互相踢下线，二维码/配对码永远出不来）
+  const B = lib();
+  const connectionProxy = proxyUrl();
+  const version = await lookupWebVersion(B, connectionProxy);
   const cur = sessions.get(uid);
   if (cur && cur.sock && !force) {
     const freshQr = cur.qr && Date.now() - (cur.qrAt || 0) < 25000;
@@ -1307,7 +1359,7 @@ async function connect(userId, opts) {
   }
   if (cur) {
     // 上一次连接没登成功就又要发起新的：算一次失败（手机端拒绝时我们这侧不会报错）
-    if (!cur.opened && !cur.countedFail && !netRetry) { cur.countedFail = true; bumpFail(uid); }
+    if (!cur.opened && !cur.isExistingLogin && !cur.countedFail && !netRetry) { cur.countedFail = true; bumpFail(uid); }
     if (cur.retryTimer) { clearTimeout(cur.retryTimer); cur.retryTimer = null; }
     if (cur.sock) { try { cur.sock.end(undefined); } catch (e) {} }
     sessions.delete(uid);
@@ -1323,7 +1375,6 @@ async function connect(userId, opts) {
   } else {
     waLog('网络握手失败，自动重连（不计入尝试次数）');
   }
-  const B = lib();
   if (!fs.existsSync(AUTH_DIR)) fs.mkdirSync(AUTH_DIR, { recursive: true });
   const dir = path.join(AUTH_DIR, 'account-' + acc.id);
   // 半注册状态的处理有讲究：
@@ -1372,9 +1423,11 @@ async function connect(userId, opts) {
   // 而桌面版每个账号只允许一个，联进来就会把用户电脑上那个桌面版踢下线，
   // 手机端随后报「无法关联设备」。改用普通网页端身份（Chrome），互不影响。
   const browserProfile = B.Browsers ? B.Browsers.macOS('Chrome') : ['CRM', 'Chrome', '1.0'];
-  waLog('设备身份：' + JSON.stringify(browserProfile));
+  const isExistingLogin = !!state.creds.registered;
+  waLog('设备身份：' + JSON.stringify(browserProfile) + '，Web 版本：' + (version ? version.join('.') : 'Baileys 内置'));
   const sock = B.default({
     auth: state,
+    ...(version ? { version } : {}),
     printQRInTerminal: false,
     browser: browserProfile,
     // 历史同步：默认关（v7-rc 上开这个会被 428 踢），但 6.7.24 上可以开。
@@ -1390,7 +1443,7 @@ async function connect(userId, opts) {
     // 解密失败时 Baileys 会调它回捞原文，返回空对象会让它以为消息真的是空的，
     // 既不入库也不会发重试请求。删掉后由 Baileys 自己发 retry receipt，手机会补发真实内容。
   });
-  const s = { sock, qr: '', qrAt: 0, status: 'connecting', error: '', fails: 0, netFails: 0, opened: false, pairCode: keepCode, pairCodeAt: keepCodeAt, pairPhone: keepPhone || phone || '', phone: phone || keepPhone || '', startedAt: Date.now(), connectedAt: '', lastMessageEventAt: '', lastInboundAt: '', notifyEvents: 0, appendEvents: 0, messagesStored: 0, decryptFailures: 0, lastDecryptErrorAt: '', lastDecryptError: '', retryTimer: null, watchdog: null };
+  const s = { sock, qr: '', qrAt: 0, status: 'connecting', error: '', fails: 0, netFails: 0, opened: false, isExistingLogin, pairCode: keepCode, pairCodeAt: keepCodeAt, pairPhone: keepPhone || phone || '', phone: phone || keepPhone || '', startedAt: Date.now(), connectedAt: '', lastMessageEventAt: '', lastInboundAt: '', notifyEvents: 0, appendEvents: 0, messagesStored: 0, decryptFailures: 0, lastDecryptErrorAt: '', lastDecryptError: '', retryTimer: null, watchdog: null };
   sessions.set(uid, s);
   setStatus(uid, 'connecting');
   if (keepCode) { s.status = 'pairing'; waLog('重连并保留配对码：' + keepCode); }
@@ -1498,6 +1551,8 @@ async function connect(userId, opts) {
         hint = '连不上 WhatsApp 服务器（' + (rawMsg.slice(0, 40) || '握手失败') + '）：检查代理是否稳定，或换一个节点。';
       } else if (s.opened) {
         hint = '登录态掉线（' + code + '），稍后自动重连。';
+      } else if (s.isExistingLogin) {
+        hint = '恢复已有 WhatsApp 登录失败（' + code + '），本机登录态已保留。';
       } else {
         hint = '本次注册没成功（' + code + '）：扫码前请确保代理稳定；必要时改用配对码。';
       }
@@ -1530,7 +1585,7 @@ async function connect(userId, opts) {
         const delay = 2500;
         s.retryTimer = setTimeout(() => {
           if (!alive()) return;
-          connect(uid, { force: true, netRetry: true }).catch(e => waErr('重连失败', e.message));
+          connect(uid, { force: true, netRetry: true, versionRetry }).catch(e => waErr('重连失败', e.message));
         }, delay);
         const msg = '网络握手失败（第 ' + s.netFails + '/6 次），正在自动重试…';
         s.error = msg + (s.netFails >= 5 ? '（多次失败说明代理不稳，建议换个节点）' : '');
@@ -1539,8 +1594,20 @@ async function connect(userId, opts) {
         return;
       }
 
-      if (!s.opened && !s.countedFail) { s.countedFail = true; bumpFail(uid); }
+      if (!s.opened && !s.isExistingLogin && !s.countedFail) { s.countedFail = true; bumpFail(uid); }
       waLog('连接关闭：code=' + code + ' opened=' + s.opened + ' fails=' + s.fails + ' ' + rawMsg.slice(0, 80));
+      if (code === 405 && s.isExistingLogin && !s.opened && !pairingNow && !versionRetry) {
+        const refreshedVersion = await lookupWebVersion(B, connectionProxy, true);
+        const usedVersion = version || B.DEFAULT_CONNECTION_CONFIG?.version;
+        if (!alive() || s.status !== 'offline' || proxyUrl() !== connectionProxy) return;
+        if (refreshedVersion && usedVersion && refreshedVersion.join('.') !== usedVersion.join('.')) {
+          s.error = '检测到 WhatsApp Web 版本变化，正在用现有登录态重连。';
+          setStatus(uid, 'connecting', { error: s.error });
+          waLog('恢复登录收到 405，刷新 Web 版本后重连一次：' + refreshedVersion.join('.'));
+          await connect(uid, { force: true, keepCreds: true, versionRetry: true });
+        }
+        return;
+      }
       // 自动重连的两种合法场景：
       //   1) 登录过又掉线 → 退避重连；
       //   2) 刚发过配对码、手机还没提交 → WhatsApp 发码后会主动断一次，必须立刻重连等手机提交，
@@ -1789,6 +1856,8 @@ const lastMediaSendAt = new Map(); // uid -> 下一个可用的媒体发送时�
 const MEDIA_SEND_GAP_MIN = 350;
 const MEDIA_SEND_GAP_JITTER = 250;
 const MEDIA_SEND_CONCURRENCY = 3;
+const MEDIA_UPLOAD_TIMEOUT_MS = 15000;
+const MEDIA_UPLOAD_RETRY_DELAY_MS = 1000;
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
@@ -1836,7 +1905,9 @@ async function sendMedia(userId, jid, file, quotedRow) {
   if (!data || !data.length) return { ok: false, error: '附件为空' };
   if (data.length > MAX_MEDIA) return { ok: false, error: '附件超过 20MB' };
   await waitForMediaSendSlot(uid);
+  if (sessions.get(uid) !== s || s.status !== 'online') return { ok: false, error: 'WhatsApp 连接已中断，请重新连接后再试' };
   const acc = get('SELECT * FROM wa_accounts WHERE user_id=?', uid);
+  if (!acc) return { ok: false, error: '找不到当前 WhatsApp 账号' };
   const fileName = path.basename(String((file && file.filename) || 'attachment').replace(/\\/g, '/')) || 'attachment';
   const mime = String((file && file.contentType) || 'application/octet-stream').toLowerCase();
   const caption = String((file && file.caption) || '').trim();
@@ -1845,21 +1916,55 @@ async function sendMedia(userId, jid, file, quotedRow) {
     : kind === 'video' ? { video: data, mimetype: mime, caption }
       : kind === 'audio' ? { audio: data, mimetype: mime, ptt: false }
         : { document: data, mimetype: mime, fileName, caption };
+  const options = { mediaUploadTimeoutMs: MEDIA_UPLOAD_TIMEOUT_MS };
+  if (quotedRow) options.quoted = buildQuotedMessage(quotedRow);
+  let uploadFailed = false;
+  if (typeof s.sock.waUploadToServer === 'function') {
+    // Baileys uploads the encrypted file before relaying the message. Repeat only that upload.
+    options.upload = async (encryptedFile, uploadOptions) => {
+      try {
+        return await s.sock.waUploadToServer(encryptedFile, uploadOptions);
+      } catch (error) {
+        if (error.message === 'Media upload failed on all hosts') {
+          await sleep(MEDIA_UPLOAD_RETRY_DELAY_MS);
+          if (sessions.get(uid) === s && s.status === 'online') {
+            try {
+              await s.sock.refreshMediaConn(true);
+              return await s.sock.waUploadToServer(encryptedFile, uploadOptions);
+            } catch (retryError) {
+              error = retryError;
+            }
+          }
+        }
+        uploadFailed = true;
+        throw error;
+      }
+    };
+  }
+  let sent;
   try {
-    const quoted = quotedRow ? buildQuotedMessage(quotedRow) : null;
-    const sent = await s.sock.sendMessage(jid, payload, quoted ? { quoted } : undefined);
-    if (sent && sent.key) {
-      const messageId = storeMessage(acc.id, sent, { live: true });
-      const mediaPath = messageId ? saveMediaBuffer(acc.id, messageId, data, { kind, mime, fileName }) : '';
-      if (messageId && mediaPath) {
+    sent = await s.sock.sendMessage(jid, payload, options);
+  } catch (error) {
+    waErr('WhatsApp 附件' + (uploadFailed ? '上传' : '发送') + '失败，账号 ' + uid + '：', error.code || error.name);
+    return uploadFailed
+      ? { ok: false, error: '无法上传到 WhatsApp 媒体服务器，请检查 WhatsApp 代理连接后再试' }
+      : { ok: false, error: 'WhatsApp 附件发送结果未确认，请先核对会话再重试' };
+  }
+  if (!sent?.key?.id) return { ok: false, error: 'WhatsApp 附件发送结果未确认，请先核对会话再重试' };
+  try {
+    const messageId = storeMessage(acc.id, sent, { live: true });
+    if (messageId) {
+      const saved = get('SELECT media_path FROM wa_messages WHERE id=?', messageId);
+      const mediaPath = saved?.media_path || saveMediaBuffer(acc.id, data, { kind, mime, fileName });
+      if (mediaPath) {
         run('UPDATE wa_messages SET media_path=?, media_name=?, media_mime=? WHERE id=?', mediaPath, fileName, mime, messageId);
       }
-      markSentQuote(messageId, quotedRow);
     }
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: e.message };
+    markSentQuote(messageId, quotedRow);
+  } catch (error) {
+    waErr('WhatsApp 附件已发出，本地保存失败，账号 ' + uid + '：', error.code || error.name);
   }
+  return { ok: true };
 }
 
 /** 批量发送媒体：最多 3 路并发，发送时隙仍按顺序预约，保证不会瞬间连发。 */
