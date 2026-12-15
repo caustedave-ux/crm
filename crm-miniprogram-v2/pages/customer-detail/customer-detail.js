@@ -37,4 +37,14 @@ Page({
   onCall(e) {
     wx.makePhoneCall({ phoneNumber: String(e.currentTarget.dataset.phone).replace(/[^0-9-]/g, '') });
   },
+
+  onEdit() {
+    wx.navigateTo({ url: '/pages/customer-edit/customer-edit?id=' + this.data.id });
+  },
+
+  // 编辑页保存返回后重新加载
+  onShow() {
+    if (this.data.id && this._loaded) this.loadData(this.data.id);
+    this._loaded = true;
+  },
 });

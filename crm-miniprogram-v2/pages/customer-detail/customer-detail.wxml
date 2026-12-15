@@ -19,6 +19,7 @@
         <text class="tag tag-gray">{{customer.industry}}</text>
         <text class="tag tag-gray">来源 {{customer.source}}</text>
       </view>
+      <view class="edit-entry" bindtap="onEdit">✎ 编辑客户</view>
     </view>
 
     <!-- Tab 切换 -->
@@ -35,6 +36,11 @@
         <view class="info-row"><text class="info-label">电话</text><text class="info-value phone" bindtap="onCall" data-phone="{{customer.phone}}">{{customer.phone}} 📞</text></view>
         <view class="info-row"><text class="info-label">邮箱</text><text class="info-value">{{customer.email}}</text></view>
         <view class="info-row"><text class="info-label">建档时间</text><text class="info-value">{{customer.created_at}}</text></view>
+      </view>
+
+      <view wx:if="{{customer.notes}}" class="card">
+        <view class="section-title">备注</view>
+        <view class="notes-text">{{customer.notes}}</view>
       </view>
 
       <view class="card">

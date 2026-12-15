@@ -61,4 +61,14 @@ Page({
   onItemTap(e) {
     wx.navigateTo({ url: '/pages/customer-detail/customer-detail?id=' + e.currentTarget.dataset.id });
   },
+
+  onAdd() {
+    wx.navigateTo({ url: '/pages/customer-edit/customer-edit' });
+  },
+
+  // 从编辑页返回后刷新列表
+  onShow() {
+    if (this.data.list.length >= 0 && this._loaded) this.loadData(true);
+    this._loaded = true;
+  },
 });

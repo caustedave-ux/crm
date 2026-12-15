@@ -62,4 +62,7 @@
     <view wx:if="{{loading}}" class="load-tip">加载中...</view>
     <view wx:elif="{{!hasMore && list.length > 0}}" class="load-tip">没有更多了</view>
   </block>
+
+  <!-- 新增客户悬浮按钮 -->
+  <view class="fab" bindtap="onAdd">+</view>
 </view>

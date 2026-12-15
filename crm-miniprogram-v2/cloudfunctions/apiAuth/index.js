@@ -208,6 +208,74 @@ async function getDocument(id) {
   return { document, items };
 }
 
+// ---------------- 写操作（鉴权通过后执行，客户端禁直写）----------------
+// 分配下一个业务 id：取当前最大 id + 1，空集合从起始值开始。
+async function nextId(colName, start) {
+  const base = start || 1;
+  try {
+    const res = await db.collection(colName).orderBy('id', 'desc').limit(1).get();
+    const top = (res.data || [])[0];
+    return top && Number(top.id) > 0 ? Number(top.id) + 1 : base;
+  } catch (e) {
+    return base;
+  }
+}
+
+function str(v) { return v === undefined || v === null ? '' : String(v).trim(); }
+function num(v) { const n = Number(v); return isNaN(n) ? 0 : n; }
+
+// 客户可编辑字段白名单（只写这些，忽略无关字段，防越权篡改）
+const CUSTOMER_FIELDS = ['company_name', 'name_en', 'country', 'contact_person', 'phone',
+  'email', 'status', 'industry', 'source', 'address', 'website', 'fax', 'whatsapp', 'wechat', 'notes'];
+async function saveCustomer(event) {
+  const now = new Date();
+  const stamp = dateStr(now) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes());
+  const payload = {};
+  CUSTOMER_FIELDS.forEach((k) => { payload[k] = str(event[k]); });
+  if (!payload.company_name) return { error: '公司名称不能为空' };
+
+  const id = event.id ? Number(event.id) : 0;
+  if (id) {
+    payload.updated_at = stamp;
+    await db.collection('customers').where({ id }).update({ data: payload });
+    return { id, updated: true };
+  }
+  const newId = await nextId('customers', 1001);
+  payload.id = newId;
+  payload.created_at = stamp;
+  payload.updated_at = stamp;
+  await db.collection('customers').add({ data: payload });
+  return { id: newId, updated: false };
+}
+
+// 产品可编辑字段白名单。images 为 JSON 数组字符串，image 为兼容主系统的单图 URL。
+const PRODUCT_FIELDS = ['name', 'name_en', 'model', 'hs_code', 'unit', 'currency', 'origin',
+  'color', 'notes', 'material', 'finish', 'specs', 'description', 'images', 'image', 'status',
+  'moq_unit'];
+const PRODUCT_NUM_FIELDS = ['price', 'cost_price', 'stock', 'stock_alert', 'pcs_per_ctn',
+  'volume', 'weight', 'ctn_count', 'moq', 'lead_time_days', 'sample_lead_time_days'];
+async function saveProduct(event) {
+  const now = new Date();
+  const stamp = dateStr(now) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes());
+  const payload = {};
+  PRODUCT_FIELDS.forEach((k) => { payload[k] = str(event[k]); });
+  PRODUCT_NUM_FIELDS.forEach((k) => { payload[k] = num(event[k]); });
+  if (!payload.name) return { error: '产品名称不能为空' };
+
+  const id = event.id ? Number(event.id) : 0;
+  if (id) {
+    payload.updated_at = stamp;
+    await db.collection('products').where({ id }).update({ data: payload });
+    return { id, updated: true };
+  }
+  const newId = await nextId('products', 2001);
+  payload.id = newId;
+  payload.created_at = stamp;
+  payload.updated_at = stamp;
+  await db.collection('products').add({ data: payload });
+  return { id: newId, updated: false };
+}
+
 // ---------------- 入口 ----------------
 exports.main = async (event) => {
   const action = event && event.action;
@@ -242,6 +310,16 @@ exports.main = async (event) => {
         return { ok: true, data: await listDocuments(event) };
       case 'getDocument':
         return { ok: true, data: await getDocument(event.id) };
+      case 'saveCustomer': {
+        const result = await saveCustomer(event);
+        if (result.error) return { ok: false, code: 'INVALID', message: result.error };
+        return { ok: true, data: result };
+      }
+      case 'saveProduct': {
+        const result = await saveProduct(event);
+        if (result.error) return { ok: false, code: 'INVALID', message: result.error };
+        return { ok: true, data: result };
+      }
       default:
         return { ok: false, code: 'BAD_ACTION', message: '未知操作：' + action };
     }

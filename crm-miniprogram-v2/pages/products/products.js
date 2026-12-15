@@ -46,4 +46,14 @@ Page({
   onItemTap(e) {
     wx.navigateTo({ url: '/pages/product-detail/product-detail?id=' + e.currentTarget.dataset.id });
   },
+
+  onAdd() {
+    wx.navigateTo({ url: '/pages/product-edit/product-edit' });
+  },
+
+  // 从编辑页返回后刷新列表
+  onShow() {
+    if (this._loaded) this.loadData(true);
+    this._loaded = true;
+  },
 });

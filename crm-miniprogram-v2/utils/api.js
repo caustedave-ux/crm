@@ -229,6 +229,65 @@ async function getDocument(id) {
   }
 }
 
+// ---------------- 写操作（客户/产品，均走 apiAuth 鉴权）----------------
+// MOCK 模式：内存写入，刷新后失效；真实模式：云函数校验白名单后写库。
+async function saveCustomer(data) {
+  const d = data || {};
+  if (useMock()) {
+    if (!String(d.company_name || '').trim()) throw new Error('公司名称不能为空');
+    if (d.id) {
+      const idx = mock.customers.findIndex((c) => c.id === Number(d.id));
+      if (idx >= 0) Object.assign(mock.customers[idx], d, { id: Number(d.id) });
+      return { id: Number(d.id), updated: true };
+    }
+    const newId = mock.customers.reduce((m, c) => Math.max(m, Number(c.id) || 0), 1000) + 1;
+    mock.customers.unshift(Object.assign({}, d, { id: newId, created_at: new Date().toISOString().slice(0, 16).replace('T', ' ') }));
+    return { id: newId, updated: false };
+  }
+  try {
+    return await call('saveCustomer', d);
+  } catch (err) {
+    console.error('[api.saveCustomer]', err);
+    throw fail(err, '客户保存失败');
+  }
+}
+
+async function saveProduct(data) {
+  const d = data || {};
+  if (useMock()) {
+    if (!String(d.name || '').trim()) throw new Error('产品名称不能为空');
+    if (d.id) {
+      const idx = mock.products.findIndex((p) => p.id === Number(d.id));
+      if (idx >= 0) Object.assign(mock.products[idx], d, { id: Number(d.id) });
+      return { id: Number(d.id), updated: true };
+    }
+    const newId = mock.products.reduce((m, p) => Math.max(m, Number(p.id) || 0), 2000) + 1;
+    mock.products.unshift(Object.assign({}, d, { id: newId }));
+    return { id: newId, updated: false };
+  }
+  try {
+    return await call('saveProduct', d);
+  } catch (err) {
+    console.error('[api.saveProduct]', err);
+    throw fail(err, '产品保存失败');
+  }
+}
+
+// 上传图片到云存储，返回 fileID（写入 products.images）
+async function uploadImage(filePath) {
+  if (useMock()) return filePath; // 演示模式直接用本地路径
+  if (!wx.cloud || !wx.cloud.uploadFile) throw new Error('云存储不可用');
+  const ext = (filePath.match(/\.([a-zA-Z0-9]+)$/) || [])[1] || 'jpg';
+  const cloudPath = 'product-images/' + Date.now() + '-' + Math.floor(Math.random() * 100000) + '.' + ext;
+  try {
+    const res = await wx.cloud.uploadFile({ cloudPath, filePath });
+    return res.fileID;
+  } catch (err) {
+    console.error('[api.uploadImage]', err);
+    throw fail(err, '图片上传失败');
+  }
+}
+
 module.exports = {
   PAGE_SIZE,
   CUSTOMER_STATUS: mock.CUSTOMER_STATUS,
@@ -249,4 +308,7 @@ module.exports = {
   getProduct,
   listDocuments,
   getDocument,
+  saveCustomer,
+  saveProduct,
+  uploadImage,
 };

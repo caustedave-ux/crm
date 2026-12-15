@@ -1,0 +1,60 @@
+<view class="page">
+  <view wx:if="{{loading}}" class="load-tip">加载中...</view>
+
+  <block wx:else>
+    <view class="card">
+      <view class="section-title">基本信息</view>
+      <view class="field">
+        <text class="label">公司名称 <text class="required">*</text></text>
+        <input class="input" value="{{form.company_name}}" data-key="company_name" bindinput="onInput" placeholder="请输入公司名称" />
+      </view>
+      <view class="field">
+        <text class="label">英文名称</text>
+        <input class="input" value="{{form.name_en}}" data-key="name_en" bindinput="onInput" placeholder="English name" />
+      </view>
+      <view class="field">
+        <text class="label">国家/地区</text>
+        <input class="input" value="{{form.country}}" data-key="country" bindinput="onInput" placeholder="如：美国" />
+      </view>
+      <view class="field">
+        <text class="label">联系人</text>
+        <input class="input" value="{{form.contact_person}}" data-key="contact_person" bindinput="onInput" placeholder="联系人姓名" />
+      </view>
+      <view class="field">
+        <text class="label">电话</text>
+        <input class="input" type="number" value="{{form.phone}}" data-key="phone" bindinput="onInput" placeholder="联系电话" />
+      </view>
+      <view class="field">
+        <text class="label">邮箱</text>
+        <input class="input" value="{{form.email}}" data-key="email" bindinput="onInput" placeholder="邮箱地址" />
+      </view>
+    </view>
+
+    <view class="card">
+      <view class="section-title">客户分类</view>
+      <view class="field">
+        <text class="label">状态</text>
+        <picker mode="selector" range="{{statusOptions}}" value="{{statusIndex}}" bindchange="onStatusChange">
+          <view class="picker">{{form.status || '请选择状态'}} <text class="arrow">›</text></view>
+        </picker>
+      </view>
+      <view class="field">
+        <text class="label">行业</text>
+        <input class="input" value="{{form.industry}}" data-key="industry" bindinput="onInput" placeholder="如：建材" />
+      </view>
+      <view class="field">
+        <text class="label">来源</text>
+        <input class="input" value="{{form.source}}" data-key="source" bindinput="onInput" placeholder="如：展会 / B2B平台" />
+      </view>
+    </view>
+
+    <view class="card">
+      <view class="section-title">备注</view>
+      <view class="field">
+        <textarea class="textarea" value="{{form.notes}}" data-key="notes" bindinput="onInput" placeholder="记录客户偏好、沟通要点等" maxlength="-1" auto-height />
+      </view>
+    </view>
+
+    <button class="save-btn" bindtap="onSave" loading="{{saving}}">{{isEdit ? '保存修改' : '新增客户'}}</button>
+  </block>
+</view>

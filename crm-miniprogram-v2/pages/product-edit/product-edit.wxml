@@ -1,0 +1,137 @@
+<view class="page">
+  <view wx:if="{{loading}}" class="load-tip">加载中...</view>
+
+  <block wx:else>
+    <!-- 图片 -->
+    <view class="card">
+      <view class="section-title">产品图片</view>
+      <view class="image-grid">
+        <view wx:for="{{imageList}}" wx:key="*this" class="image-item">
+          <image src="{{item}}" mode="aspectFill" class="image-thumb" />
+          <view class="image-remove" data-index="{{index}}" bindtap="onRemoveImage">×</view>
+        </view>
+        <view wx:if="{{imageList.length < 9}}" class="image-add" bindtap="onChooseImage">
+          <text class="add-plus">+</text>
+          <text class="add-label">添加图片</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 基本信息 -->
+    <view class="card">
+      <view class="section-title">基本信息</view>
+      <view class="field">
+        <text class="label">产品名称 <text class="required">*</text></text>
+        <input class="input" value="{{form.name}}" data-key="name" bindinput="onInput" placeholder="请输入产品名称" />
+      </view>
+      <view class="field">
+        <text class="label">英文名称</text>
+        <input class="input" value="{{form.name_en}}" data-key="name_en" bindinput="onInput" placeholder="English name" />
+      </view>
+      <view class="field">
+        <text class="label">货号 / 型号</text>
+        <input class="input" value="{{form.model}}" data-key="model" bindinput="onInput" placeholder="如：DL-100" />
+      </view>
+      <view class="field">
+        <text class="label">HS 编码</text>
+        <input class="input" value="{{form.hs_code}}" data-key="hs_code" bindinput="onInput" placeholder="海关编码" />
+      </view>
+      <view class="field">
+        <text class="label">规格</text>
+        <input class="input" value="{{form.specs}}" data-key="specs" bindinput="onInput" placeholder="规格描述" />
+      </view>
+      <view class="field">
+        <text class="label">材质</text>
+        <input class="input" value="{{form.material}}" data-key="material" bindinput="onInput" placeholder="如：铝合金" />
+      </view>
+      <view class="field">
+        <text class="label">颜色</text>
+        <input class="input" value="{{form.color}}" data-key="color" bindinput="onInput" placeholder="如：银白" />
+      </view>
+      <view class="field">
+        <text class="label">产地</text>
+        <input class="input" value="{{form.origin}}" data-key="origin" bindinput="onInput" placeholder="如：中国" />
+      </view>
+    </view>
+
+    <!-- 价格与库存 -->
+    <view class="card">
+      <view class="section-title">价格与库存</view>
+      <view class="field-row">
+        <view class="field half">
+          <text class="label">单价</text>
+          <input class="input" type="digit" value="{{form.price}}" data-key="price" bindinput="onInput" placeholder="0" />
+        </view>
+        <view class="field half">
+          <text class="label">币种</text>
+          <input class="input" value="{{form.currency}}" data-key="currency" bindinput="onInput" placeholder="USD" />
+        </view>
+      </view>
+      <view class="field-row">
+        <view class="field half">
+          <text class="label">进货价</text>
+          <input class="input" type="digit" value="{{form.cost_price}}" data-key="cost_price" bindinput="onInput" placeholder="0" />
+        </view>
+        <view class="field half">
+          <text class="label">单位</text>
+          <input class="input" value="{{form.unit}}" data-key="unit" bindinput="onInput" placeholder="件/套/吨" />
+        </view>
+      </view>
+      <view class="field-row">
+        <view class="field half">
+          <text class="label">库存</text>
+          <input class="input" type="digit" value="{{form.stock}}" data-key="stock" bindinput="onInput" placeholder="0" />
+        </view>
+        <view class="field half">
+          <text class="label">预警线</text>
+          <input class="input" type="digit" value="{{form.stock_alert}}" data-key="stock_alert" bindinput="onInput" placeholder="0" />
+        </view>
+      </view>
+    </view>
+
+    <!-- 装箱与物流 -->
+    <view class="card">
+      <view class="section-title">装箱与物流</view>
+      <view class="field-row">
+        <view class="field half">
+          <text class="label">装箱数（每箱）</text>
+          <input class="input" type="digit" value="{{form.pcs_per_ctn}}" data-key="pcs_per_ctn" bindinput="onInput" placeholder="0" />
+        </view>
+        <view class="field half">
+          <text class="label">箱数</text>
+          <input class="input" type="digit" value="{{form.ctn_count}}" data-key="ctn_count" bindinput="onInput" placeholder="0" />
+        </view>
+      </view>
+      <view class="field-row">
+        <view class="field half">
+          <text class="label">体积</text>
+          <input class="input" type="digit" value="{{form.volume}}" data-key="volume" bindinput="onInput" placeholder="0" />
+        </view>
+        <view class="field half">
+          <text class="label">重量</text>
+          <input class="input" type="digit" value="{{form.weight}}" data-key="weight" bindinput="onInput" placeholder="0" />
+        </view>
+      </view>
+      <view class="field-row">
+        <view class="field half">
+          <text class="label">最小起订量</text>
+          <input class="input" type="digit" value="{{form.moq}}" data-key="moq" bindinput="onInput" placeholder="0" />
+        </view>
+        <view class="field half">
+          <text class="label">状态</text>
+          <input class="input" value="{{form.status}}" data-key="status" bindinput="onInput" placeholder="在售" />
+        </view>
+      </view>
+    </view>
+
+    <!-- 备注 -->
+    <view class="card">
+      <view class="section-title">备注</view>
+      <view class="field">
+        <textarea class="textarea" value="{{form.notes}}" data-key="notes" bindinput="onInput" placeholder="包装要求、注意事项等" maxlength="-1" auto-height />
+      </view>
+    </view>
+
+    <button class="save-btn" bindtap="onSave" loading="{{saving}}">{{isEdit ? '保存修改' : '新增产品'}}</button>
+  </block>
+</view>

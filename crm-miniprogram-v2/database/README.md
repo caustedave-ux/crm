@@ -18,7 +18,9 @@
 | status | string | 潜在客户/报价中/意向客户/合作客户 |
 | industry | string | 行业 |
 | source | string | 来源 |
-| created_at | string | 建档时间 `YYYY-MM-DD HH:mm` |
+| notes | string | 备注（新增/编辑页可写） |
+| address / website / fax / whatsapp / wechat | string | 扩展联系方式（可选） |
+| created_at / updated_at | string | 建档 / 更新时间 `YYYY-MM-DD HH:mm` |
 
 ### contacts（联系人）
 `id` / `customer_id`(number) / `name` / `position` / `phone` / `email` / `is_primary`(number)
@@ -27,7 +29,12 @@
 `id` / `customer_id`(number) / `type` / `subject` / `activity_date` / `next_follow_date` / `priority` / `contact_person` / `archived`(number: 0/1)
 
 ### products（产品）
-`id` / `name` / `name_en` / `model` / `hs_code` / `unit` / `price`(number) / `currency` / `stock`(number) / `stock_alert`(number) / `origin` / `color` / `notes` / `images`(string, JSON 数组)
+`id` / `name` / `name_en` / `model`(货号) / `hs_code` / `unit` / `price`(number) / `cost_price`(number) / `currency` / `stock`(number) / `stock_alert`(number) / `origin` / `color` / `notes` / `images`(string, JSON 数组) / `image`(string, 首图，兼容主系统)
+
+装箱物流字段（对齐主系统）：`pcs_per_ctn`(number, 装箱数/每箱) / `ctn_count`(number, 箱数) / `volume`(number, 体积) / `weight`(number, 重量) / `moq`(number, 最小起订量)
+其他可选：`material` / `finish` / `specs` / `description` / `status` / `lead_time_days` / `sample_lead_time_days`
+
+> 说明：主系统里「货号」即 `model` 字段（产品详情页显示"货号 xxx"取的就是 model），因此小程序沿用 `model`，不另建字段。
 
 ### documents（单据）
 `id` / `doc_no` / `doc_type` / `title` / `status` / `customer_id`(number) / `total_amount`(number) / `currency` / `issue_date` / `items`(string, JSON 数组)

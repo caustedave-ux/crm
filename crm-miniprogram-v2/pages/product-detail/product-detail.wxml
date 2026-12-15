@@ -7,6 +7,11 @@
   </view>
 
   <block wx:elif="{{product}}">
+    <!-- 图片轮播 -->
+    <view wx:if="{{images.length > 0}}" class="image-strip">
+      <image wx:for="{{images}}" wx:key="*this" src="{{item}}" mode="aspectFill" class="detail-image" data-src="{{item}}" bindtap="onPreviewImage" />
+    </view>
+
     <!-- 头部 -->
     <view class="card head">
       <view class="row-between">
@@ -18,6 +23,7 @@
         <text class="price">{{priceText}}</text>
         <text class="unit">/ {{product.unit}}</text>
       </view>
+      <view class="edit-entry" bindtap="onEdit">✎ 编辑产品</view>
     </view>
 
     <!-- 库存概览 -->
@@ -37,12 +43,25 @@
     <!-- 产品参数 -->
     <view class="card">
       <view class="section-title">产品参数</view>
-      <view class="info-row"><text class="info-label">型号</text><text class="info-value">{{product.model}}</text></view>
+      <view class="info-row"><text class="info-label">货号/型号</text><text class="info-value">{{product.model}}</text></view>
       <view class="info-row"><text class="info-label">HS 编码</text><text class="info-value">{{product.hs_code}}</text></view>
       <view class="info-row"><text class="info-label">产地</text><text class="info-value">{{product.origin}}</text></view>
       <view class="info-row"><text class="info-label">颜色</text><text class="info-value">{{product.color}}</text></view>
       <view class="info-row"><text class="info-label">币种</text><text class="info-value">{{product.currency}}</text></view>
-      <view wx:if="{{product.notes}}" class="info-row"><text class="info-label">备注</text><text class="info-value">{{product.notes}}</text></view>
+    </view>
+
+    <!-- 装箱与物流 -->
+    <view class="card">
+      <view class="section-title">装箱与物流</view>
+      <view class="info-row"><text class="info-label">装箱数</text><text class="info-value">{{product.pcs_per_ctn}} / 箱</text></view>
+      <view class="info-row"><text class="info-label">箱数</text><text class="info-value">{{product.ctn_count}}</text></view>
+      <view class="info-row"><text class="info-label">体积</text><text class="info-value">{{product.volume}}</text></view>
+      <view class="info-row"><text class="info-label">重量</text><text class="info-value">{{product.weight}}</text></view>
+    </view>
+
+    <view wx:if="{{product.notes}}" class="card">
+      <view class="section-title">备注</view>
+      <view class="notes-text">{{product.notes}}</view>
     </view>
   </block>
 </view>
