@@ -322,6 +322,24 @@ function cloudToHttps(id) {
   return 'https://' + bucket + '.tcb.qcloud.la/' + path;
 }
 
+// 云开发 SDK 下载到本地临时路径：走当前用户身份鉴权，私有权限也能读，
+// 且绕开公有读直链 403、downloadFile 合法域名校验与套餐升级限制。
+const _downloaded = {};
+async function downloadCloudImage(fileID) {
+  if (_downloaded[fileID]) return _downloaded[fileID];
+  if (!wx.cloud || !wx.cloud.downloadFile) return '';
+  try {
+    const res = await wx.cloud.downloadFile({ fileID });
+    if (res.statusCode === 200 && res.tempFilePath) {
+      _downloaded[fileID] = res.tempFilePath;
+      return res.tempFilePath;
+    }
+  } catch (err) {
+    console.warn('[api.downloadCloudImage]', err);
+  }
+  return '';
+}
+
 async function resolveFileURLs(ids) {
   const uniq = [];
   (ids || []).forEach((s) => {
@@ -330,12 +348,20 @@ async function resolveFileURLs(ids) {
   });
   const map = {};
   if (!uniq.length) return map;
-  // 首选：官方接口换临时链接（私有权限时带签名，公有读时链接不过期）
-  if (!useMock() && wx.cloud && wx.cloud.getTempFileURL) {
+  // 首选：SDK 下载成本地临时路径，最不依赖云端权限配置
+  if (!useMock()) {
+    await Promise.all(uniq.map(async (v) => {
+      const p = await downloadCloudImage(v);
+      if (p) map[v] = p;
+    }));
+  }
+  // 次选：官方接口换临时链接（公有读时链接不过期，私有读带签名）
+  const pending = uniq.filter((v) => !map[v]);
+  if (pending.length && !useMock() && wx.cloud && wx.cloud.getTempFileURL) {
     try {
       // 官方限制：一次最多 50 个
-      for (let i = 0; i < uniq.length; i += 50) {
-        const res = await wx.cloud.getTempFileURL({ fileList: uniq.slice(i, i + 50) });
+      for (let i = 0; i < pending.length; i += 50) {
+        const res = await wx.cloud.getTempFileURL({ fileList: pending.slice(i, i + 50) });
         (res.fileList || []).forEach((f) => {
           if (f.status === 0 && f.tempFileURL) map[f.fileID] = f.tempFileURL;
         });
@@ -344,7 +370,7 @@ async function resolveFileURLs(ids) {
       console.warn('[api.resolveFileURLs] 接口换链失败，改用公有读直链', err);
     }
   }
-  // 兜底：接口不可用/未换到的，用公有读直链（云存储默认「所有用户可读」时有效）
+  // 末选：公有读直链（仅当文件确为「所有用户可读」时有效）
   uniq.forEach((v) => {
     if (!map[v]) {
       const u = cloudToHttps(v);
