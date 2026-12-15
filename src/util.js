@@ -215,7 +215,7 @@ function makePhone(code, number) {
   return prefix + ' ' + n;
 }
 
-// 拆分完整电话 -> { code:'+968', number:'9417 2440' }
+// 拆分完整电话 -> { code:'+968', number:'0000 0000' }（示例值，非真实号码）
 function splitPhone(phone) {
   const raw = String(phone || '').trim();
   if (!raw) return { code: '', number: '' };
