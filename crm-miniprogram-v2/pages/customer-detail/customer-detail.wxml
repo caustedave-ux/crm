@@ -1,0 +1,73 @@
+<view class="page">
+  <view wx:if="{{loading}}" class="skeleton-item">
+    <view class="skeleton-lines">
+      <view class="skeleton-line"></view>
+      <view class="skeleton-line short"></view>
+    </view>
+  </view>
+
+  <block wx:elif="{{customer}}">
+    <!-- 客户头部 -->
+    <view class="card head-card">
+      <view class="row-between">
+        <text class="company-name">{{customer.company_name}}</text>
+        <text class="tag {{customer.status === '合作客户' ? 'tag-green' : (customer.status === '报价中' ? 'tag-orange' : 'tag-gray')}}">{{customer.status}}</text>
+      </view>
+      <view class="subtitle en">{{customer.name_en}}</view>
+      <view class="head-tags">
+        <text class="tag tag-gray">🌍 {{customer.country}}</text>
+        <text class="tag tag-gray">{{customer.industry}}</text>
+        <text class="tag tag-gray">来源 {{customer.source}}</text>
+      </view>
+    </view>
+
+    <!-- Tab 切换 -->
+    <view class="tabs">
+      <view class="tab {{tab === 'info' ? 'tab-active' : ''}}" bindtap="onTabTap" data-tab="info">资料与联系人</view>
+      <view class="tab {{tab === 'follow' ? 'tab-active' : ''}}" bindtap="onTabTap" data-tab="follow">跟进记录</view>
+    </view>
+
+    <!-- 资料 -->
+    <block wx:if="{{tab === 'info'}}">
+      <view class="card">
+        <view class="section-title">基本信息</view>
+        <view class="info-row"><text class="info-label">联系人</text><text class="info-value">{{customer.contact_person}}</text></view>
+        <view class="info-row"><text class="info-label">电话</text><text class="info-value phone" bindtap="onCall" data-phone="{{customer.phone}}">{{customer.phone}} 📞</text></view>
+        <view class="info-row"><text class="info-label">邮箱</text><text class="info-value">{{customer.email}}</text></view>
+        <view class="info-row"><text class="info-label">建档时间</text><text class="info-value">{{customer.created_at}}</text></view>
+      </view>
+
+      <view class="card">
+        <view class="section-title">联系人（{{contacts.length}}）</view>
+        <empty-state wx:if="{{contacts.length === 0}}" text="暂无联系人" />
+        <view wx:for="{{contacts}}" wx:key="id" class="contact-item">
+          <view class="avatar">{{item.name[0]}}</view>
+          <view class="flex-1">
+            <view class="row-between">
+              <text class="contact-name">{{item.name}}</text>
+              <text wx:if="{{item.is_primary}}" class="tag">主要</text>
+            </view>
+            <view class="subtitle">{{item.position}} · {{item.phone}}</view>
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <!-- 跟进 -->
+    <block wx:else>
+      <view class="card">
+        <view class="section-title">跟进记录（{{activities.length}}）</view>
+        <empty-state wx:if="{{activities.length === 0}}" text="暂无跟进记录" />
+        <view wx:for="{{activities}}" wx:key="id" class="activity-item">
+          <view class="row-between">
+            <text class="tag tag-gray">{{item.type}}</text>
+            <text class="tag {{item.priority === '高' ? 'tag-red' : 'tag-gray'}}">{{item.priority}}优先</text>
+          </view>
+          <view class="activity-subject">{{item.subject}}</view>
+          <view class="subtitle">{{item.activity_date}} · {{item.contact_person}}</view>
+          <view wx:if="{{item.next_follow_date}}" class="next-follow">⏰ 下次跟进 {{item.next_follow_date}}</view>
+        </view>
+      </view>
+    </block>
+  </block>
+</view>

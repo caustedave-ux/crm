@@ -1,0 +1,15 @@
+.head { padding: 32rpx; }
+.doc-title { font-size: 34rpx; font-weight: 700; color: #1f2937; }
+.total-row { display: flex; align-items: baseline; justify-content: space-between; margin-top: 28rpx; padding-top: 24rpx; border-top: 1rpx solid #f3f4f6; }
+.total-amount { font-size: 48rpx; font-weight: 700; color: #ef4444; }
+
+.section-title { font-size: 30rpx; font-weight: 600; margin-bottom: 20rpx; }
+.info-row { display: flex; align-items: center; padding: 18rpx 0; border-bottom: 1rpx solid #f3f4f6; }
+.info-row:last-child { border-bottom: none; }
+.info-label { width: 180rpx; color: #9ca3af; font-size: 26rpx; }
+.info-value { flex: 1; font-size: 28rpx; color: #1f2937; }
+
+.item-row { padding: 20rpx 0; border-bottom: 1rpx solid #f3f4f6; }
+.item-row:last-child { border-bottom: none; }
+.item-name { font-size: 28rpx; font-weight: 600; color: #1f2937; }
+.item-amount { font-size: 28rpx; font-weight: 600; color: #ef4444; }

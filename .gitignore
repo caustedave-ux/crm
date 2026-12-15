@@ -9,6 +9,11 @@ WhatsApp聊天记录/
 *.sqlite-journal
 *.db
 
+# ===== V2 小程序私密配置（真实环境ID + 真实数据，绝不公开）=====
+crm-miniprogram-v2/tools/cloud-import/
+crm-miniprogram-v2/utils/config.local.js
+crm-miniprogram-v2/project.private.config.json
+
 # ===== 日志 =====
 *.log
 server.log

@@ -1,0 +1,72 @@
+# 云数据库集合设计（标准微信云开发）
+
+> 字段对齐现有电脑版 CRM（`D:/外贸CRM`）与 WorkBuddy 云同步的集合结构，方便后续把本地 SQLite 数据导入云端。
+> 集合命名、索引、权限配置均以微信官方最新文档为准。
+
+## 一、集合清单
+
+### customers（客户）
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | number | 业务主键（沿用电脑版自增 id） |
+| company_name | string | 公司名称 |
+| name_en | string | 英文名称 |
+| country | string | 国家 |
+| contact_person | string | 联系人 |
+| phone | string | 电话 |
+| email | string | 邮箱 |
+| status | string | 潜在客户/报价中/意向客户/合作客户 |
+| industry | string | 行业 |
+| source | string | 来源 |
+| created_at | string | 建档时间 `YYYY-MM-DD HH:mm` |
+
+### contacts（联系人）
+`id` / `customer_id`(number) / `name` / `position` / `phone` / `email` / `is_primary`(number)
+
+### activities（跟进记录）
+`id` / `customer_id`(number) / `type` / `subject` / `activity_date` / `next_follow_date` / `priority` / `contact_person` / `archived`(number: 0/1)
+
+### products（产品）
+`id` / `name` / `name_en` / `model` / `hs_code` / `unit` / `price`(number) / `currency` / `stock`(number) / `stock_alert`(number) / `origin` / `color` / `notes` / `images`(string, JSON 数组)
+
+### documents（单据）
+`id` / `doc_no` / `doc_type` / `title` / `status` / `customer_id`(number) / `total_amount`(number) / `currency` / `issue_date` / `items`(string, JSON 数组)
+
+## 二、建议索引
+
+| 集合 | 索引字段 | 用途 |
+|---|---|---|
+| customers | `id` | 主键查询 |
+| customers | `status` + `id` | 状态筛选 |
+| contacts | `customer_id` | 客户详情 |
+| activities | `customer_id` + `activity_date` | 跟进记录 |
+| activities | `next_follow_date` | 工作台待跟进 |
+| products | `id` | 主键 |
+| documents | `id` | 主键 |
+| documents | `doc_type` + `id` | 类型筛选 |
+
+> 在云开发控制台 → 数据库 → 对应集合 → 索引管理中添加。
+
+## 三、安全规则（首期）
+
+首期为内部工具类小程序，游客可浏览（审核合规要求：不能打开即强制登录）。
+建议规则（**以微信官方最新安全规则文档为准**）：
+
+```json
+{
+  "read": true,
+  "write": "auth != null"
+}
+```
+
+含义：所有人可读；仅登录用户可写。写操作前端已用 `requireLogin()` 拦截。
+正式环境如需更严格的按人隔离，可在每行加 `owner_id` 并按 `doc.owner_id == auth.openid` 收紧。
+
+## 四、数据导入
+
+现有电脑版数据在 `D:/外贸CRM/data/crm.db`（SQLite）。导入方式二选一：
+
+1. **控制台手动导入**：从 SQLite 导出 JSON（字段对齐上表），在云开发控制台逐集合导入。
+2. **脚本导入**：参考 `D:/外贸CRM/tools/sync-cloud.js` 的读库逻辑，写一次性脚本调用云开发 SDK 批量导入。
+
+> 注意：导入前确认数据已脱敏（本仓库为公开仓库，不得含真实客户手机号/邮箱/统一社会信用代码）。

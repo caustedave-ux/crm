@@ -1,0 +1,19 @@
+.head { padding: 32rpx; }
+.p-name { font-size: 36rpx; font-weight: 700; color: #1f2937; }
+.price-row { margin-top: 24rpx; }
+.price { font-size: 52rpx; font-weight: 700; color: #ef4444; }
+.unit { font-size: 24rpx; color: #9ca3af; }
+
+.stock-num { font-size: 48rpx; font-weight: 700; color: #1f2937; margin-top: 8rpx; }
+.stock-low { color: #ef4444; }
+.alert-box { text-align: right; }
+.alert-num { font-size: 32rpx; font-weight: 600; color: #f59e0b; margin-top: 8rpx; }
+
+.section-title { font-size: 30rpx; font-weight: 600; margin-bottom: 20rpx; }
+.info-row {
+  display: flex; align-items: center; padding: 18rpx 0;
+  border-bottom: 1rpx solid #f3f4f6;
+}
+.info-row:last-child { border-bottom: none; }
+.info-label { width: 180rpx; color: #9ca3af; font-size: 26rpx; }
+.info-value { flex: 1; font-size: 28rpx; color: #1f2937; }

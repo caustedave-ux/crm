@@ -1,0 +1,94 @@
+<view class="page">
+  <!-- MOCK 演示提示 -->
+  <view wx:if="{{mockMode}}" class="mock-tip">演示数据模式 · 配置云环境后自动切换真实数据</view>
+
+  <!-- 顶部问候 -->
+  <view class="hero">
+    <view class="hero-title">工作台</view>
+    <view class="hero-sub">{{overview.today}} · 数据概览</view>
+  </view>
+
+  <!-- 骨架屏 -->
+  <view wx:if="{{loading}}">
+    <view class="stats-grid">
+      <view wx:for="{{[1,2,3,4]}}" wx:key="*this" class="skeleton-stat"></view>
+    </view>
+  </view>
+
+  <block wx:elif="{{overview}}">
+    <!-- 关键指标 -->
+    <view class="stats-grid">
+      <view
+        wx:for="{{statsCards}}"
+        wx:key="label"
+        class="stat-card"
+        bindtap="onCardTap"
+        data-url="{{item.url}}"
+      >
+        <view class="stat-value" style="color:{{item.color}}">{{item.value}}</view>
+        <view class="stat-label">{{item.label}}</view>
+      </view>
+    </view>
+
+    <!-- 本月业绩 -->
+    <view class="card">
+      <view class="row-between">
+        <text class="section-title">本月单据金额</text>
+        <text class="tag tag-orange">进行中</text>
+      </view>
+      <view class="amount">{{overview.amountText}}</view>
+      <view class="subtitle">共 {{overview.stats.docMonth}} 张单据 · 产品 {{overview.stats.productCount}} 款</view>
+    </view>
+
+    <!-- 待跟进 -->
+    <view class="card">
+      <view class="row-between section-head">
+        <text class="section-title">待跟进</text>
+        <text class="more" bindtap="goDocuments">查看单据 ›</text>
+      </view>
+      <empty-state wx:if="{{overview.upcoming.length === 0}}" text="暂无待跟进事项" />
+      <view
+        wx:for="{{overview.upcoming}}"
+        wx:key="id"
+        class="follow-item"
+        bindtap="onCustomerTap"
+        data-id="{{item.customer_id}}"
+      >
+        <view class="follow-dot"></view>
+        <view class="flex-1">
+          <view class="row-between">
+            <text class="follow-subject ellipsis">{{item.subject}}</text>
+            <text wx:if="{{item.overdue}}" class="tag tag-red">逾期</text>
+            <text wx:else class="tag">{{item.priority}}</text>
+          </view>
+          <view class="subtitle">{{item.company_name}} · {{item.next_follow_date}}</view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 最近单据 -->
+    <view class="card">
+      <view class="row-between section-head">
+        <text class="section-title">最近单据</text>
+        <text class="more" bindtap="goDocuments">全部 ›</text>
+      </view>
+      <empty-state wx:if="{{overview.recentDocs.length === 0}}" text="暂无单据" />
+      <view
+        wx:for="{{overview.recentDocs}}"
+        wx:key="id"
+        class="doc-item"
+        bindtap="onDocTap"
+        data-id="{{item.id}}"
+      >
+        <view class="flex-1">
+          <view class="row-between">
+            <text class="doc-title ellipsis">{{item.title}}</text>
+            <text class="doc-amount">{{item.amountText}}</text>
+          </view>
+          <view class="subtitle">{{item.doc_no}} · {{item.company_name}} · {{item.issue_date}}</view>
+        </view>
+        <text class="arrow">›</text>
+      </view>
+    </view>
+  </block>
+</view>

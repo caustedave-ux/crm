@@ -1,0 +1,36 @@
+.head-card { padding: 32rpx; }
+.company-name { font-size: 36rpx; font-weight: 700; color: #1f2937; max-width: 460rpx; }
+.en { margin-top: 8rpx; }
+.head-tags { display: flex; flex-wrap: wrap; gap: 12rpx; margin-top: 24rpx; }
+
+.tabs { display: flex; gap: 16rpx; margin-bottom: 24rpx; }
+.tab {
+  padding: 16rpx 32rpx;
+  font-size: 28rpx;
+  color: #6b7280;
+  background: #fff;
+  border-radius: 999rpx;
+}
+.tab-active { color: #fff; background: #2f6bff; }
+
+.section-title { font-size: 30rpx; font-weight: 600; margin-bottom: 20rpx; }
+.info-row {
+  display: flex;
+  align-items: center;
+  padding: 18rpx 0;
+  border-bottom: 1rpx solid #f3f4f6;
+}
+.info-row:last-child { border-bottom: none; }
+.info-label { width: 160rpx; color: #9ca3af; font-size: 26rpx; }
+.info-value { flex: 1; font-size: 28rpx; color: #1f2937; }
+.phone { color: #2f6bff; }
+
+.contact-item { display: flex; gap: 20rpx; align-items: center; padding: 20rpx 0; border-bottom: 1rpx solid #f3f4f6; }
+.contact-item:last-child { border-bottom: none; }
+.avatar { width: 72rpx; height: 72rpx; border-radius: 50%; background: #eaf0ff; color: #2f6bff; display: flex; align-items: center; justify-content: center; font-size: 30rpx; font-weight: 600; }
+.contact-name { font-size: 28rpx; font-weight: 600; }
+
+.activity-item { padding: 20rpx 0; border-bottom: 1rpx solid #f3f4f6; }
+.activity-item:last-child { border-bottom: none; }
+.activity-subject { font-size: 28rpx; color: #1f2937; margin: 12rpx 0 6rpx; }
+.next-follow { margin-top: 12rpx; font-size: 24rpx; color: #d97706; }

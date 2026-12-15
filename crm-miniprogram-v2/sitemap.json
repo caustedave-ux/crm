@@ -1,0 +1,6 @@
+{
+  "desc": "内网 CRM 系统，不希望被微信搜索收录",
+  "rules": [
+    { "action": "disallow", "page": "*" }
+  ]
+}

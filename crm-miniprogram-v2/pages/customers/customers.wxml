@@ -1,0 +1,65 @@
+<view class="page">
+  <!-- 搜索 -->
+  <view class="search-bar">
+    <text class="search-icon">🔍</text>
+    <input
+      value="{{kw}}"
+      bindinput="onSearchInput"
+      bindconfirm="onSearchConfirm"
+      placeholder="搜索公司 / 国家 / 联系人"
+      confirm-type="search"
+    />
+  </view>
+
+  <!-- 状态筛选 -->
+  <scroll-view scroll-x class="chips">
+    <view
+      wx:for="{{statusList}}"
+      wx:key="key"
+      class="chip {{status === item.key ? 'chip-active' : ''}}"
+      bindtap="onStatusTap"
+      data-key="{{item.key}}"
+    >{{item.name}}</view>
+  </scroll-view>
+
+  <!-- 骨架屏 -->
+  <view wx:if="{{loading && list.length === 0}}">
+    <view wx:for="{{[1,2,3,4,5]}}" wx:key="*this" class="skeleton-item">
+      <view class="skeleton-img"></view>
+      <view class="skeleton-lines">
+        <view class="skeleton-line"></view>
+        <view class="skeleton-line short"></view>
+      </view>
+    </view>
+  </view>
+
+  <!-- 列表 -->
+  <block wx:else>
+    <empty-state wx:if="{{list.length === 0}}" text="没有匹配的客户" />
+
+    <view
+      wx:for="{{list}}"
+      wx:key="id"
+      class="card customer-card"
+      bindtap="onItemTap"
+      data-id="{{item.id}}"
+    >
+      <view class="row-between">
+        <text class="company ellipsis">{{item.company_name}}</text>
+        <text class="tag {{item.status === '合作客户' ? 'tag-green' : (item.status === '报价中' ? 'tag-orange' : 'tag-gray')}}">{{item.status}}</text>
+      </view>
+      <view class="subtitle en-name ellipsis">{{item.name_en}}</view>
+      <view class="row-between meta">
+        <view class="row meta-left">
+          <text class="muted">🌍 {{item.country}}</text>
+          <text class="muted dot">·</text>
+          <text class="muted">{{item.contact_person}}</text>
+        </view>
+        <text class="date">{{item.created_at}}</text>
+      </view>
+    </view>
+
+    <view wx:if="{{loading}}" class="load-tip">加载中...</view>
+    <view wx:elif="{{!hasMore && list.length > 0}}" class="load-tip">没有更多了</view>
+  </block>
+</view>

@@ -1,0 +1,9 @@
+{
+  "name": "apiAuth",
+  "version": "1.0.0",
+  "description": "统一鉴权数据网关：校验 openid 白名单后代查数据库",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}

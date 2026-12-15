@@ -1,0 +1,7 @@
+.doc-card { padding: 28rpx; }
+.doc-no { font-size: 24rpx; color: #9ca3af; margin-left: 16rpx; }
+.doc-title { font-size: 30rpx; font-weight: 600; color: #1f2937; margin-top: 12rpx; }
+.doc-amount { font-size: 30rpx; font-weight: 700; color: #ef4444; margin-left: 20rpx; white-space: nowrap; }
+.meta { margin-top: 20rpx; }
+.date { margin-top: 8rpx; font-size: 22rpx; color: #c0c6cf; }
+.load-tip { text-align: center; color: #9ca3af; font-size: 24rpx; padding: 24rpx 0; }

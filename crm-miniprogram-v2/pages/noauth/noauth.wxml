@@ -1,0 +1,23 @@
+<view class="page">
+  <view class="card">
+    <view class="icon">🔒</view>
+    <view class="title">访问受限</view>
+    <view class="desc">本系统为内部使用，数据仅对授权人员开放。你的身份暂未在授权名单中。</view>
+  </view>
+
+  <view class="card">
+    <view class="section-title">如何获得访问权限</view>
+    <view class="step">1. 复制下方你的身份标识（openid）</view>
+    <view class="step">2. 发送给系统管理员</view>
+    <view class="step">3. 管理员将你加入授权名单后，点下方「重试」即可进入</view>
+  </view>
+
+  <view class="card">
+    <view class="section-title">你的身份标识</view>
+    <view class="openid-box">{{openid || '获取中…'}}</view>
+    <button class="btn" bindtap="copyOpenid">复制 openid</button>
+  </view>
+
+  <button class="btn-primary" bindtap="retry" loading="{{loading}}">我已获授权，重新进入</button>
+  <view class="foot">此页面不展示任何业务数据</view>
+</view>

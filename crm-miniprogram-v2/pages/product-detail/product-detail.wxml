@@ -1,0 +1,48 @@
+<view class="page">
+  <view wx:if="{{loading}}" class="skeleton-item">
+    <view class="skeleton-lines">
+      <view class="skeleton-line"></view>
+      <view class="skeleton-line short"></view>
+    </view>
+  </view>
+
+  <block wx:elif="{{product}}">
+    <!-- 头部 -->
+    <view class="card head">
+      <view class="row-between">
+        <text class="p-name">{{product.name}}</text>
+        <text wx:if="{{low}}" class="tag tag-red">低库存</text>
+      </view>
+      <view class="subtitle">{{product.name_en}}</view>
+      <view class="price-row">
+        <text class="price">{{priceText}}</text>
+        <text class="unit">/ {{product.unit}}</text>
+      </view>
+    </view>
+
+    <!-- 库存概览 -->
+    <view class="card">
+      <view class="row-between">
+        <view>
+          <view class="subtitle">当前库存</view>
+          <view class="stock-num {{low ? 'stock-low' : ''}}">{{stockText}} <text class="unit">{{product.unit}}</text></view>
+        </view>
+        <view class="alert-box">
+          <view class="subtitle">预警线</view>
+          <view class="alert-num">{{product.stock_alert}} {{product.unit}}</view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 产品参数 -->
+    <view class="card">
+      <view class="section-title">产品参数</view>
+      <view class="info-row"><text class="info-label">型号</text><text class="info-value">{{product.model}}</text></view>
+      <view class="info-row"><text class="info-label">HS 编码</text><text class="info-value">{{product.hs_code}}</text></view>
+      <view class="info-row"><text class="info-label">产地</text><text class="info-value">{{product.origin}}</text></view>
+      <view class="info-row"><text class="info-label">颜色</text><text class="info-value">{{product.color}}</text></view>
+      <view class="info-row"><text class="info-label">币种</text><text class="info-value">{{product.currency}}</text></view>
+      <view wx:if="{{product.notes}}" class="info-row"><text class="info-label">备注</text><text class="info-value">{{product.notes}}</text></view>
+    </view>
+  </block>
+</view>

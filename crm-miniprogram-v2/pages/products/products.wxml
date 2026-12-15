@@ -1,0 +1,52 @@
+<view class="page">
+  <view class="search-bar">
+    <text class="search-icon">🔍</text>
+    <input
+      value="{{kw}}"
+      bindinput="onSearchInput"
+      bindconfirm="onSearchConfirm"
+      placeholder="搜索产品名称 / 型号 / HS编码"
+      confirm-type="search"
+    />
+  </view>
+
+  <view wx:if="{{loading && list.length === 0}}">
+    <view wx:for="{{[1,2,3,4,5]}}" wx:key="*this" class="skeleton-item">
+      <view class="skeleton-img"></view>
+      <view class="skeleton-lines">
+        <view class="skeleton-line"></view>
+        <view class="skeleton-line short"></view>
+      </view>
+    </view>
+  </view>
+
+  <block wx:else>
+    <empty-state wx:if="{{list.length === 0}}" text="没有匹配的产品" />
+
+    <view
+      wx:for="{{list}}"
+      wx:key="id"
+      class="card product-card"
+      bindtap="onItemTap"
+      data-id="{{item.id}}"
+    >
+      <view class="row-between">
+        <view class="flex-1">
+          <text class="p-name ellipsis">{{item.name}}</text>
+          <view class="subtitle ellipsis">{{item.name_en}} · {{item.model}}</view>
+        </view>
+        <text class="p-price">{{item.priceText}}</text>
+      </view>
+      <view class="row-between meta">
+        <view class="row stock-wrap">
+          <text class="subtitle">库存 {{item.stockText}} {{item.unit}}</text>
+          <text wx:if="{{item.low}}" class="tag tag-red">低库存</text>
+        </view>
+        <text class="subtitle">HS {{item.hs_code}}</text>
+      </view>
+    </view>
+
+    <view wx:if="{{loading}}" class="load-tip">加载中...</view>
+    <view wx:elif="{{!hasMore && list.length > 0}}" class="load-tip">没有更多了</view>
+  </block>
+</view>

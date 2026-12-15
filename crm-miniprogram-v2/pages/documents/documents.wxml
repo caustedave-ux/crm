@@ -1,0 +1,62 @@
+<view class="page">
+  <view class="search-bar">
+    <text class="search-icon">🔍</text>
+    <input
+      value="{{kw}}"
+      bindinput="onSearchInput"
+      bindconfirm="onSearchConfirm"
+      placeholder="搜索单号 / 标题 / 客户"
+      confirm-type="search"
+    />
+  </view>
+
+  <scroll-view scroll-x class="chips">
+    <view
+      wx:for="{{typeList}}"
+      wx:key="key"
+      class="chip {{type === item.key ? 'chip-active' : ''}}"
+      bindtap="onTypeTap"
+      data-key="{{item.key}}"
+    >{{item.name}}</view>
+  </scroll-view>
+
+  <view wx:if="{{loading && list.length === 0}}">
+    <view wx:for="{{[1,2,3,4,5]}}" wx:key="*this" class="skeleton-item">
+      <view class="skeleton-lines">
+        <view class="skeleton-line"></view>
+        <view class="skeleton-line short"></view>
+      </view>
+    </view>
+  </view>
+
+  <block wx:else>
+    <empty-state wx:if="{{list.length === 0}}" text="没有匹配的单据" />
+
+    <view
+      wx:for="{{list}}"
+      wx:key="id"
+      class="card doc-card"
+      bindtap="onItemTap"
+      data-id="{{item.id}}"
+    >
+      <view class="row-between">
+        <view class="flex-1">
+          <view class="row">
+            <text class="tag tag-gray">{{item.typeName}}</text>
+            <text class="doc-no">{{item.doc_no}}</text>
+          </view>
+          <view class="doc-title ellipsis">{{item.title}}</view>
+        </view>
+        <text class="doc-amount">{{item.amountText}}</text>
+      </view>
+      <view class="row-between meta">
+        <text class="subtitle ellipsis">{{item.company_name}}</text>
+        <text class="tag {{item.status === '已确认' ? 'tag-green' : (item.status === '已作废' ? 'tag-red' : 'tag-orange')}}">{{item.status}}</text>
+      </view>
+      <view class="subtitle date">{{item.issue_date}}</view>
+    </view>
+
+    <view wx:if="{{loading}}" class="load-tip">加载中...</view>
+    <view wx:elif="{{!hasMore && list.length > 0}}" class="load-tip">没有更多了</view>
+  </block>
+</view>

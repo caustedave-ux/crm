@@ -1,0 +1,6 @@
+.product-card { padding: 28rpx; }
+.p-name { font-size: 30rpx; font-weight: 600; color: #1f2937; }
+.p-price { font-size: 30rpx; font-weight: 700; color: #ef4444; margin-left: 20rpx; white-space: nowrap; }
+.meta { margin-top: 20rpx; }
+.stock-wrap { gap: 12rpx; }
+.load-tip { text-align: center; color: #9ca3af; font-size: 24rpx; padding: 24rpx 0; }

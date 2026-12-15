@@ -1,0 +1,252 @@
+// 统一鉴权数据网关
+// 设计原则：
+//   1. 客户端不再直连数据库（集合权限设为「所有用户不可读写」），所有查询经本云函数。
+//   2. 入口强制校验调用者 openid 是否在 whitelist 集合；不在白名单一律拒绝，不返回任何业务数据。
+//   3. 云函数用管理员权限查库（不受客户端安全规则限制），因此即使发布上线，
+//      非白名单用户也拿不到一条真实数据。
+//   4. getMyOpenid 是唯一免鉴权 action：仅返回调用者自己的 openid，用于申请加入白名单，不泄露任何业务数据。
+const cloud = require('wx-server-sdk');
+cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
+const db = cloud.database();
+const _ = db.command;
+
+const PAGE_SIZE = 20;
+const WHITELIST = 'whitelist';
+
+function pad(n) { return n < 10 ? '0' + n : '' + n; }
+function dateStr(d) {
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+}
+function monthStart() {
+  const d = new Date();
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-01';
+}
+function daysAfter(n) {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  return dateStr(d);
+}
+
+function deny(message) {
+  return { ok: false, code: 'NO_PERMISSION', message: message || '无访问权限，请联系管理员' };
+}
+
+// 校验白名单。whitelist 集合文档：{ _id: openid, openid, name, role, enabled }
+// enabled !== false 才视为有效，方便临时停用某人而不删除记录。
+async function checkMember(openid) {
+  if (!openid) return null;
+  try {
+    const res = await db.collection(WHITELIST).doc(openid).get();
+    const m = res.data;
+    if (m && m.enabled !== false) return m;
+    return null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// 分页拉全量（云函数端单次上限 100 条）
+async function fetchAll(col, where, maxPages) {
+  const limit = 100;
+  const pages = maxPages || 50;
+  const out = [];
+  for (let i = 0; i < pages; i++) {
+    const res = await col.where(where || {}).skip(i * limit).limit(limit).get();
+    const rows = res.data || [];
+    out.push.apply(out, rows);
+    if (rows.length < limit) break;
+  }
+  return out;
+}
+
+async function attachCustomerNames(list) {
+  const rows = list || [];
+  const ids = [];
+  rows.forEach((r) => { if (r.customer_id && ids.indexOf(Number(r.customer_id)) < 0) ids.push(Number(r.customer_id)); });
+  if (!ids.length) return rows;
+  try {
+    const res = await db.collection('customers').where({ id: _.in(ids) })
+      .field({ id: true, company_name: true }).limit(100).get();
+    const map = {};
+    (res.data || []).forEach((c) => { map[c.id] = c.company_name; });
+    rows.forEach((r) => { r.company_name = map[Number(r.customer_id)] || ''; });
+  } catch (e) { /* 补名称失败不影响主列表 */ }
+  return rows;
+}
+
+// ---------------- 业务查询（鉴权通过后执行）----------------
+async function getOverview() {
+  const ms = monthStart();
+  const today = dateStr(new Date());
+  const tomorrow = daysAfter(1);
+
+  const [totalCustomers, newCustomersMonth, monthDocs, activities, recentDocs, products] = await Promise.all([
+    db.collection('customers').count(),
+    db.collection('customers').where({ created_at: _.gte(ms) }).count(),
+    fetchAll(db.collection('documents'), { issue_date: _.gte(ms) }),
+    fetchAll(db.collection('activities'), { next_follow_date: _.lte(tomorrow) }),
+    db.collection('documents').orderBy('id', 'desc').limit(8).get().then((r) => r.data || []),
+    fetchAll(db.collection('products'), {}),
+  ]);
+
+  let docMonthAmount = 0;
+  let docMonth = 0;
+  monthDocs.forEach((d) => {
+    if (d.status !== '已作废') { docMonthAmount += Number(d.total_amount) || 0; docMonth += 1; }
+  });
+
+  let upcoming = activities
+    .filter((a) => !!a.next_follow_date && a.archived !== 1)
+    .map((a) => { a.overdue = a.next_follow_date < today; return a; })
+    .sort((a, b) => String(a.next_follow_date).localeCompare(String(b.next_follow_date)))
+    .slice(0, 30);
+  upcoming = await attachCustomerNames(upcoming);
+  const recent = await attachCustomerNames(recentDocs);
+
+  let lowStock = 0;
+  products.forEach((p) => {
+    const alert = Number(p.stock_alert) || 0;
+    if (alert > 0 && (Number(p.stock) || 0) <= alert) lowStock += 1;
+  });
+
+  return {
+    today,
+    stats: {
+      totalCustomers: totalCustomers.total,
+      newCustomersMonth: newCustomersMonth.total,
+      docMonth,
+      docMonthAmount,
+      lowStock,
+      productCount: products.length,
+    },
+    upcoming,
+    recentDocs: recent,
+  };
+}
+
+async function listCustomers(o) {
+  const page = o.page || 1;
+  const kw = String(o.kw || '').trim();
+  let where = {};
+  if (kw) {
+    where = _.or([
+      { company_name: db.RegExp({ regexp: kw, options: 'i' }) },
+      { name_en: db.RegExp({ regexp: kw, options: 'i' }) },
+      { country: db.RegExp({ regexp: kw, options: 'i' }) },
+    ]);
+  }
+  if (o.status) where = _.and([where, { status: o.status }]);
+  const col = db.collection('customers');
+  const count = await col.where(where).count();
+  const res = await col.where(where).orderBy('id', 'desc')
+    .skip((page - 1) * PAGE_SIZE).limit(PAGE_SIZE).get();
+  return { list: res.data, total: count.total, page, pageSize: PAGE_SIZE };
+}
+
+async function getCustomer(id) {
+  const cid = Number(id);
+  const [c, contacts, activities] = await Promise.all([
+    db.collection('customers').where({ id: cid }).limit(1).get(),
+    db.collection('contacts').where({ customer_id: cid }).orderBy('is_primary', 'desc').limit(100).get(),
+    db.collection('activities').where({ customer_id: cid }).orderBy('activity_date', 'desc').limit(20).get(),
+  ]);
+  return { customer: (c.data || [])[0] || null, contacts: contacts.data, activities: activities.data };
+}
+
+async function listProducts(o) {
+  const page = o.page || 1;
+  const kw = String(o.kw || '').trim();
+  let where = {};
+  if (kw) {
+    where = _.or([
+      { name: db.RegExp({ regexp: kw, options: 'i' }) },
+      { name_en: db.RegExp({ regexp: kw, options: 'i' }) },
+      { model: db.RegExp({ regexp: kw, options: 'i' }) },
+    ]);
+  }
+  const col = db.collection('products');
+  const count = await col.where(where).count();
+  const res = await col.where(where).orderBy('id', 'desc')
+    .skip((page - 1) * PAGE_SIZE).limit(PAGE_SIZE).get();
+  return { list: res.data, total: count.total, page, pageSize: PAGE_SIZE };
+}
+
+async function getProduct(id) {
+  const pid = Number(id);
+  const res = await db.collection('products').where({ id: pid }).limit(1).get();
+  return (res.data || [])[0] || null;
+}
+
+async function listDocuments(o) {
+  const page = o.page || 1;
+  const kw = String(o.kw || '').trim();
+  let where = {};
+  if (kw) {
+    where = _.or([
+      { doc_no: db.RegExp({ regexp: kw, options: 'i' }) },
+      { title: db.RegExp({ regexp: kw, options: 'i' }) },
+    ]);
+  }
+  if (o.type) where = _.and([where, { doc_type: o.type }]);
+  const col = db.collection('documents');
+  const count = await col.where(where).count();
+  const res = await col.where(where).orderBy('id', 'desc')
+    .skip((page - 1) * PAGE_SIZE).limit(PAGE_SIZE).get();
+  let list = await attachCustomerNames(res.data);
+  return { list, total: count.total, page, pageSize: PAGE_SIZE };
+}
+
+async function getDocument(id) {
+  const did = Number(id);
+  const res = await db.collection('documents').where({ id: did }).limit(1).get();
+  const document = (res.data || [])[0] || null;
+  if (!document) return { document: null, items: [] };
+  let items = [];
+  try { items = document.items ? JSON.parse(document.items) : []; } catch (e) { items = []; }
+  if (!Array.isArray(items)) items = [];
+  await attachCustomerNames([document]);
+  return { document, items };
+}
+
+// ---------------- 入口 ----------------
+exports.main = async (event) => {
+  const action = event && event.action;
+  const wxCtx = cloud.getWXContext();
+  const openid = wxCtx.OPENID || '';
+
+  try {
+    // 唯一免鉴权：拿自己的 openid（不含任何业务数据）
+    if (action === 'getMyOpenid') {
+      return { ok: true, openid };
+    }
+
+    const member = await checkMember(openid);
+    if (!member) {
+      return deny();
+    }
+
+    switch (action) {
+      case 'checkAuth':
+        return { ok: true, openid, role: member.role || 'member', name: member.name || '' };
+      case 'getOverview':
+        return { ok: true, data: await getOverview() };
+      case 'listCustomers':
+        return { ok: true, data: await listCustomers(event) };
+      case 'getCustomer':
+        return { ok: true, data: await getCustomer(event.id) };
+      case 'listProducts':
+        return { ok: true, data: await listProducts(event) };
+      case 'getProduct':
+        return { ok: true, data: await getProduct(event.id) };
+      case 'listDocuments':
+        return { ok: true, data: await listDocuments(event) };
+      case 'getDocument':
+        return { ok: true, data: await getDocument(event.id) };
+      default:
+        return { ok: false, code: 'BAD_ACTION', message: '未知操作：' + action };
+    }
+  } catch (err) {
+    console.error('[apiAuth]', action, err);
+    return { ok: false, code: 'ERROR', message: (err && err.message) || '服务异常' };
+  }
+};

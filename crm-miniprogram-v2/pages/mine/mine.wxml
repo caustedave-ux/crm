@@ -1,0 +1,47 @@
+<view class="page">
+  <!-- 用户卡片 -->
+  <view class="card user-card">
+    <view class="avatar">👤</view>
+    <view class="flex-1">
+      <view class="user-name">{{mockMode ? '演示模式' : (authState === 'ok' ? (nameText || '授权用户') : '未授权')}}</view>
+      <view class="subtitle">{{mockMode ? '内置演示数据' : (authState === 'ok' ? roleText : '需管理员授权')}}</view>
+    </view>
+  </view>
+
+  <!-- 系统状态 -->
+  <view class="card">
+    <view class="section-title">系统状态</view>
+    <view class="status-row">
+      <text class="status-label">数据模式</text>
+      <text class="tag {{mockMode ? 'tag-orange' : 'tag-green'}}">{{mockMode ? '演示数据' : '真实云端'}}</text>
+    </view>
+    <view class="status-row">
+      <text class="status-label">云环境</text>
+      <text class="tag {{cloudEnvConfigured ? 'tag-green' : 'tag-gray'}}">{{cloudEnvConfigured ? '已配置' : '未配置'}}</text>
+    </view>
+    <view class="status-row">
+      <text class="status-label">访问权限</text>
+      <text class="tag {{authState === 'ok' || authState === 'guest' ? 'tag-green' : 'tag-orange'}}">{{authState === 'ok' || authState === 'guest' ? '已授权' : '未授权'}}</text>
+    </view>
+    <view class="status-row">
+      <text class="status-label">版本</text>
+      <text class="subtitle">{{version}}</text>
+    </view>
+  </view>
+
+  <!-- 身份标识 -->
+  <view class="card" wx:if="{{!mockMode}}">
+    <view class="section-title">我的身份标识</view>
+    <view class="openid-box">{{openid || '获取中…'}}</view>
+    <button class="btn" bindtap="copyOpenid">复制 openid（申请权限用）</button>
+  </view>
+
+  <!-- 提示 -->
+  <view class="card tip-card">
+    <view class="section-title">安全说明</view>
+    <view class="tip-text">1. 数据仅对授权人员可见，未授权无法打开</view>
+    <view class="tip-text">2. 新用户把 openid 发给管理员加入白名单</view>
+    <view class="tip-text">3. 云数据库客户端不可直读，全部经鉴权云函数</view>
+    <view class="tip-text">4. 请勿外发小程序二维码或真实客户数据</view>
+  </view>
+</view>

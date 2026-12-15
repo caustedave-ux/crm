@@ -1,0 +1,8 @@
+.customer-card { padding: 28rpx; }
+.company { font-size: 30rpx; font-weight: 600; color: #1f2937; max-width: 420rpx; }
+.en-name { margin-top: 6rpx; font-size: 24rpx; }
+.meta { margin-top: 20rpx; }
+.meta-left { gap: 8rpx; }
+.dot { font-size: 22rpx; }
+.date { font-size: 22rpx; color: #c0c6cf; }
+.load-tip { text-align: center; color: #9ca3af; font-size: 24rpx; padding: 24rpx 0; }
