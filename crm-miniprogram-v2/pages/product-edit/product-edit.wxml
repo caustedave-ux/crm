@@ -33,6 +33,12 @@
         <input class="input" value="{{form.model}}" data-key="model" bindinput="onInput" placeholder="如：DL-100" />
       </view>
       <view class="field">
+        <text class="label">目录分类</text>
+        <picker mode="selector" range="{{categoryNames}}" value="{{categoryIndex}}" bindchange="onCategoryChange">
+          <view class="picker-view">{{categoryNames[categoryIndex] || '未分类'}} ▾</view>
+        </picker>
+      </view>
+      <view class="field">
         <text class="label">HS 编码</text>
         <input class="input" value="{{form.hs_code}}" data-key="hs_code" bindinput="onInput" placeholder="海关编码" />
       </view>

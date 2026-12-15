@@ -27,9 +27,14 @@ Page({
     uploading: false,
     form: blankForm(),
     imageList: [], // 图片 fileID / 本地路径列表
+    categoryId: 0,
+    categoryIds: [0],
+    categoryNames: ['未分类'],
+    categoryIndex: 0,
   },
 
   onLoad(options) {
+    this.loadCategories();
     const id = options.id ? Number(options.id) : null;
     if (id) {
       this.setData({ id, isEdit: true });
@@ -38,6 +43,29 @@ Page({
     } else {
       wx.setNavigationBarTitle({ title: '新增产品' });
     }
+  },
+
+  async loadCategories() {
+    try {
+      const res = await api.listCategories();
+      const ids = [0].concat((res.list || []).map((c) => Number(c.id)));
+      const names = ['未分类'].concat((res.list || []).map((c) => c.name));
+      this.setData({ categoryIds: ids, categoryNames: names });
+      this.syncCategoryIndex();
+    } catch (err) {
+      console.error('[product-edit.categories]', err);
+    }
+  },
+
+  // 目录列表与产品数据可能先后到达，两边都调用一次保证选中项正确
+  syncCategoryIndex() {
+    const idx = this.data.categoryIds.indexOf(this.data.categoryId);
+    this.setData({ categoryIndex: idx >= 0 ? idx : 0 });
+  },
+
+  onCategoryChange(e) {
+    const idx = Number(e.detail.value) || 0;
+    this.setData({ categoryIndex: idx, categoryId: this.data.categoryIds[idx] || 0 });
   },
 
   async loadProduct(id) {
@@ -54,7 +82,8 @@ Page({
       if (!Array.isArray(imageList)) imageList = [];
       // 兼容主系统单图字段 image
       if (imageList.length === 0 && form.image) imageList = [form.image];
-      this.setData({ form, imageList, loading: false });
+      this.setData({ form, imageList, categoryId: Number(p.category_id) || 0, loading: false });
+      this.syncCategoryIndex();
     } catch (err) {
       console.error('[product-edit]', err);
       this.setData({ loading: false });
@@ -112,6 +141,7 @@ Page({
       // 图片：images 存 JSON 数组字符串，image 存首图（兼容主系统）
       d.images = JSON.stringify(this.data.imageList);
       d.image = this.data.imageList[0] || '';
+      d.category_id = this.data.categoryId || 0; // 目录分类（对齐主系统 products.category_id）
       if (this.data.id) d.id = this.data.id;
       const res = await api.saveProduct(d);
       wx.showToast({ title: res.updated ? '已保存' : '已新增', icon: 'success' });

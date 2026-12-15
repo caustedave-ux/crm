@@ -69,10 +69,20 @@ function slice(list, page) {
   return list.slice(from, from + PAGE_SIZE);
 }
 
+// 取产品首图：优先 image（单图，兼容主系统），否则解析 images（JSON 数组）
+function firstImage(p) {
+  if (p.image) return String(p.image);
+  try {
+    const arr = p.images ? JSON.parse(p.images) : [];
+    if (Array.isArray(arr) && arr.length) return String(arr[0]);
+  } catch (e) { /* images 非法时忽略 */ }
+  return '';
+}
 function decorateProduct(p) {
   p.stockText = (Number(p.stock) || 0).toLocaleString('zh-CN');
   p.priceText = fmt.money(p.price, p.currency);
   p.low = Number(p.stock_alert) > 0 && Number(p.stock) <= Number(p.stock_alert);
+  p.thumb = firstImage(p);
   return p;
 }
 function decorateDoc(d) {
@@ -152,6 +162,7 @@ async function getCustomer(id) {
 async function listProducts(opts) {
   const o = opts || {};
   const page = o.page || 1;
+  const cat = Number(o.category) || 0;
   if (useMock()) {
     let list = mock.products.slice();
     const kw = String(o.kw || '').trim().toLowerCase();
@@ -159,10 +170,11 @@ async function listProducts(opts) {
       list = list.filter((p) => [p.name, p.name_en, p.model, p.hs_code]
         .some((v) => String(v || '').toLowerCase().indexOf(kw) >= 0));
     }
+    if (cat) list = list.filter((p) => Number(p.category_id) === cat);
     return { list: slice(list, page).map(decorateProduct), total: list.length, page, pageSize: PAGE_SIZE };
   }
   try {
-    const data = await call('listProducts', { kw: o.kw || '', page });
+    const data = await call('listProducts', { kw: o.kw || '', page, category: cat });
     data.list = (data.list || []).map(decorateProduct);
     return data;
   } catch (err) {
@@ -288,6 +300,63 @@ async function uploadImage(filePath) {
   }
 }
 
+// ---------------- 产品目录（product_categories）----------------
+// 对齐主系统 product_categories 初始 7 项；MOCK 模式下用内存数组供本地验证。
+const DEFAULT_CATEGORIES = [
+  { id: 1, name: '锁体', sort_order: 1 },
+  { id: 2, name: '把手', sort_order: 2 },
+  { id: 3, name: '锁芯', sort_order: 3 },
+  { id: 4, name: '合页', sort_order: 4 },
+  { id: 5, name: '智能锁', sort_order: 5 },
+  { id: 6, name: '门吸', sort_order: 6 },
+  { id: 7, name: '其他', sort_order: 7 },
+];
+let mockCategories = DEFAULT_CATEGORIES.map((c) => Object.assign({}, c));
+
+async function listCategories() {
+  if (useMock()) return { list: mockCategories.slice(), fallback: false };
+  try {
+    const data = await call('listCategories');
+    return { list: data.list || [], fallback: !!data.fallback };
+  } catch (err) {
+    console.error('[api.listCategories]', err);
+    throw fail(err, '目录加载失败');
+  }
+}
+
+async function saveCategory(payload) {
+  if (useMock()) {
+    const name = String((payload && payload.name) || '').trim();
+    if (!name) throw new Error('目录名称不能为空');
+    const id = Number(payload.id) || 0;
+    if (id) {
+      const c = mockCategories.filter((x) => x.id === id)[0];
+      if (c) c.name = name;
+      return { id, updated: true };
+    }
+    const newId = Math.max(0, ...mockCategories.map((x) => x.id)) + 1;
+    mockCategories.push({ id: newId, name, sort_order: mockCategories.length + 1 });
+    return { id: newId, updated: false };
+  }
+  try {
+    return await call('saveCategory', payload);
+  } catch (err) {
+    throw fail(err, '目录保存失败');
+  }
+}
+
+async function deleteCategory(id) {
+  if (useMock()) {
+    mockCategories = mockCategories.filter((c) => c.id !== Number(id));
+    return { id: Number(id) };
+  }
+  try {
+    return await call('deleteCategory', { id: Number(id) });
+  } catch (err) {
+    throw fail(err, '目录删除失败');
+  }
+}
+
 module.exports = {
   PAGE_SIZE,
   CUSTOMER_STATUS: mock.CUSTOMER_STATUS,
@@ -311,4 +380,7 @@ module.exports = {
   saveCustomer,
   saveProduct,
   uploadImage,
+  listCategories,
+  saveCategory,
+  deleteCategory,
 };

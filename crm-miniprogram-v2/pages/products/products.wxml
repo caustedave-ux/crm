@@ -1,4 +1,19 @@
 <view class="page">
+  <!-- 顶部目录：可横向滚动筛选，右侧「管理」可增删改 -->
+  <view class="cat-bar">
+    <scroll-view scroll-x class="cat-scroll">
+      <view class="cat-chip {{category === 0 ? 'active' : ''}}" data-id="0" bindtap="onCategoryTap">全部</view>
+      <view
+        wx:for="{{categories}}"
+        wx:key="id"
+        class="cat-chip {{category === item.id ? 'active' : ''}}"
+        data-id="{{item.id}}"
+        bindtap="onCategoryTap"
+      >{{item.name}}</view>
+    </scroll-view>
+    <view class="cat-manage" bindtap="onCatManage">管理</view>
+  </view>
+
   <view class="search-bar">
     <text class="search-icon">🔍</text>
     <input
@@ -31,9 +46,11 @@
       data-id="{{item.id}}"
     >
       <view class="row-between">
+        <image wx:if="{{item.thumb}}" src="{{item.thumb}}" mode="aspectFill" class="p-thumb" />
+        <view wx:else class="p-thumb p-thumb-empty">图</view>
         <view class="flex-1">
           <text class="p-name ellipsis">{{item.name}}</text>
-          <view class="subtitle ellipsis">{{item.name_en}} · {{item.model}}</view>
+          <view class="subtitle ellipsis">{{item.name_en}} · 货号 {{item.model}}</view>
         </view>
         <text class="p-price">{{item.priceText}}</text>
       </view>
@@ -52,4 +69,35 @@
 
   <!-- 新增产品悬浮按钮 -->
   <view class="fab" bindtap="onAdd">+</view>
+
+  <!-- 目录编辑弹层 -->
+  <view wx:if="{{catEditShow}}" class="cat-mask" bindtap="onCatClose">
+    <view class="cat-panel" catchtap="noop">
+      <view class="cat-panel-head">
+        <text class="cat-panel-title">编辑目录</text>
+        <text class="cat-panel-close" bindtap="onCatClose">×</text>
+      </view>
+      <view wx:if="{{catFallback}}" class="cat-hint">
+        当前为内置目录。要保存修改，请先在云开发控制台新建 product_categories 集合（权限设为「所有用户不可读写」）。
+      </view>
+      <scroll-view scroll-y class="cat-list">
+        <view wx:for="{{categories}}" wx:key="id" class="cat-row">
+          <view class="cat-row-name" data-id="{{item.id}}" bindtap="onCatPick">{{item.name}}</view>
+          <text class="cat-row-edit" data-id="{{item.id}}" bindtap="onCatPick">改名</text>
+          <text class="cat-row-del" data-id="{{item.id}}" bindtap="onCatDelete">删除</text>
+        </view>
+        <view wx:if="{{categories.length === 0}}" class="cat-empty">暂无目录，可在下方添加</view>
+      </scroll-view>
+      <view class="cat-add">
+        <input
+          class="cat-input"
+          value="{{catEditName}}"
+          bindinput="onCatEditInput"
+          placeholder="{{catEditId ? '输入新名称' : '新目录名称'}}"
+        />
+        <view class="cat-save" bindtap="onCatSave">{{catEditId ? '保存' : '添加'}}</view>
+      </view>
+      <view wx:if="{{catEditId}}" class="cat-cancel" bindtap="onCatCancel">取消改名</view>
+    </view>
+  </view>
 </view>

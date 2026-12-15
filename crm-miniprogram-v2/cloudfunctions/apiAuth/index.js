@@ -156,14 +156,19 @@ async function getCustomer(id) {
 async function listProducts(o) {
   const page = o.page || 1;
   const kw = String(o.kw || '').trim();
-  let where = {};
+  const cat = Number(o.category) || 0;
+  const conds = [];
   if (kw) {
-    where = _.or([
+    conds.push(_.or([
       { name: db.RegExp({ regexp: kw, options: 'i' }) },
       { name_en: db.RegExp({ regexp: kw, options: 'i' }) },
       { model: db.RegExp({ regexp: kw, options: 'i' }) },
-    ]);
+    ]));
   }
+  if (cat) conds.push({ category_id: cat });
+  let where = {};
+  if (conds.length === 1) where = conds[0];
+  else if (conds.length > 1) where = _.and(conds);
   const col = db.collection('products');
   const count = await col.where(where).count();
   const res = await col.where(where).orderBy('id', 'desc')
@@ -253,7 +258,8 @@ const PRODUCT_FIELDS = ['name', 'name_en', 'model', 'hs_code', 'unit', 'currency
   'color', 'notes', 'material', 'finish', 'specs', 'description', 'images', 'image', 'status',
   'moq_unit'];
 const PRODUCT_NUM_FIELDS = ['price', 'cost_price', 'stock', 'stock_alert', 'pcs_per_ctn',
-  'volume', 'weight', 'ctn_count', 'moq', 'lead_time_days', 'sample_lead_time_days'];
+  'volume', 'weight', 'ctn_count', 'moq', 'lead_time_days', 'sample_lead_time_days',
+  'category_id'];
 async function saveProduct(event) {
   const now = new Date();
   const stamp = dateStr(now) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes());
@@ -274,6 +280,69 @@ async function saveProduct(event) {
   payload.updated_at = stamp;
   await db.collection('products').add({ data: payload });
   return { id: newId, updated: false };
+}
+
+// ---------------- 产品目录（product_categories）----------------
+// 集合不存在时降级到内置默认目录（对齐主系统 product_categories 初始 7 项），
+// 保证列表页顶部始终有目录可显示；建集合后编辑可持久化。
+const CATEGORIES = 'product_categories';
+const DEFAULT_CATEGORIES = [
+  { id: 1, name: '锁体', sort_order: 1 },
+  { id: 2, name: '把手', sort_order: 2 },
+  { id: 3, name: '锁芯', sort_order: 3 },
+  { id: 4, name: '合页', sort_order: 4 },
+  { id: 5, name: '智能锁', sort_order: 5 },
+  { id: 6, name: '门吸', sort_order: 6 },
+  { id: 7, name: '其他', sort_order: 7 },
+];
+
+function catStamp() {
+  const n = new Date();
+  return dateStr(n) + ' ' + pad(n.getHours()) + ':' + pad(n.getMinutes());
+}
+
+async function listCategories() {
+  try {
+    const res = await db.collection(CATEGORIES).orderBy('sort_order', 'asc').limit(100).get();
+    const list = (res.data || []).map((c) => ({
+      id: Number(c.id), name: str(c.name), sort_order: Number(c.sort_order) || 0,
+    })).filter((c) => c.id && c.name).sort((a, b) => a.sort_order - b.sort_order);
+    if (list.length) return { list, fallback: false };
+  } catch (e) {
+    console.warn('[apiAuth] listCategories fallback:', e && e.message);
+  }
+  return { list: DEFAULT_CATEGORIES.slice(), fallback: true };
+}
+
+async function saveCategory(event) {
+  const name = str(event.name);
+  if (!name) return { error: '目录名称不能为空' };
+  const col = db.collection(CATEGORIES);
+  const id = Number(event.id) || 0;
+  const sortOrder = Number(event.sort_order) || 0;
+  const stamp = catStamp();
+  if (id) {
+    await col.where({ id }).update({ data: { name, sort_order: sortOrder, updated_at: stamp } });
+    return { id, updated: true };
+  }
+  const newId = await nextId(CATEGORIES, 1);
+  await col.add({
+    data: { id: newId, name, sort_order: sortOrder, parent_id: null, created_at: stamp, updated_at: stamp },
+  });
+  return { id: newId, updated: false };
+}
+
+async function deleteCategory(event) {
+  const id = Number(event.id) || 0;
+  if (!id) return { error: '缺少目录 id' };
+  await db.collection(CATEGORIES).where({ id }).remove();
+  // 清理产品上的悬空分类引用，改回未分类
+  try {
+    await db.collection('products').where({ category_id: id }).update({ data: { category_id: 0 } });
+  } catch (e) {
+    console.warn('[apiAuth] clear category_id:', e && e.message);
+  }
+  return { id };
 }
 
 // ---------------- 入口 ----------------
@@ -317,6 +386,18 @@ exports.main = async (event) => {
       }
       case 'saveProduct': {
         const result = await saveProduct(event);
+        if (result.error) return { ok: false, code: 'INVALID', message: result.error };
+        return { ok: true, data: result };
+      }
+      case 'listCategories':
+        return { ok: true, data: await listCategories() };
+      case 'saveCategory': {
+        const result = await saveCategory(event);
+        if (result.error) return { ok: false, code: 'INVALID', message: result.error };
+        return { ok: true, data: result };
+      }
+      case 'deleteCategory': {
+        const result = await deleteCategory(event);
         if (result.error) return { ok: false, code: 'INVALID', message: result.error };
         return { ok: true, data: result };
       }
