@@ -17,7 +17,15 @@ Page({
   },
 
   onLoad() {
+    this._firstShow = true;
     this.loadCategories();
+    this.loadData(true);
+  },
+
+  // 从新增/编辑/详情页返回后刷新列表（删除后必须刷新）
+  onShow() {
+    if (this._firstShow) { this._firstShow = false; return; }
+    this.setData({ page: 1, hasMore: true, list: [] });
     this.loadData(true);
   },
 

@@ -288,6 +288,22 @@ async function saveProduct(data) {
   }
 }
 
+async function deleteProduct(id) {
+  const pid = Number(id);
+  if (useMock()) {
+    const idx = mock.products.findIndex((p) => Number(p.id) === pid);
+    if (idx < 0) throw new Error('产品不存在');
+    mock.products.splice(idx, 1);
+    return { id: pid, removed: 1 };
+  }
+  try {
+    return await call('deleteProduct', { id: pid });
+  } catch (err) {
+    console.error('[api.deleteProduct]', err);
+    throw fail(err, '产品删除失败');
+  }
+}
+
 // 上传图片到云存储，返回 fileID（写入 products.images）
 async function uploadImage(filePath) {
   if (useMock()) return filePath; // 演示模式直接用本地路径
@@ -463,6 +479,7 @@ module.exports = {
   getDocument,
   saveCustomer,
   saveProduct,
+  deleteProduct,
   uploadImage,
   resolveFileURLs,
   listCategories,

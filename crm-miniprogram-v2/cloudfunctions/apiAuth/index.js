@@ -345,6 +345,14 @@ async function deleteCategory(event) {
   return { id };
 }
 
+// 删除产品：只删 products 记录，不动云存储图片（避免不可逆误删，与主系统行为一致）
+async function deleteProduct(event) {
+  const id = Number(event.id) || 0;
+  if (!id) return { error: '缺少产品 id' };
+  const res = await db.collection('products').where({ id }).remove();
+  return { id, removed: (res.stats && res.stats.removed) || 0 };
+}
+
 // ---------------- 入口 ----------------
 exports.main = async (event) => {
   const action = event && event.action;
@@ -398,6 +406,11 @@ exports.main = async (event) => {
       }
       case 'deleteCategory': {
         const result = await deleteCategory(event);
+        if (result.error) return { ok: false, code: 'INVALID', message: result.error };
+        return { ok: true, data: result };
+      }
+      case 'deleteProduct': {
+        const result = await deleteProduct(event);
         if (result.error) return { ok: false, code: 'INVALID', message: result.error };
         return { ok: true, data: result };
       }

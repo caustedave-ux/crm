@@ -23,7 +23,10 @@
         <text class="price">{{priceText}}</text>
         <text class="unit">/ {{product.unit}}</text>
       </view>
-      <view class="edit-entry" bindtap="onEdit">✎ 编辑产品</view>
+      <view class="action-row">
+        <view class="edit-entry" bindtap="onEdit">✎ 编辑产品</view>
+        <view class="del-entry" bindtap="onDelete">删除产品</view>
+      </view>
     </view>
 
     <!-- 库存概览 -->
