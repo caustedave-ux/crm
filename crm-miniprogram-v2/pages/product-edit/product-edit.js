@@ -26,7 +26,8 @@ Page({
     saving: false,
     uploading: false,
     form: blankForm(),
-    imageList: [], // 图片 fileID / 本地路径列表
+    imageList: [], // 图片 fileID（保存用，数据库只存这个）
+    displayList: [], // 换链后的 https 链接（仅用于 <image> 显示）
     categoryId: 0,
     categoryIds: [0],
     categoryNames: ['未分类'],
@@ -84,6 +85,7 @@ Page({
       if (imageList.length === 0 && form.image) imageList = [form.image];
       this.setData({ form, imageList, categoryId: Number(p.category_id) || 0, loading: false });
       this.syncCategoryIndex();
+      this.syncDisplayImages();
     } catch (err) {
       console.error('[product-edit]', err);
       this.setData({ loading: false });
@@ -112,6 +114,7 @@ Page({
       }
       this.setData({ imageList: list, uploading: false });
       wx.hideLoading();
+      this.syncDisplayImages();
     } catch (err) {
       console.error('[product-edit.upload]', err);
       this.setData({ uploading: false });
@@ -125,6 +128,13 @@ Page({
     const list = this.data.imageList.slice();
     list.splice(idx, 1);
     this.setData({ imageList: list });
+    this.syncDisplayImages();
+  },
+
+  // 显示前把 cloud:// 换成 https；imageList 始终保持 fileID 不被污染
+  async syncDisplayImages() {
+    const map = await api.resolveFileURLs(this.data.imageList);
+    this.setData({ displayList: this.data.imageList.map((s) => map[s] || s) });
   },
 
   async onSave() {

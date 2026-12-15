@@ -176,6 +176,9 @@ async function listProducts(opts) {
   try {
     const data = await call('listProducts', { kw: o.kw || '', page, category: cat });
     data.list = (data.list || []).map(decorateProduct);
+    // 列表缩略图换链：真机不解析 cloud:// src
+    const urlMap = await resolveFileURLs(data.list.map((p) => p.thumb));
+    data.list.forEach((p) => { p.thumb = applyURL(p.thumb, urlMap); });
     return data;
   } catch (err) {
     console.error('[api.listProducts]', err);
@@ -300,6 +303,36 @@ async function uploadImage(filePath) {
   }
 }
 
+// ---------------- 云存储图片换链 ----------------
+// cloud:// fileID 在开发者工具模拟器可渲染，但真机（尤其安卓 X5 内核）常不解析，
+// <image> 会一直转圈。显示前用官方 getTempFileURL 换成 https 临时链接。
+// 数据库始终只存 fileID，换链结果仅用于本次渲染，不回写。
+async function resolveFileURLs(ids) {
+  const uniq = [];
+  (ids || []).forEach((s) => {
+    const v = typeof s === 'string' ? s : '';
+    if (v.indexOf('cloud://') === 0 && uniq.indexOf(v) < 0) uniq.push(v);
+  });
+  const map = {};
+  if (!uniq.length || useMock() || !wx.cloud || !wx.cloud.getTempFileURL) return map;
+  try {
+    // 官方限制：一次最多 50 个
+    for (let i = 0; i < uniq.length; i += 50) {
+      const res = await wx.cloud.getTempFileURL({ fileList: uniq.slice(i, i + 50) });
+      (res.fileList || []).forEach((f) => {
+        if (f.status === 0 && f.tempFileURL) map[f.fileID] = f.tempFileURL;
+      });
+    }
+  } catch (err) {
+    console.warn('[api.resolveFileURLs] 换链失败，仍用原始 fileID', err);
+  }
+  return map;
+}
+
+function applyURL(src, map) {
+  return map[src] || src;
+}
+
 // ---------------- 产品目录（product_categories）----------------
 // 对齐主系统 product_categories 初始 7 项；MOCK 模式下用内存数组供本地验证。
 const DEFAULT_CATEGORIES = [
@@ -380,6 +413,7 @@ module.exports = {
   saveCustomer,
   saveProduct,
   uploadImage,
+  resolveFileURLs,
   listCategories,
   saveCategory,
   deleteCategory,

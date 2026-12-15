@@ -24,6 +24,9 @@ Page({
       try { images = p.images ? JSON.parse(p.images) : []; } catch (e) { images = []; }
       if (!Array.isArray(images)) images = [];
       if (images.length === 0 && p.image) images = [p.image];
+      // 真机不解析 cloud:// src，显示与 previewImage 前统一换成 https 临时链接
+      const urlMap = await api.resolveFileURLs(images);
+      images = images.map((s) => urlMap[s] || s);
       this.setData({
         product: p,
         images,

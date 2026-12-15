@@ -6,7 +6,7 @@
     <view class="card">
       <view class="section-title">产品图片</view>
       <view class="image-grid">
-        <view wx:for="{{imageList}}" wx:key="*this" class="image-item">
+        <view wx:for="{{displayList}}" wx:key="*this" class="image-item">
           <image src="{{item}}" mode="aspectFill" class="image-thumb" />
           <view class="image-remove" data-index="{{index}}" bindtap="onRemoveImage">×</view>
         </view>
