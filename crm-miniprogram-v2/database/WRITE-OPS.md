@@ -103,9 +103,14 @@
 | `product-detail.js` → `images` | 详情页图片条 + `wx.previewImage` |
 | `product-edit.js` → `displayList` | 编辑页图片预览（另存 `imageList` 为原始 fileID，保存时用） |
 
-细节：只处理 `cloud://` 开头的值（已是 https / 本地临时路径原样保留）、按官方限制每批最多 50 个、
-换链失败时降级用原始 fileID 且不影响列表加载。公有读文件的链接不过期，私有读约 10 分钟，
-页面重进会重新换取。
+细节：只处理 `cloud://` 开头的值（已是 https / 本地临时路径原样保留）、按官方限制每批最多 50 个。
+**双层兜底**（2026-12-15 补）：① 首选 `getTempFileURL`（私有权限时带签名，公有读链接不过期，私有读约 10 分钟）；
+② 接口不可用、抛错或某个 fileID 未换到时，用官方「全读情况下直接进行 id 转换」方案拼公有读直链
+`https://<bucket>.tcb.qcloud.la/<path>`（兼容 `env.bucket/path` 与 `bucket/path` 两种 fileID 格式）。
+这样即使接口失败，`<image>` 也不会再收到 `cloud://` 被当成相对路径而一直转圈。
+
+> Console 报 `Failed to load image .../__pageframe__/pages/xxx/cloud://...` 即换链未生效：
+> 多半是**没重新编译、跑的还是旧包**（自动热重载不保证重载 JS 逻辑），也可能是接口换链失败。
 
 > 若换链后仍转圈，检查云开发控制台 → 存储 → 权限是否为「所有用户可读…」；
 > 官方提示刚调整权限需等 3–5 分钟 CDN 全网生效。

@@ -304,9 +304,24 @@ async function uploadImage(filePath) {
 }
 
 // ---------------- 云存储图片换链 ----------------
-// cloud:// fileID 在开发者工具模拟器可渲染，但真机（尤其安卓 X5 内核）常不解析，
-// <image> 会一直转圈。显示前用官方 getTempFileURL 换成 https 临时链接。
+// cloud:// fileID 在开发者工具/真机上都可能被 <image> 当成相对路径（拼成
+// /__pageframe__/pages/xxx/cloud://...）而一直转圈。显示前统一换成 https。
 // 数据库始终只存 fileID，换链结果仅用于本次渲染，不回写。
+// 官方"全读情况下直接进行 id 转换"方案的通用化：兼容 env.bucket/path 与 bucket/path
+function cloudToHttps(id) {
+  const s = String(id || '');
+  if (s.indexOf('cloud://') !== 0) return '';
+  const body = s.slice(8);
+  const slash = body.indexOf('/');
+  if (slash < 0) return '';
+  const host = body.slice(0, slash);
+  const dot = host.indexOf('.');
+  const bucket = dot >= 0 ? host.slice(dot + 1) : host;
+  const path = body.slice(slash + 1);
+  if (!bucket || !path) return '';
+  return 'https://' + bucket + '.tcb.qcloud.la/' + path;
+}
+
 async function resolveFileURLs(ids) {
   const uniq = [];
   (ids || []).forEach((s) => {
@@ -314,18 +329,28 @@ async function resolveFileURLs(ids) {
     if (v.indexOf('cloud://') === 0 && uniq.indexOf(v) < 0) uniq.push(v);
   });
   const map = {};
-  if (!uniq.length || useMock() || !wx.cloud || !wx.cloud.getTempFileURL) return map;
-  try {
-    // 官方限制：一次最多 50 个
-    for (let i = 0; i < uniq.length; i += 50) {
-      const res = await wx.cloud.getTempFileURL({ fileList: uniq.slice(i, i + 50) });
-      (res.fileList || []).forEach((f) => {
-        if (f.status === 0 && f.tempFileURL) map[f.fileID] = f.tempFileURL;
-      });
+  if (!uniq.length) return map;
+  // 首选：官方接口换临时链接（私有权限时带签名，公有读时链接不过期）
+  if (!useMock() && wx.cloud && wx.cloud.getTempFileURL) {
+    try {
+      // 官方限制：一次最多 50 个
+      for (let i = 0; i < uniq.length; i += 50) {
+        const res = await wx.cloud.getTempFileURL({ fileList: uniq.slice(i, i + 50) });
+        (res.fileList || []).forEach((f) => {
+          if (f.status === 0 && f.tempFileURL) map[f.fileID] = f.tempFileURL;
+        });
+      }
+    } catch (err) {
+      console.warn('[api.resolveFileURLs] 接口换链失败，改用公有读直链', err);
     }
-  } catch (err) {
-    console.warn('[api.resolveFileURLs] 换链失败，仍用原始 fileID', err);
   }
+  // 兜底：接口不可用/未换到的，用公有读直链（云存储默认「所有用户可读」时有效）
+  uniq.forEach((v) => {
+    if (!map[v]) {
+      const u = cloudToHttps(v);
+      if (u) map[v] = u;
+    }
+  });
   return map;
 }
 
