@@ -51,7 +51,11 @@ async function call(action, params) {
     }
     throw e;
   }
-  return r.data;
+  // 兼容两种云函数返回结构：
+  // - 业务查询：{ ok: true, data: {...} }
+  // - 鉴权类（checkAuth / getMyOpenid）：{ ok: true, openid, role, name }，无 data 包装
+  if (r.data !== undefined) return r.data;
+  return { openid: r.openid || '', role: r.role || '', name: r.name || '' };
 }
 
 function fail(err, fallback) {
