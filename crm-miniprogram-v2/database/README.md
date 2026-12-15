@@ -37,12 +37,22 @@
 
 > 说明：主系统里「货号」即 `model` 字段（产品详情页显示"货号 xxx"取的就是 model），因此小程序沿用 `model`，不另建字段。
 > 产品列表在货号旁显示首图缩略图：优先取 `image`，否则解析 `images`（JSON 数组）取第一项；无图显示占位。
+> `reserved`（客户已定未出合计）与 `remaining`（剩余库存 = `stock` - `reserved`）由 `apiAuth` 查询时计算返回，**不存库**；明细见 `product_reservations`。
 
 ### product_categories（产品目录）
 `id`(number, 业务主键) / `name`(string, 目录名称) / `parent_id`(number/null, 预留层级) / `sort_order`(number, 排序) / `created_at` / `updated_at`
 
 对齐主系统 `product_categories` 表。集合权限设为「**所有用户不可读写**」（与 6 个业务集合一致），读写一律经 `apiAuth` 云函数白名单校验。
 未建该集合时，云函数 `listCategories` 降级返回内置 7 项默认目录（锁体 / 把手 / 锁芯 / 合页 / 智能锁 / 门吸 / 其他），列表页顶部仍可显示，但**编辑需先建集合才能持久化**。详见 `WRITE-OPS.md` 第七节。
+
+### product_reservations（客户已定未出明细）
+`id`(number, 业务主键) / `product_id`(number, 关联 `products.id`) / `customer_name`(string, **可自由编辑的客户名文本**，不关联 customers 集合) / `qty`(number, 件数) / `created_at` / `updated_at`
+
+- 每条记录 = 某产品被某客户订了 `qty` 件、尚未出货；一个产品可有多条
+- 集合权限设为「**所有用户不可读写**」，读写经 `apiAuth` 白名单校验（`saveReservation` / `deleteReservation`）
+- 未建该集合时 `reservationSummary` 降级为空 → 已定未出 = 0、剩余库存 = 总库存，页面不报错；但**明细无法持久化**
+- 汇总：`listProducts` 用 `_.in(本页产品id)` 拉明细并算各产品合计；`getProduct` 直接返回该产品明细数组 `reservations`
+- 建议索引：`product_id`（按产品查明细与汇总）
 
 ### documents（单据）
 `id` / `doc_no` / `doc_type` / `title` / `status` / `customer_id`(number) / `total_amount`(number) / `currency` / `issue_date` / `items`(string, JSON 数组)

@@ -179,3 +179,41 @@
 - 改名：按 `id` 更新 `name`、`sort_order`、`updated_at`
 - 删除：删目录记录，并把 `products` 中 `category_id = 该id` 的记录批量改为 0（未分类），避免悬空引用
 - 筛选：`listProducts` 用 `_.and()` 组合关键词条件与 `{ category_id: cat }`；`category=0` 表示全部
+
+## 八、客户已定未出与剩余库存（2026-12-15）
+
+### 概念与算法
+
+- **总库存** = `products.stock`（现有库存字段，可在产品编辑页修改）
+- **客户已定未出** = 该产品所有 `product_reservations.qty` 之和（手动维护，**客户名可编辑**）
+- **剩余库存** = 总库存 − 已定未出；为负时标红并显示「已超卖」
+- **低库存预警**改以**剩余库存**判断（`remaining <= stock_alert`），比原来按 `stock` 判断更贴合业务
+
+> 主系统没有「客户已定未出」字段，只有从销售单据按 `document_shipments.ship_date` 汇总未发货的逻辑
+> （`src/views/pages_core.js`）。本功能是小程序侧**手动快速记账**，客户名为自由文本、不关联
+> `customers` 集合，因此与电脑版数据互不干扰，也不会反向影响主系统库存。
+
+### 页面
+
+- **产品详情页**：库存区三栏（总库存 / 已定未出 / 剩余库存）+「客户已定未出」明细列表
+  - 「+ 添加客户」→ 弹层填客户名 + 件数
+  - 点某条明细 → 同一弹层**编辑客户名 / 件数**
+  - 每条右侧「删除」→ 二次确认（用 `catchtap` 阻止冒泡到编辑）
+  - 保存/删除后重新拉 `getProduct`，三栏数字立即刷新
+- **产品列表页**：卡片显示「剩余 X」，超卖 / 低库存红色标记
+
+### 云端一次性配置
+
+1. 云开发控制台 → 数据库 → 新建集合 **`product_reservations`**，权限「**所有用户不可读写**」
+2. **重新部署 apiAuth**：本次新增 `saveReservation` / `deleteReservation` 两个 action，
+   且 `listProducts` / `getProduct` 改为附带 `reserved` / `remaining` / `reservations`。
+   不重部署点「添加客户」会报 `未知操作：saveReservation`，列表也不会显示剩余库存。
+
+> 降级：不建集合时 `reservationSummary` 返回空 → 已定未出 0、剩余 = 总库存，页面正常可用；
+> 仅明细存不下来。与目录功能的降级策略一致。
+
+### 行为边界
+
+- 只记录件数与客户名，不自动关联单据、**不改 `products.stock`**、不做出货核销
+- 删除产品**不会**级联删除该产品的已定未出明细（保守，避免误删）；成为孤儿记录后不影响任何页面显示，需要时可在控制台按 `product_id` 清理
+- `reserved` / `remaining` 是查询时算出的字段，**不写回数据库**

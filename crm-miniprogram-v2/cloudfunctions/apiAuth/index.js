@@ -12,6 +12,7 @@ const _ = db.command;
 
 const PAGE_SIZE = 20;
 const WHITELIST = 'whitelist';
+const RESERVATIONS = 'product_reservations'; // 客户已定未出明细
 
 function pad(n) { return n < 10 ? '0' + n : '' + n; }
 function dateStr(d) {
@@ -57,6 +58,22 @@ async function fetchAll(col, where, maxPages) {
     if (rows.length < limit) break;
   }
   return out;
+}
+
+// 汇总「客户已定未出」件数：{ product_id: 合计件数 }
+// 集合未建时降级为空（剩余库存 = 总库存），与目录功能的降级策略一致。
+async function reservationSummary(where) {
+  const map = {};
+  try {
+    const rows = await fetchAll(db.collection(RESERVATIONS), where || {}, 10);
+    rows.forEach((r) => {
+      const pid = Number(r.product_id) || 0;
+      if (pid) map[pid] = (map[pid] || 0) + (Number(r.qty) || 0);
+    });
+  } catch (e) {
+    console.warn('[apiAuth] reservationSummary:', e && e.message);
+  }
+  return map;
 }
 
 async function attachCustomerNames(list) {
@@ -173,13 +190,36 @@ async function listProducts(o) {
   const count = await col.where(where).count();
   const res = await col.where(where).orderBy('id', 'desc')
     .skip((page - 1) * PAGE_SIZE).limit(PAGE_SIZE).get();
-  return { list: res.data, total: count.total, page, pageSize: PAGE_SIZE };
+  // 只汇总本页产品的「客户已定未出」，算出剩余库存
+  const ids = res.data.map((p) => Number(p.id)).filter(Boolean);
+  const sum = ids.length ? await reservationSummary({ product_id: _.in(ids) }) : {};
+  const list = res.data.map((p) => {
+    const reserved = sum[Number(p.id)] || 0;
+    return Object.assign({}, p, {
+      reserved,
+      remaining: (Number(p.stock) || 0) - reserved,
+    });
+  });
+  return { list, total: count.total, page, pageSize: PAGE_SIZE };
 }
 
 async function getProduct(id) {
   const pid = Number(id);
   const res = await db.collection('products').where({ id: pid }).limit(1).get();
-  return (res.data || [])[0] || null;
+  const p = (res.data || [])[0] || null;
+  if (!p) return null;
+  // 明细（客户名可编辑）+ 合计
+  let reservations = [];
+  try {
+    reservations = await fetchAll(db.collection(RESERVATIONS), { product_id: pid }, 3);
+  } catch (e) { reservations = []; }
+  reservations.sort((a, b) => Number(a.id) - Number(b.id));
+  const reserved = reservations.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+  return Object.assign({}, p, {
+    reserved,
+    remaining: (Number(p.stock) || 0) - reserved,
+    reservations,
+  });
 }
 
 async function listDocuments(o) {
@@ -353,6 +393,37 @@ async function deleteProduct(event) {
   return { id, removed: (res.stats && res.stats.removed) || 0 };
 }
 
+// ---------------- 客户已定未出明细（product_reservations）----------------
+// 每条 = 某产品被某客户订了 qty 件、尚未出货。客户名是可自由编辑的文本，
+// 不关联 customers 集合（内部快速记账用）。
+async function saveReservation(event) {
+  const productId = Number(event.product_id) || 0;
+  if (!productId) return { error: '缺少产品 id' };
+  const customerName = str(event.customer_name);
+  const qty = num(event.qty);
+  if (qty <= 0) return { error: '件数必须大于 0' };
+  const now = new Date();
+  const stamp = dateStr(now) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes());
+  const rid = event.id ? Number(event.id) : 0;
+  if (rid) {
+    await db.collection(RESERVATIONS).where({ id: rid })
+      .update({ data: { customer_name: customerName, qty, updated_at: stamp } });
+    return { id: rid, updated: true };
+  }
+  const newId = await nextId(RESERVATIONS, 1);
+  await db.collection(RESERVATIONS).add({
+    data: { id: newId, product_id: productId, customer_name: customerName, qty, created_at: stamp, updated_at: stamp },
+  });
+  return { id: newId, updated: false };
+}
+
+async function deleteReservation(event) {
+  const rid = Number(event.id) || 0;
+  if (!rid) return { error: '缺少记录 id' };
+  const res = await db.collection(RESERVATIONS).where({ id: rid }).remove();
+  return { id: rid, removed: (res.stats && res.stats.removed) || 0 };
+}
+
 // ---------------- 入口 ----------------
 exports.main = async (event) => {
   const action = event && event.action;
@@ -411,6 +482,16 @@ exports.main = async (event) => {
       }
       case 'deleteProduct': {
         const result = await deleteProduct(event);
+        if (result.error) return { ok: false, code: 'INVALID', message: result.error };
+        return { ok: true, data: result };
+      }
+      case 'saveReservation': {
+        const result = await saveReservation(event);
+        if (result.error) return { ok: false, code: 'INVALID', message: result.error };
+        return { ok: true, data: result };
+      }
+      case 'deleteReservation': {
+        const result = await deleteReservation(event);
         if (result.error) return { ok: false, code: 'INVALID', message: result.error };
         return { ok: true, data: result };
       }

@@ -29,17 +29,44 @@
       </view>
     </view>
 
-    <!-- 库存概览 -->
+    <!-- 库存概览：总库存 / 已定未出 / 剩余库存 -->
+    <view class="card">
+      <view class="section-title">库存</view>
+      <view class="stock-grid">
+        <view class="stock-cell">
+          <text class="subtitle">总库存</text>
+          <text class="stock-num">{{stockText}} <text class="unit">{{product.unit}}</text></text>
+        </view>
+        <view class="stock-cell">
+          <text class="subtitle">已定未出</text>
+          <text class="stock-num stock-reserved">{{reservedText}} <text class="unit">{{product.unit}}</text></text>
+        </view>
+        <view class="stock-cell">
+          <text class="subtitle">剩余库存</text>
+          <text class="stock-num {{overSold ? 'stock-low' : ''}}">{{remainingText}} <text class="unit">{{product.unit}}</text></text>
+        </view>
+      </view>
+      <view class="stock-foot">
+        <text class="subtitle">预警线 {{product.stock_alert}} {{product.unit}}</text>
+        <text wx:if="{{overSold}}" class="tag tag-red">已超卖</text>
+        <text wx:elif="{{low}}" class="tag tag-red">低库存</text>
+      </view>
+    </view>
+
+    <!-- 客户已定未出明细（客户名可编辑） -->
     <view class="card">
       <view class="row-between">
-        <view>
-          <view class="subtitle">当前库存</view>
-          <view class="stock-num {{low ? 'stock-low' : ''}}">{{stockText}} <text class="unit">{{product.unit}}</text></view>
+        <text class="section-title">客户已定未出</text>
+        <text class="add-link" bindtap="onResvAdd">+ 添加客户</text>
+      </view>
+      <view wx:if="{{reservations.length === 0}}" class="empty-tip">暂无记录，点「+ 添加客户」录入</view>
+      <view wx:for="{{reservations}}" wx:key="id" class="resv-row" bindtap="onResvEdit" data-id="{{item.id}}">
+        <view class="flex-1">
+          <text class="resv-name">{{item.customer_name || '未填客户名'}}</text>
+          <text class="subtitle">点击可编辑客户名 / 件数</text>
         </view>
-        <view class="alert-box">
-          <view class="subtitle">预警线</view>
-          <view class="alert-num">{{product.stock_alert}} {{product.unit}}</view>
-        </view>
+        <text class="resv-qty">{{item.qty}} {{product.unit}}</text>
+        <text class="resv-del" catchtap="onResvDelete" data-id="{{item.id}}">删除</text>
       </view>
     </view>
 
@@ -67,4 +94,23 @@
       <view class="notes-text">{{product.notes}}</view>
     </view>
   </block>
+
+  <!-- 已定未出记录编辑弹层（新增/编辑共用） -->
+  <view wx:if="{{resvShow}}" class="resv-mask" bindtap="onResvClose">
+    <view class="resv-panel" catchtap="noop">
+      <view class="resv-title">{{resvId ? '编辑已定未出' : '添加已定未出'}}</view>
+      <view class="field">
+        <text class="label">客户名</text>
+        <input class="input" value="{{resvName}}" bindinput="onResvName" placeholder="可自由填写 / 修改" />
+      </view>
+      <view class="field">
+        <text class="label">件数</text>
+        <input class="input" type="number" value="{{resvQty}}" bindinput="onResvQty" placeholder="如 500" />
+      </view>
+      <view class="resv-actions">
+        <view class="btn-cancel" bindtap="onResvClose">取消</view>
+        <view class="btn-save" bindtap="onResvSave">{{resvSaving ? '保存中...' : '保存'}}</view>
+      </view>
+    </view>
+  </view>
 </view>

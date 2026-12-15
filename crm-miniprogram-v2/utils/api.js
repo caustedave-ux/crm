@@ -81,7 +81,14 @@ function firstImage(p) {
 function decorateProduct(p) {
   p.stockText = (Number(p.stock) || 0).toLocaleString('zh-CN');
   p.priceText = fmt.money(p.price, p.currency);
-  p.low = Number(p.stock_alert) > 0 && Number(p.stock) <= Number(p.stock_alert);
+  // 已定未出 / 剩余库存：云函数返回这两个字段，MOCK 或旧数据缺字段时按 0 明细兜底
+  p.reserved = Number(p.reserved) || 0;
+  p.remaining = p.remaining === undefined || p.remaining === null
+    ? (Number(p.stock) || 0) - p.reserved : Number(p.remaining);
+  p.reservedText = p.reserved.toLocaleString('zh-CN');
+  p.remainingText = p.remaining.toLocaleString('zh-CN');
+  p.low = Number(p.stock_alert) > 0 && p.remaining <= Number(p.stock_alert);
+  p.overSold = p.remaining < 0;
   p.thumb = firstImage(p);
   return p;
 }
@@ -171,7 +178,13 @@ async function listProducts(opts) {
         .some((v) => String(v || '').toLowerCase().indexOf(kw) >= 0));
     }
     if (cat) list = list.filter((p) => Number(p.category_id) === cat);
-    return { list: slice(list, page).map(decorateProduct), total: list.length, page, pageSize: PAGE_SIZE };
+    const paged = slice(list, page).map((p) => {
+      const reserved = mockReserved(p.id);
+      return decorateProduct(Object.assign({}, p, {
+        reserved, remaining: (Number(p.stock) || 0) - reserved,
+      }));
+    });
+    return { list: paged, total: list.length, page, pageSize: PAGE_SIZE };
   }
   try {
     const data = await call('listProducts', { kw: o.kw || '', page, category: cat });
@@ -191,7 +204,11 @@ async function getProduct(id) {
   if (useMock()) {
     const product = mock.products.filter((p) => p.id === pid)[0];
     if (!product) throw new Error('产品不存在');
-    return product;
+    const reservations = mockReservations.filter((r) => Number(r.product_id) === pid);
+    const reserved = reservations.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+    return decorateProduct(Object.assign({}, product, {
+      reservations, reserved, remaining: (Number(product.stock) || 0) - reserved,
+    }));
   }
   try {
     const product = await call('getProduct', { id: pid });
@@ -457,6 +474,57 @@ async function deleteCategory(id) {
   }
 }
 
+// ---------------- 客户已定未出明细（product_reservations）----------------
+// MOCK 模式下用内存数组供本地验证；客户名为自由文本，可随时编辑。
+let mockReservations = [];
+function mockReserved(productId) {
+  return mockReservations
+    .filter((r) => Number(r.product_id) === Number(productId))
+    .reduce((s, r) => s + (Number(r.qty) || 0), 0);
+}
+
+async function saveReservation(data) {
+  const d = data || {};
+  const productId = Number(d.product_id) || 0;
+  if (useMock()) {
+    const qty = Number(d.qty) || 0;
+    if (!productId) throw new Error('缺少产品 id');
+    if (qty <= 0) throw new Error('件数必须大于 0');
+    if (d.id) {
+      const r = mockReservations.filter((x) => x.id === Number(d.id))[0];
+      if (!r) throw new Error('记录不存在');
+      r.customer_name = String(d.customer_name || '').trim();
+      r.qty = qty;
+      return { id: Number(d.id), updated: true };
+    }
+    const newId = Math.max(0, ...mockReservations.map((x) => x.id)) + 1;
+    mockReservations.push({
+      id: newId, product_id: productId,
+      customer_name: String(d.customer_name || '').trim(), qty,
+    });
+    return { id: newId, updated: false };
+  }
+  try {
+    return await call('saveReservation', d);
+  } catch (err) {
+    console.error('[api.saveReservation]', err);
+    throw fail(err, '明细保存失败');
+  }
+}
+
+async function deleteReservation(id) {
+  if (useMock()) {
+    mockReservations = mockReservations.filter((r) => r.id !== Number(id));
+    return { id: Number(id) };
+  }
+  try {
+    return await call('deleteReservation', { id: Number(id) });
+  } catch (err) {
+    console.error('[api.deleteReservation]', err);
+    throw fail(err, '明细删除失败');
+  }
+}
+
 module.exports = {
   PAGE_SIZE,
   CUSTOMER_STATUS: mock.CUSTOMER_STATUS,
@@ -485,4 +553,6 @@ module.exports = {
   listCategories,
   saveCategory,
   deleteCategory,
+  saveReservation,
+  deleteReservation,
 };

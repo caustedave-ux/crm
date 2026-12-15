@@ -56,8 +56,9 @@
       </view>
       <view class="row-between meta">
         <view class="row stock-wrap">
-          <text class="subtitle">库存 {{item.stockText}} {{item.unit}}</text>
-          <text wx:if="{{item.low}}" class="tag tag-red">低库存</text>
+          <text class="subtitle">剩余 {{item.remainingText}} {{item.unit}}</text>
+          <text wx:if="{{item.overSold}}" class="tag tag-red">已超卖</text>
+          <text wx:elif="{{item.low}}" class="tag tag-red">低库存</text>
         </view>
         <text class="subtitle">HS {{item.hs_code}}</text>
       </view>
