@@ -98,6 +98,27 @@ function decorateDoc(d) {
   return d;
 }
 
+// 客户订单按状态分三组：待确认 / 已确认 / 已送货。
+// 主系统实际状态为「草稿/已发送/已确认/已完成」，MOCK 里另有「待付款/执行中」，
+// 这里按业务语义映射，未知状态统一归入「待确认」，避免订单丢失。
+const ORDER_STATUS_GROUPS = {
+  pending: ['草稿', '已发送', '待付款', '待确认'],
+  confirmed: ['已确认', '执行中'],
+  shipped: ['已完成', '已送货', '已发货'],
+};
+function groupDocuments(docs) {
+  const groups = { pending: [], confirmed: [], shipped: [] };
+  (docs || []).forEach((d) => {
+    const s = String(d.status || '');
+    let key = 'pending';
+    Object.keys(ORDER_STATUS_GROUPS).forEach((k) => {
+      if (ORDER_STATUS_GROUPS[k].indexOf(s) >= 0) key = k;
+    });
+    groups[key].push(decorateDoc(Object.assign({}, d)));
+  });
+  return groups;
+}
+
 // ---------------- 身份与鉴权 ----------------
 // 免鉴权：拿自己的 openid（用于申请加入白名单）
 async function getMyOpenid() {
@@ -155,7 +176,8 @@ async function getCustomer(id) {
   if (useMock()) {
     const customer = mock.customers.filter((c) => c.id === cid)[0];
     if (!customer) throw new Error('客户不存在');
-    return { customer, contacts: mock.contacts[cid] || [], activities: mock.activities[cid] || [] };
+    const documents = (mock.documents || []).filter((d) => Number(d.customer_id) === cid);
+    return { customer, contacts: mock.contacts[cid] || [], activities: mock.activities[cid] || [], documents };
   }
   try {
     return await call('getCustomer', { id: cid });
@@ -321,12 +343,14 @@ async function deleteProduct(id) {
   }
 }
 
-// 上传图片到云存储，返回 fileID（写入 products.images）
-async function uploadImage(filePath) {
+// 上传图片到云存储，返回 fileID（写入 products.images / customers.images）
+// dir 可选：'product-images'（默认）或 'customer-images'，便于区分来源、管理。
+async function uploadImage(filePath, dir) {
   if (useMock()) return filePath; // 演示模式直接用本地路径
   if (!wx.cloud || !wx.cloud.uploadFile) throw new Error('云存储不可用');
   const ext = (filePath.match(/\.([a-zA-Z0-9]+)$/) || [])[1] || 'jpg';
-  const cloudPath = 'product-images/' + Date.now() + '-' + Math.floor(Math.random() * 100000) + '.' + ext;
+  const folder = dir || 'product-images';
+  const cloudPath = folder + '/' + Date.now() + '-' + Math.floor(Math.random() * 100000) + '.' + ext;
   try {
     const res = await wx.cloud.uploadFile({ cloudPath, filePath });
     return res.fileID;
@@ -534,6 +558,7 @@ module.exports = {
     { key: 'pl', name: '装箱单' }, { key: 'po', name: '采购单' },
   ],
   docTypeName: mock.docTypeName,
+  groupDocuments,
   money: fmt.money,
   qty: fmt.qty,
   getMyOpenid,

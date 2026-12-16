@@ -44,3 +44,21 @@
 .activity-item:last-child { border-bottom: none; }
 .activity-subject { font-size: 28rpx; color: #1f2937; margin: 12rpx 0 6rpx; }
 .next-follow { margin-top: 12rpx; font-size: 24rpx; color: #d97706; }
+
+/* 客户图片 */
+.no-mb { margin-bottom: 0; }
+.img-add-btn { padding: 10rpx 24rpx; background: #eaf0ff; color: #2f6bff; border-radius: 999rpx; font-size: 26rpx; }
+.img-grid { display: flex; flex-wrap: wrap; gap: 16rpx; margin-top: 20rpx; }
+.img-cell { position: relative; width: 200rpx; height: 200rpx; }
+.cust-img { width: 200rpx; height: 200rpx; border-radius: 12rpx; background: #f3f4f6; }
+.img-del {
+  position: absolute; top: -10rpx; right: -10rpx; width: 44rpx; height: 44rpx;
+  border-radius: 50%; background: rgba(0,0,0,0.6); color: #fff; font-size: 32rpx;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* 订单三组 */
+.order-item { padding: 20rpx 0; border-bottom: 1rpx solid #f3f4f6; }
+.order-item:last-child { border-bottom: none; }
+.order-no { font-size: 28rpx; font-weight: 600; color: #1f2937; }
+.order-amount { font-size: 28rpx; font-weight: 600; color: #2f6bff; }

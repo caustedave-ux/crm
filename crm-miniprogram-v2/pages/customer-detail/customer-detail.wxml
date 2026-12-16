@@ -22,10 +22,26 @@
       <view class="edit-entry" bindtap="onEdit">✎ 编辑客户</view>
     </view>
 
+    <!-- 客户图片 -->
+    <view class="card">
+      <view class="row-between">
+        <view class="section-title no-mb">客户图片（{{displayImages.length}}）</view>
+        <view wx:if="{{displayImages.length < 9}}" class="img-add-btn" bindtap="onChooseImage">＋ 上传</view>
+      </view>
+      <empty-state wx:if="{{displayImages.length === 0}}" text="暂无图片，点右上角上传" />
+      <view wx:else class="img-grid">
+        <view wx:for="{{displayImages}}" wx:key="*this" class="img-cell">
+          <image class="cust-img" src="{{item}}" mode="aspectFill" bindtap="onPreviewImage" data-src="{{item}}" />
+          <view class="img-del" catchtap="onRemoveImage" data-index="{{index}}">×</view>
+        </view>
+      </view>
+    </view>
+
     <!-- Tab 切换 -->
     <view class="tabs">
       <view class="tab {{tab === 'info' ? 'tab-active' : ''}}" bindtap="onTabTap" data-tab="info">资料与联系人</view>
       <view class="tab {{tab === 'follow' ? 'tab-active' : ''}}" bindtap="onTabTap" data-tab="follow">跟进记录</view>
+      <view class="tab {{tab === 'orders' ? 'tab-active' : ''}}" bindtap="onTabTap" data-tab="orders">订单</view>
     </view>
 
     <!-- 资料 -->
@@ -60,7 +76,7 @@
     </block>
 
     <!-- 跟进 -->
-    <block wx:else>
+    <block wx:elif="{{tab === 'follow'}}">
       <view class="card">
         <view class="section-title">跟进记录（{{activities.length}}）</view>
         <empty-state wx:if="{{activities.length === 0}}" text="暂无跟进记录" />
@@ -72,6 +88,43 @@
           <view class="activity-subject">{{item.subject}}</view>
           <view class="subtitle">{{item.activity_date}} · {{item.contact_person}}</view>
           <view wx:if="{{item.next_follow_date}}" class="next-follow">⏰ 下次跟进 {{item.next_follow_date}}</view>
+        </view>
+      </view>
+    </block>
+
+    <!-- 订单：待确认 / 已确认 / 已送货 -->
+    <block wx:else>
+      <view class="card">
+        <view class="section-title">待确认订单（{{orderGroups.pending.length}}）</view>
+        <empty-state wx:if="{{orderGroups.pending.length === 0}}" text="暂无待确认订单" />
+        <view wx:for="{{orderGroups.pending}}" wx:key="id" class="order-item" bindtap="onDocTap" data-id="{{item.id}}">
+          <view class="row-between">
+            <text class="order-no">{{item.doc_no}}</text>
+            <text class="order-amount">{{item.amountText}}</text>
+          </view>
+          <view class="subtitle">{{item.title || item.typeName}} · {{item.issue_date}}</view>
+        </view>
+      </view>
+      <view class="card">
+        <view class="section-title">已确认订单（{{orderGroups.confirmed.length}}）</view>
+        <empty-state wx:if="{{orderGroups.confirmed.length === 0}}" text="暂无已确认订单" />
+        <view wx:for="{{orderGroups.confirmed}}" wx:key="id" class="order-item" bindtap="onDocTap" data-id="{{item.id}}">
+          <view class="row-between">
+            <text class="order-no">{{item.doc_no}}</text>
+            <text class="order-amount">{{item.amountText}}</text>
+          </view>
+          <view class="subtitle">{{item.title || item.typeName}} · {{item.issue_date}}</view>
+        </view>
+      </view>
+      <view class="card">
+        <view class="section-title">已送货订单（{{orderGroups.shipped.length}}）</view>
+        <empty-state wx:if="{{orderGroups.shipped.length === 0}}" text="暂无已送货订单" />
+        <view wx:for="{{orderGroups.shipped}}" wx:key="id" class="order-item" bindtap="onDocTap" data-id="{{item.id}}">
+          <view class="row-between">
+            <text class="order-no">{{item.doc_no}}</text>
+            <text class="order-amount">{{item.amountText}}</text>
+          </view>
+          <view class="subtitle">{{item.title || item.typeName}} · {{item.issue_date}}</view>
         </view>
       </view>
     </block>

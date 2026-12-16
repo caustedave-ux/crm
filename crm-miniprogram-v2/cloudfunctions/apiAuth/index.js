@@ -162,12 +162,19 @@ async function listCustomers(o) {
 
 async function getCustomer(id) {
   const cid = Number(id);
-  const [c, contacts, activities] = await Promise.all([
+  const [c, contacts, activities, docs] = await Promise.all([
     db.collection('customers').where({ id: cid }).limit(1).get(),
     db.collection('contacts').where({ customer_id: cid }).orderBy('is_primary', 'desc').limit(100).get(),
     db.collection('activities').where({ customer_id: cid }).orderBy('activity_date', 'desc').limit(20).get(),
+    // 客户详情的订单区：取该客户全部单据（最多 100 条），前端按状态分三组展示
+    db.collection('documents').where({ customer_id: cid }).orderBy('id', 'desc').limit(100).get(),
   ]);
-  return { customer: (c.data || [])[0] || null, contacts: contacts.data, activities: activities.data };
+  return {
+    customer: (c.data || [])[0] || null,
+    contacts: contacts.data,
+    activities: activities.data,
+    documents: docs.data || [],
+  };
 }
 
 async function listProducts(o) {
@@ -270,8 +277,10 @@ function str(v) { return v === undefined || v === null ? '' : String(v).trim(); 
 function num(v) { const n = Number(v); return isNaN(n) ? 0 : n; }
 
 // 客户可编辑字段白名单（只写这些，忽略无关字段，防越权篡改）
+// images 为 JSON 数组字符串（云存储 fileID），与主系统单图 image 字段共存。
 const CUSTOMER_FIELDS = ['company_name', 'name_en', 'country', 'contact_person', 'phone',
-  'email', 'status', 'industry', 'source', 'address', 'website', 'fax', 'whatsapp', 'wechat', 'notes'];
+  'email', 'status', 'industry', 'source', 'address', 'website', 'fax', 'whatsapp', 'wechat', 'notes',
+  'images', 'image'];
 async function saveCustomer(event) {
   const now = new Date();
   const stamp = dateStr(now) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes());

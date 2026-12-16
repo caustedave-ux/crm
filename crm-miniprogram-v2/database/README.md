@@ -19,8 +19,13 @@
 | industry | string | 行业 |
 | source | string | 来源 |
 | notes | string | 备注（新增/编辑页可写） |
+| images | string | 客户图片，JSON 数组字符串（云存储 fileID），详情页可上传/删除 |
+| image | string | 首图 fileID，兼容主系统单图 `image` 字段 |
 | address / website / fax / whatsapp / wechat | string | 扩展联系方式（可选） |
 | created_at / updated_at | string | 建档 / 更新时间 `YYYY-MM-DD HH:mm` |
+
+> 客户详情页「订单」区读取 `documents` 集合中 `customer_id` 等于本客户 id 的单据，按 `status` 分三组展示：
+> 待确认（草稿/已发送/待付款）· 已确认（已确认/执行中）· 已送货（已完成/已送货/已发货）。只读，不改动单据状态。
 
 ### contacts（联系人）
 `id` / `customer_id`(number) / `name` / `position` / `phone` / `email` / `is_primary`(number)
