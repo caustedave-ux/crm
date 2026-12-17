@@ -270,6 +270,58 @@ async function deleteDocument(event) {
   return { id, removed: (res.stats && res.stats.removed) || 0 };
 }
 
+// 单据可编辑字段白名单。items 为 JSON 数组字符串（明细：name/model/qty/unit/price）。
+// customer_id 绑定客户，company_name 为冗余存储（列表展示免联表；客户改名不会回填，属预期）。
+const DOC_TEXT_FIELDS = ['doc_no', 'doc_type', 'title', 'status', 'company_name',
+  'currency', 'issue_date'];
+const DOC_NUM_FIELDS = ['customer_id', 'total_amount'];
+const DOC_TYPE_PREFIX = {
+  quotation: 'QT', pi: 'PI', so: 'SO', ci: 'CI', pl: 'PL', po: 'PO',
+};
+async function saveDocument(event) {
+  const now = new Date();
+  const stamp = dateStr(now) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes());
+  const payload = {};
+  DOC_TEXT_FIELDS.forEach((k) => { payload[k] = str(event[k]); });
+  DOC_NUM_FIELDS.forEach((k) => { payload[k] = num(event[k]); });
+  // 明细：规范化后转 JSON 字符串存储，丢弃空行；金额由 qty×price 计算，不信任客户端传入
+  let items = [];
+  try { items = event.items ? (typeof event.items === 'string' ? JSON.parse(event.items) : event.items) : []; }
+  catch (e) { items = []; }
+  if (!Array.isArray(items)) items = [];
+  items = items.map((it) => {
+    const qty = num(it.qty); const price = num(it.price);
+    return {
+      name: str(it.name), model: str(it.model), qty, unit: str(it.unit),
+      price, amount: Math.round(qty * price * 100) / 100,
+    };
+  }).filter((it) => it.name || it.model);
+  payload.items = JSON.stringify(items);
+
+  if (!payload.title) return { error: '单据标题不能为空' };
+  if (!payload.customer_id) return { error: '请绑定客户' };
+  if (!payload.doc_type) payload.doc_type = 'quotation';
+  if (!payload.status) payload.status = '草稿';
+  if (!payload.currency) payload.currency = 'USD';
+  // 总金额一律按明细重算，防止客户端篡改 total_amount
+  payload.total_amount = items.reduce((s, it) => s + it.amount, 0);
+
+  const id = event.id ? Number(event.id) : 0;
+  if (id) {
+    payload.updated_at = stamp;
+    await db.collection('documents').where({ id }).update({ data: payload });
+    return { id, updated: true };
+  }
+  const newId = await nextId('documents', 3001);
+  payload.id = newId;
+  const prefix = DOC_TYPE_PREFIX[payload.doc_type] || 'DOC';
+  payload.doc_no = payload.doc_no || (prefix + '-' + dateStr(now).slice(0, 4) + '-' + newId);
+  payload.created_at = stamp;
+  payload.updated_at = stamp;
+  await db.collection('documents').add({ data: payload });
+  return { id: newId, updated: false, doc_no: payload.doc_no };
+}
+
 // ---------------- 询价管理（inquiries）----------------
 // 面向工厂询价：一张询价单含工厂、明细（产品清单）、工厂报价、交期、货币，
 // 整单打两个标签——品类 category_id（复用 product_categories）、出口国家 export_country。
@@ -627,6 +679,11 @@ exports.main = async (event) => {
         return { ok: true, data: await getDocument(event.id) };
       case 'deleteDocument': {
         const result = await deleteDocument(event);
+        if (result.error) return { ok: false, code: 'INVALID', message: result.error };
+        return { ok: true, data: result };
+      }
+      case 'saveDocument': {
+        const result = await saveDocument(event);
         if (result.error) return { ok: false, code: 'INVALID', message: result.error };
         return { ok: true, data: result };
       }

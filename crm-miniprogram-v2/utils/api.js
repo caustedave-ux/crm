@@ -334,6 +334,64 @@ async function deleteDocument(id) {
   }
 }
 
+// 保存单据（新增/编辑）。明细存 mock.docItems（供 getDocument 读取），金额按明细汇总。
+async function saveDocument(data) {
+  const d = data || {};
+  let items = Array.isArray(d.items) ? d.items : [];
+  items = items.map((it) => {
+    const qty = Number(it.qty) || 0; const price = Number(it.price) || 0;
+    return {
+      name: String(it.name || ''), model: String(it.model || ''), qty,
+      unit: String(it.unit || ''), price, amount: Math.round(qty * price * 100) / 100,
+    };
+  }).filter((it) => it.name || it.model);
+  const totalAmount = items.reduce((s, it) => s + it.amount, 0);
+  const customer = (d.customerName || (d.customer && d.customer.company_name) || '').trim();
+  if (!String(d.title || '').trim()) throw new Error('单据标题不能为空');
+  if (!Number(d.customer_id)) throw new Error('请绑定客户');
+
+  if (useMock()) {
+    const id = d.id ? Number(d.id) : 0;
+    const prefixMap = { quotation: 'QT', pi: 'PI', so: 'SO', ci: 'CI', pl: 'PL', po: 'PO' };
+    if (id) {
+      const idx = mock.documents.findIndex((x) => Number(x.id) === id);
+      if (idx < 0) throw new Error('单据不存在');
+      const old = mock.documents[idx];
+      mock.documents[idx] = Object.assign({}, old, {
+        title: String(d.title).trim(), doc_type: d.doc_type || old.doc_type,
+        status: d.status || old.status, customer_id: Number(d.customer_id),
+        company_name: customer || old.company_name, currency: d.currency || old.currency,
+        issue_date: d.issue_date || old.issue_date, total_amount: totalAmount,
+      });
+      mock.docItems[id] = items;
+      return { id, updated: true };
+    }
+    const newId = mock.documents.reduce((m, x) => Math.max(m, Number(x.id) || 0), 3000) + 1;
+    const docNo = String(d.doc_no || '').trim() ||
+      ((prefixMap[d.doc_type] || 'DOC') + '-' + String(new Date().getFullYear()) + '-' + newId);
+    mock.documents.unshift({
+      id: newId, doc_no: docNo, doc_type: d.doc_type || 'quotation',
+      title: String(d.title).trim(), status: d.status || '草稿',
+      customer_id: Number(d.customer_id), company_name: customer,
+      currency: d.currency || 'USD', issue_date: d.issue_date || '',
+      total_amount: totalAmount, created_at: '', updated_at: '',
+    });
+    mock.docItems[newId] = items;
+    return { id: newId, updated: false, doc_no: docNo };
+  }
+  try {
+    return await call('saveDocument', {
+      id: d.id || 0, title: d.title, doc_no: d.doc_no || '', doc_type: d.doc_type,
+      status: d.status, customer_id: Number(d.customer_id),
+      company_name: customer, currency: d.currency, issue_date: d.issue_date,
+      items: JSON.stringify(items),
+    });
+  } catch (err) {
+    console.error('[api.saveDocument]', err);
+    throw fail(err, '单据保存失败');
+  }
+}
+
 // ---------------- 询价管理 ----------------
 async function listInquiries(opts) {
   const o = opts || {};
@@ -754,6 +812,7 @@ module.exports = {
   listDocuments,
   getDocument,
   deleteDocument,
+  saveDocument,
   listInquiries,
   getInquiry,
   listCountries,

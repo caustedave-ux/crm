@@ -30,6 +30,10 @@ Page({
     }
   },
 
+  onEdit() {
+    wx.navigateTo({ url: '/pages/document-edit/document-edit?id=' + this.data.document.id });
+  },
+
   async onDelete() {
     const doc = this.data.document || {};
     const label = doc.doc_no || doc.title || '该单据';

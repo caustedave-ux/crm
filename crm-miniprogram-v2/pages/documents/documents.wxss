@@ -5,3 +5,18 @@
 .meta { margin-top: 20rpx; }
 .date { margin-top: 8rpx; font-size: 22rpx; color: #c0c6cf; }
 .load-tip { text-align: center; color: #9ca3af; font-size: 24rpx; padding: 24rpx 0; }
+.fab {
+  position: fixed;
+  right: 40rpx;
+  bottom: 60rpx;
+  width: 100rpx;
+  height: 100rpx;
+  border-radius: 50%;
+  background: #2f6bff;
+  color: #fff;
+  font-size: 56rpx;
+  line-height: 96rpx;
+  text-align: center;
+  box-shadow: 0 8rpx 24rpx rgba(47,107,255,0.35);
+  z-index: 100;
+}

@@ -60,7 +60,9 @@
 - 建议索引：`product_id`（按产品查明细与汇总）
 
 ### documents（单据）
-`id` / `doc_no` / `doc_type` / `title` / `status` / `customer_id`(number) / `total_amount`(number) / `currency` / `issue_date` / `items`(string, JSON 数组)
+`id` / `doc_no` / `doc_type` / `title` / `status` / `customer_id`(number) / `company_name`(冗余，绑定时快照，客户改名不回填) / `total_amount`(number) / `currency` / `issue_date` / `items`(string, JSON 数组：name/model/qty/unit/price/amount) / `created_at` / `updated_at`
+
+> 小程序端可手动新增/编辑单据（`pages/document-edit`），必填标题 + 绑定客户；明细金额与总金额由云函数按 `qty×price` 重算，不信任客户端传入。单号留空时按类型自动生成（QT/PI/SO/CI/PL/PO-年份-id）。读写都经 `apiAuth` 白名单（见 `WRITE-OPS.md` 第十三节）。
 
 ## 二、建议索引
 

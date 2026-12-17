@@ -1,0 +1,140 @@
+<view class="page">
+  <view wx:if="{{loading}}" class="skeleton-item">
+    <view class="skeleton-lines">
+      <view class="skeleton-line"></view>
+      <view class="skeleton-line short"></view>
+    </view>
+  </view>
+
+  <block wx:else>
+    <!-- 基本信息 -->
+    <view class="card">
+      <view class="section-title">基本信息</view>
+
+      <view class="field">
+        <text class="field-label">单据类型</text>
+        <picker mode="selector" range="{{typeLabels}}" value="{{typeIndex}}" bindchange="onTypeChange">
+          <view class="picker-val">{{typeLabels[typeIndex]}} <text class="arrow">▾</text></view>
+        </picker>
+      </view>
+
+      <view class="field">
+        <text class="field-label">标题 *</text>
+        <input class="input" value="{{form.title}}" data-key="title" bindinput="onFieldInput" placeholder="如：德国客户门窗型材报价单" />
+      </view>
+
+      <view class="field">
+        <text class="field-label">单号</text>
+        <input class="input" value="{{form.doc_no}}" data-key="doc_no" bindinput="onFieldInput" placeholder="留空自动生成" />
+      </view>
+
+      <view class="field">
+        <text class="field-label">状态</text>
+        <picker mode="selector" range="{{statusOptions}}" value="{{statusIndex}}" bindchange="onStatusChange">
+          <view class="picker-val">{{statusOptions[statusIndex]}} <text class="arrow">▾</text></view>
+        </picker>
+      </view>
+
+      <view class="field-row">
+        <view class="field half">
+          <text class="field-label">币种</text>
+          <picker mode="selector" range="{{currencyOptions}}" value="{{currencyIndex}}" bindchange="onCurrencyChange">
+            <view class="picker-val">{{currencyOptions[currencyIndex]}} <text class="arrow">▾</text></view>
+          </picker>
+        </view>
+        <view class="field half">
+          <text class="field-label">开具日期</text>
+          <input class="input" value="{{form.issue_date}}" data-key="issue_date" bindinput="onFieldInput" placeholder="YYYY-MM-DD" />
+        </view>
+      </view>
+    </view>
+
+    <!-- 绑定客户 -->
+    <view class="card">
+      <view class="row-between section-head">
+        <text class="section-title">绑定客户 *</text>
+        <text wx:if="{{form.customer_id}}" class="clear-btn" bindtap="clearCustomer">清除</text>
+      </view>
+      <view class="customer-pick" bindtap="openCustomer">
+        <block wx:if="{{form.customer_id}}">
+          <text class="customer-name">{{form.customerName}}</text>
+          <text class="arrow">▸</text>
+        </block>
+        <block wx:else>
+          <text class="customer-placeholder">点击选择客户（可搜索）</text>
+          <text class="arrow">▸</text>
+        </block>
+      </view>
+    </view>
+
+    <!-- 产品明细 -->
+    <view class="card">
+      <view class="row-between section-head">
+        <text class="section-title">产品明细</text>
+        <text class="add-item" bindtap="onItemAdd">+ 添加一行</text>
+      </view>
+
+      <view wx:for="{{items}}" wx:key="index" class="item-card">
+        <view class="item-head">
+          <text class="item-index">明细 {{index + 1}}</text>
+          <text class="item-remove" data-index="{{index}}" bindtap="onItemRemove">删除</text>
+        </view>
+        <view class="field">
+          <input class="input" value="{{item.name}}" data-index="{{index}}" data-key="name" bindinput="onItemInput" placeholder="产品名称" />
+        </view>
+        <view class="field-row">
+          <view class="field half">
+            <input class="input" value="{{item.model}}" data-index="{{index}}" data-key="model" bindinput="onItemInput" placeholder="型号" />
+          </view>
+          <view class="field half">
+            <input class="input" value="{{item.unit}}" data-index="{{index}}" data-key="unit" bindinput="onItemInput" placeholder="单位" />
+          </view>
+        </view>
+        <view class="field-row">
+          <view class="field half">
+            <input class="input" type="digit" value="{{item.qty}}" data-index="{{index}}" data-key="qty" bindinput="onItemInput" placeholder="数量" />
+          </view>
+          <view class="field half">
+            <input class="input" type="digit" value="{{item.price}}" data-index="{{index}}" data-key="price" bindinput="onItemInput" placeholder="单价" />
+          </view>
+        </view>
+      </view>
+
+      <view class="total-row">
+        <text class="subtitle">单据总金额</text>
+        <text class="total-amount">{{form.currency}} {{totalText}}</text>
+      </view>
+    </view>
+
+    <!-- 保存 -->
+    <view class="save-btn {{saving ? 'disabled' : ''}}" bindtap="onSave">{{saving ? '保存中...' : '保存单据'}}</view>
+  </block>
+
+  <!-- 客户搜索弹层 -->
+  <view wx:if="{{customerShow}}" class="modal-mask" bindtap="closeCustomer">
+    <view class="modal-panel" catchtap="noop">
+      <view class="modal-head">
+        <text class="modal-title">选择客户</text>
+        <text class="modal-close" bindtap="closeCustomer">×</text>
+      </view>
+      <view class="modal-search">
+        <input class="input" value="{{customerKw}}" bindinput="onCustomerKw" bindconfirm="onCustomerSearch" placeholder="输入公司名/国家搜索" confirm-type="search" />
+        <text class="search-btn" bindtap="onCustomerSearch">搜索</text>
+      </view>
+      <scroll-view scroll-y class="customer-scroll">
+        <view wx:if="{{customerLoading}}" class="subtitle modal-tip">搜索中...</view>
+        <view wx:elif="{{customerList.length === 0}}" class="subtitle modal-tip">未找到客户</view>
+        <view
+          wx:for="{{customerList}}"
+          wx:key="id"
+          class="customer-item"
+          data-index="{{index}}"
+          bindtap="onCustomerPick"
+        >
+          <view class="customer-item-name">{{item.company_name}}</view>
+          <view class="subtitle">{{item.country}} · {{item.contact_person}}</view>
+        </view>
+      </scroll-view>
+    </view>
+  </view>
+</view>

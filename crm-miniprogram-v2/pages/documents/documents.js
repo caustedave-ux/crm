@@ -68,4 +68,8 @@ Page({
   onItemTap(e) {
     wx.navigateTo({ url: '/pages/document-detail/document-detail?id=' + e.currentTarget.dataset.id });
   },
+
+  onAdd() {
+    wx.navigateTo({ url: '/pages/document-edit/document-edit' });
+  },
 });
