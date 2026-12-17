@@ -317,6 +317,23 @@ async function getDocument(id) {
   }
 }
 
+// 删除单据：明细随文档一起删除，不影响客户/产品
+async function deleteDocument(id) {
+  const did = Number(id);
+  if (useMock()) {
+    const idx = mock.documents.findIndex((d) => Number(d.id) === did);
+    if (idx < 0) throw new Error('单据不存在');
+    mock.documents.splice(idx, 1);
+    return { id: did, removed: 1 };
+  }
+  try {
+    return await call('deleteDocument', { id: did });
+  } catch (err) {
+    console.error('[api.deleteDocument]', err);
+    throw fail(err, '单据删除失败');
+  }
+}
+
 // ---------------- 询价管理 ----------------
 async function listInquiries(opts) {
   const o = opts || {};
@@ -736,6 +753,7 @@ module.exports = {
   getProduct,
   listDocuments,
   getDocument,
+  deleteDocument,
   listInquiries,
   getInquiry,
   listCountries,

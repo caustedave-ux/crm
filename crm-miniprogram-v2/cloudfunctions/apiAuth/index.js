@@ -261,6 +261,15 @@ async function getDocument(id) {
   return { document, items };
 }
 
+// 删除单据：按业务 id 删除单条 documents 记录。单据明细存在文档内 items 字段，
+// 随文档一起删除，无独立明细集合。客户、产品等关联实体不受影响。
+async function deleteDocument(event) {
+  const id = Number(event.id) || 0;
+  if (!id) return { error: '缺少单据 id' };
+  const res = await db.collection('documents').where({ id }).remove();
+  return { id, removed: (res.stats && res.stats.removed) || 0 };
+}
+
 // ---------------- 询价管理（inquiries）----------------
 // 面向工厂询价：一张询价单含工厂、明细（产品清单）、工厂报价、交期、货币，
 // 整单打两个标签——品类 category_id（复用 product_categories）、出口国家 export_country。
@@ -616,6 +625,11 @@ exports.main = async (event) => {
         return { ok: true, data: await listDocuments(event) };
       case 'getDocument':
         return { ok: true, data: await getDocument(event.id) };
+      case 'deleteDocument': {
+        const result = await deleteDocument(event);
+        if (result.error) return { ok: false, code: 'INVALID', message: result.error };
+        return { ok: true, data: result };
+      }
       case 'saveCustomer': {
         const result = await saveCustomer(event);
         if (result.error) return { ok: false, code: 'INVALID', message: result.error };

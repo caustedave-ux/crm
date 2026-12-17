@@ -19,6 +19,7 @@
         <text class="subtitle">单据金额</text>
         <text class="total-amount">{{amountText}}</text>
       </view>
+      <view class="del-entry" bindtap="onDelete">删除单据</view>
     </view>
 
     <view class="card">

@@ -18,7 +18,17 @@ Page({
     ],
   },
 
-  onLoad() { this.loadData(true); },
+  onLoad() {
+    this._firstShow = true;
+    this.loadData(true);
+  },
+
+  // 从单据详情删除后返回时刷新列表（首次 onLoad 已加载，跳过）
+  onShow() {
+    if (this._firstShow) { this._firstShow = false; return; }
+    this.setData({ page: 1, hasMore: true, list: [] });
+    this.loadData(true);
+  },
 
   onPullDownRefresh() { this.loadData(true, () => wx.stopPullDownRefresh()); },
   onReachBottom() {
