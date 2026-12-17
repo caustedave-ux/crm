@@ -13,9 +13,13 @@
       </view>
       <view class="field">
         <text class="label">出口国家</text>
-        <picker mode="selector" range="{{countryLabels}}" value="{{countryIndex}}" bindchange="onCountryChange">
-          <view class="picker-view">{{countryLabels[countryIndex] || '未填写'}} ▾</view>
-        </picker>
+        <input class="input" value="{{form.export_country}}" data-key="export_country" bindinput="onInput" placeholder="手动填写，如：德国 / 越南 / 美国" />
+        <view class="country-quick">
+          <text class="quick-label">已有国家快速选择</text>
+          <picker mode="selector" range="{{countryLabels}}" value="{{countryIndex}}" bindchange="onCountryQuickPick">
+            <view class="quick-picker">选择 ▾</view>
+          </picker>
+        </view>
       </view>
     </view>
 

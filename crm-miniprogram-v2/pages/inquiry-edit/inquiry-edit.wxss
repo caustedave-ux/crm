@@ -16,6 +16,11 @@
 .field.half { flex: 1; min-width: 0; }
 .field.quarter { flex: 0 0 25%; min-width: 0; }
 
+/* 出口国家：手动输入 + 已有国家快捷填充 */
+.country-quick { display: flex; align-items: center; justify-content: space-between; margin-top: 14rpx; }
+.quick-label { font-size: 24rpx; color: #9ca3af; }
+.quick-picker { font-size: 26rpx; color: #2f6bff; padding: 6rpx 4rpx; }
+
 .input, .picker-view {
   width: 100%; height: 80rpx; padding: 0 20rpx; background: #f9fafb;
   border: 1rpx solid #e5e7eb; border-radius: 12rpx; font-size: 28rpx;

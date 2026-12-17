@@ -113,8 +113,15 @@ Page({
   },
 
   onCategoryChange(e) { this.setData({ categoryIndex: Number(e.detail.value) || 0 }); },
-  onCountryChange(e) { this.setData({ countryIndex: Number(e.detail.value) || 0 }); },
   onStatusChange(e) { this.setData({ statusIndex: Number(e.detail.value) || 0 }); },
+  // 出口国家改为手动输入；此处仅作「已有国家」快捷填充，选中即回填输入框
+  onCountryQuickPick(e) {
+    const idx = Number(e.detail.value) || 0;
+    this.setData({
+      countryIndex: idx,
+      'form.export_country': this.data.countryValues[idx] || '',
+    });
+  },
 
   // 明细行编辑
   onItemInput(e) {
@@ -204,7 +211,8 @@ Page({
     try {
       d.items = items;
       d.category_id = this.data.categoryIds[this.data.categoryIndex] || 0;
-      d.export_country = this.data.countryValues[this.data.countryIndex] || '';
+      // 出口国家支持手动填写：直接用输入框的值，不再被 picker 选项覆盖
+      d.export_country = String(d.export_country || '').trim();
       d.status = this.data.statusKeys[this.data.statusIndex] || 'draft';
       d.images = this.data.imageList;
       if (this.data.id) d.id = this.data.id;
