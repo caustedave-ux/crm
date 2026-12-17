@@ -19,7 +19,10 @@
         <text class="tag tag-gray">{{customer.industry}}</text>
         <text class="tag tag-gray">来源 {{customer.source}}</text>
       </view>
-      <view class="edit-entry" bindtap="onEdit">✎ 编辑客户</view>
+      <view class="action-row">
+        <view class="edit-entry" bindtap="onEdit">✎ 编辑客户</view>
+        <view class="del-entry" bindtap="onDelete">删除客户</view>
+      </view>
     </view>
 
     <!-- 客户图片 -->

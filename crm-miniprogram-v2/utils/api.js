@@ -98,6 +98,31 @@ function decorateDoc(d) {
   return d;
 }
 
+// 询价单：明细可能是 JSON 字符串（云端）或数组（MOCK），统一解析并装饰展示字段
+function parseInquiryItems(raw) {
+  if (Array.isArray(raw)) return raw;
+  try {
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+function decorateInquiry(q) {
+  const items = parseInquiryItems(q.items);
+  const qtyTotal = items.reduce((s, it) => s + (Number(it.qty) || 0), 0);
+  const amount = items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.price) || 0), 0);
+  q.itemCount = items.length;
+  q.qtyTotal = qtyTotal;
+  q.amount = amount;
+  q.amountText = fmt.money(amount, q.currency);
+  q.qtyTotalText = qtyTotal.toLocaleString('zh-CN');
+  q.statusName = mock.inquiryStatusName(q.status);
+  q.itemsPreview = items.slice(0, 3).map((it) => ({
+    name: it.name, model: it.model, qty: it.qty, unit: it.unit,
+  }));
+  q.items = items; // 统一为数组，详情页直接用
+  return q;
+}
+
 // 客户订单按状态分三组：待确认 / 已确认 / 已送货。
 // 主系统实际状态为「草稿/已发送/已确认/已完成」，MOCK 里另有「待付款/执行中」，
 // 这里按业务语义映射，未知状态统一归入「待确认」，避免订单丢失。
@@ -161,10 +186,19 @@ async function listCustomers(opts) {
         .some((v) => String(v || '').toLowerCase().indexOf(kw) >= 0));
     }
     if (o.status) list = list.filter((c) => c.status === o.status);
-    return { list: slice(list, page), total: list.length, page, pageSize: PAGE_SIZE };
+    const paged = slice(list, page).map((c) => { c.thumb = firstImage(c); return c; });
+    return { list: paged, total: list.length, page, pageSize: PAGE_SIZE };
   }
   try {
-    return await call('listCustomers', { kw: o.kw || '', status: o.status || '', page });
+    const data = await call('listCustomers', { kw: o.kw || '', status: o.status || '', page });
+    data.list = (data.list || []).map((c) => {
+      c.thumb = firstImage(c); // 兼容 image 单图与 images JSON 数组
+      return c;
+    });
+    // 列表缩略图换链：真机不解析 cloud:// src（与产品列表一致）
+    const urlMap = await resolveFileURLs(data.list.map((c) => c.thumb));
+    data.list.forEach((c) => { c.thumb = applyURL(c.thumb, urlMap); });
+    return data;
   } catch (err) {
     console.error('[api.listCustomers]', err);
     throw fail(err, '客户列表加载失败');
@@ -283,6 +317,119 @@ async function getDocument(id) {
   }
 }
 
+// ---------------- 询价管理 ----------------
+async function listInquiries(opts) {
+  const o = opts || {};
+  const page = o.page || 1;
+  const cat = Number(o.category) || 0;
+  const country = String(o.country || '').trim();
+  if (useMock()) {
+    let list = mock.inquiries.slice();
+    const kw = String(o.kw || '').trim().toLowerCase();
+    if (kw) {
+      list = list.filter((q) => {
+        const itemText = (q.items || []).map((it) => [it.name, it.model, it.spec].join(' ')).join(' ');
+        return [q.factory, q.inquiry_no, q.contact, q.remark, itemText]
+          .some((v) => String(v || '').toLowerCase().indexOf(kw) >= 0);
+      });
+    }
+    if (cat) list = list.filter((q) => Number(q.category_id) === cat);
+    if (country) list = list.filter((q) => q.export_country === country);
+    return {
+      list: slice(list, page).map((q) => decorateInquiry(Object.assign({}, q))),
+      total: list.length, page, pageSize: PAGE_SIZE,
+    };
+  }
+  try {
+    const data = await call('listInquiries', {
+      kw: o.kw || '', page, category: cat, country,
+    });
+    data.list = (data.list || []).map((q) => decorateInquiry(q));
+    return data;
+  } catch (err) {
+    console.error('[api.listInquiries]', err);
+    throw fail(err, '询价列表加载失败');
+  }
+}
+
+async function getInquiry(id) {
+  const iid = Number(id);
+  if (useMock()) {
+    const q = mock.inquiries.filter((x) => x.id === iid)[0];
+    if (!q) throw new Error('询价单不存在');
+    return decorateInquiry(Object.assign({}, q));
+  }
+  try {
+    const q = await call('getInquiry', { id: iid });
+    if (!q) throw new Error('询价单不存在');
+    return decorateInquiry(q);
+  } catch (err) {
+    console.error('[api.getInquiry]', err);
+    throw fail(err, '询价详情加载失败');
+  }
+}
+
+// 出口国家选项：MOCK 从客户 + 询价去重；真实走云函数
+async function listCountries() {
+  if (useMock()) {
+    const set = {};
+    (mock.customers || []).forEach((c) => { if (c.country) set[c.country] = true; });
+    (mock.inquiries || []).forEach((q) => { if (q.export_country) set[q.export_country] = true; });
+    return { list: Object.keys(set).sort((a, b) => a.localeCompare(b, 'zh-CN')) };
+  }
+  try {
+    const data = await call('listCountries');
+    return { list: data.list || [] };
+  } catch (err) {
+    console.error('[api.listCountries]', err);
+    throw fail(err, '国家列表加载失败');
+  }
+}
+
+async function saveInquiry(data) {
+  const d = data || {};
+  if (useMock()) {
+    const factory = String(d.factory || '').trim();
+    if (!factory) throw new Error('工厂名称不能为空');
+    const items = Array.isArray(d.items) ? d.items : parseInquiryItems(d.items);
+    if (!items.length) throw new Error('请至少填写一条询价产品');
+    const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    if (d.id) {
+      const idx = mock.inquiries.findIndex((q) => q.id === Number(d.id));
+      if (idx >= 0) Object.assign(mock.inquiries[idx], d, { id: Number(d.id), updated_at: now });
+      return { id: Number(d.id), updated: true };
+    }
+    const newId = mock.inquiries.reduce((m, q) => Math.max(m, Number(q.id) || 0), 4000) + 1;
+    mock.inquiries.unshift(Object.assign({}, d, {
+      id: newId, inquiry_no: d.inquiry_no || ('INQ-' + now.slice(0, 10).replace(/-/g, '') + '-' + newId),
+      created_at: now, updated_at: now,
+    }));
+    return { id: newId, updated: false };
+  }
+  try {
+    return await call('saveInquiry', d);
+  } catch (err) {
+    console.error('[api.saveInquiry]', err);
+    throw fail(err, '询价单保存失败');
+  }
+}
+
+async function deleteInquiry(id) {
+  const iid = Number(id);
+  if (useMock()) {
+    const idx = mock.inquiries.findIndex((q) => Number(q.id) === iid);
+    if (idx < 0) throw new Error('询价单不存在');
+    mock.inquiries.splice(idx, 1);
+    return { id: iid, removed: 1 };
+  }
+  try {
+    return await call('deleteInquiry', { id: iid });
+  } catch (err) {
+    console.error('[api.deleteInquiry]', err);
+    throw fail(err, '询价单删除失败');
+  }
+}
+
 // ---------------- 写操作（客户/产品，均走 apiAuth 鉴权）----------------
 // MOCK 模式：内存写入，刷新后失效；真实模式：云函数校验白名单后写库。
 async function saveCustomer(data) {
@@ -340,6 +487,23 @@ async function deleteProduct(id) {
   } catch (err) {
     console.error('[api.deleteProduct]', err);
     throw fail(err, '产品删除失败');
+  }
+}
+
+// 删除客户：级联清除联系人/跟进，保留单据（见云函数 deleteCustomer）
+async function deleteCustomer(id) {
+  const cid = Number(id);
+  if (useMock()) {
+    const idx = mock.customers.findIndex((c) => Number(c.id) === cid);
+    if (idx < 0) throw new Error('客户不存在');
+    mock.customers.splice(idx, 1);
+    return { id: cid, removed: 1, contactsRemoved: 0, activitiesRemoved: 0 };
+  }
+  try {
+    return await call('deleteCustomer', { id: cid });
+  } catch (err) {
+    console.error('[api.deleteCustomer]', err);
+    throw fail(err, '客户删除失败');
   }
 }
 
@@ -557,7 +721,9 @@ module.exports = {
     { key: 'so', name: '销售合同' }, { key: 'ci', name: '商业发票 CI' },
     { key: 'pl', name: '装箱单' }, { key: 'po', name: '采购单' },
   ],
+  INQUIRY_STATUS: mock.INQUIRY_STATUS,
   docTypeName: mock.docTypeName,
+  inquiryStatusName: mock.inquiryStatusName,
   groupDocuments,
   money: fmt.money,
   qty: fmt.qty,
@@ -570,9 +736,15 @@ module.exports = {
   getProduct,
   listDocuments,
   getDocument,
+  listInquiries,
+  getInquiry,
+  listCountries,
+  saveInquiry,
+  deleteInquiry,
   saveCustomer,
   saveProduct,
   deleteProduct,
+  deleteCustomer,
   uploadImage,
   resolveFileURLs,
   listCategories,

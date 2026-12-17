@@ -58,4 +58,12 @@
 .doc-amount { font-size: 24rpx; color: #ef4444; font-weight: 600; white-space: nowrap; }
 .arrow { color: #cbd5e1; font-size: 40rpx; }
 
+.entry-card { display: flex; align-items: center; gap: 20rpx; }
+.entry-icon {
+  width: 80rpx; height: 80rpx; border-radius: 16rpx; flex-shrink: 0;
+  background: #eaf0ff; color: #2f6bff; font-size: 34rpx; font-weight: 600;
+  display: flex; align-items: center; justify-content: center;
+}
+.entry-title { font-size: 30rpx; font-weight: 600; color: #1f2937; margin-bottom: 6rpx; }
+
 @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: .45; } }

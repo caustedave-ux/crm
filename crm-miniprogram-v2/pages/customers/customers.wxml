@@ -45,10 +45,14 @@
       data-id="{{item.id}}"
     >
       <view class="row-between">
-        <text class="company ellipsis">{{item.company_name}}</text>
+        <image wx:if="{{item.thumb}}" src="{{item.thumb}}" mode="aspectFill" class="c-thumb" />
+        <view wx:else class="c-thumb c-thumb-empty">照</view>
+        <view class="flex-1">
+          <text class="company ellipsis">{{item.company_name}}</text>
+          <view class="subtitle en ellipsis">{{item.name_en}}</view>
+        </view>
         <text class="tag {{item.status === '合作客户' ? 'tag-green' : (item.status === '报价中' ? 'tag-orange' : 'tag-gray')}}">{{item.status}}</text>
       </view>
-      <view class="subtitle en-name ellipsis">{{item.name_en}}</view>
       <view class="row-between meta">
         <view class="row meta-left">
           <text class="muted">🌍 {{item.country}}</text>

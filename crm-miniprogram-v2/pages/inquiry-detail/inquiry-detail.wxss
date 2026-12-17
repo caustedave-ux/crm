@@ -1,0 +1,30 @@
+.head-card { padding: 32rpx; }
+.tag-blue { background: #eaf0ff; color: #2f6bff; }
+
+.section-title {
+  font-size: 30rpx; font-weight: 600; color: #1f2937;
+  margin-bottom: 20rpx; padding-left: 12rpx; border-left: 6rpx solid #2f6bff;
+}
+.section-head { margin-bottom: 8rpx; }
+.label { font-size: 26rpx; color: #9ca3af; display: block; margin-bottom: 8rpx; }
+
+.tag-grid { display: flex; gap: 24rpx; }
+.tag-cell { flex: 1; background: #f9fafb; border-radius: 12rpx; padding: 20rpx; }
+.tag-value { font-size: 30rpx; font-weight: 600; color: #2f6bff; }
+
+.info-row { display: flex; align-items: center; padding: 14rpx 0; border-bottom: 1rpx solid #f3f4f6; }
+.info-row:last-child { border-bottom: none; }
+.info-row .label { margin-bottom: 0; width: 140rpx; flex-shrink: 0; }
+.info-value { font-size: 28rpx; color: #374151; flex: 1; text-align: right; }
+
+.total-amount { font-size: 30rpx; font-weight: 700; color: #ef4444; }
+.item-block { padding: 20rpx 0; border-bottom: 1rpx solid #f3f4f6; }
+.item-block:last-of-type { border-bottom: none; }
+.item-name { font-size: 28rpx; font-weight: 500; color: #1f2937; flex: 1; }
+.item-price { font-size: 28rpx; color: #ef4444; font-weight: 600; }
+.subtotal { text-align: right; font-size: 26rpx; color: #6b7280; margin-top: 16rpx; padding-top: 16rpx; border-top: 1rpx dashed #e5e7eb; }
+.remark { font-size: 28rpx; color: #374151; line-height: 1.6; }
+
+.copy-btn, .save-btn, .delete-btn { width: 100%; margin-bottom: 20rpx; }
+.btn-danger { background: #feecec; color: #ef4444; }
+.load-tip { text-align: center; padding: 80rpx; color: #9ca3af; font-size: 26rpx; }

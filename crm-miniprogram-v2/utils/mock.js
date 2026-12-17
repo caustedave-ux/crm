@@ -4,6 +4,16 @@
 
 const CUSTOMER_STATUS = ['潜在客户', '报价中', '意向客户', '合作客户'];
 
+// 询价状态：draft 草稿 / sent 已发出 / quoted 已报价 / closed 已关闭
+const INQUIRY_STATUS = [
+  { key: 'draft', name: '草稿' },
+  { key: 'sent', name: '已发出' },
+  { key: 'quoted', name: '已报价' },
+  { key: 'closed', name: '已关闭' },
+];
+const INQUIRY_STATUS_NAME = { draft: '草稿', sent: '已发出', quoted: '已报价', closed: '已关闭' };
+function inquiryStatusName(key) { return INQUIRY_STATUS_NAME[key] || key || '草稿'; }
+
 const customers = [
   { id: 1001, company_name: '示例贸易有限公司', name_en: 'Demo Trading Co., Ltd.', country: '美国', contact_person: 'John Smith', phone: '138-0000-1001', email: 'sales@example.com', status: '合作客户', industry: '建材', source: '展会', created_at: '2026-11-02 10:20' },
   { id: 1002, company_name: '远航进口有限公司', name_en: 'Ocean Import Ltd.', country: '德国', contact_person: 'Anna Muller', phone: '138-0000-1002', email: 'info@example.org', status: '报价中', industry: '五金', source: 'B2B平台', created_at: '2026-11-15 14:05' },
@@ -53,6 +63,37 @@ const docItems = {
   ],
 };
 
+// 询价单（面向工厂询价，虚构数据）。整单打品类 category_id + 出口国家 export_country 两个标签。
+// 工厂报价记在明细每行 price；交期 lead_time、货币 currency 为整单级。
+const inquiries = [
+  {
+    id: 4001, inquiry_no: 'INQ-20261210-4001', factory: '永康五金制造厂', contact: '王经理 138-0000-2001',
+    category_id: 1, export_country: '德国', currency: 'USD', lead_time: '25天', status: 'quoted',
+    remark: '德国客户门窗项目，需 SGS 报告', created_at: '2026-12-10 09:20', updated_at: '2026-12-12 15:40',
+    items: [
+      { name: '铝合金门窗型材', model: 'AL-6063', spec: '6063-T5', qty: 1000, unit: '件', price: 2.85 },
+      { name: '不锈钢合页', model: 'H-304', spec: '4寸', qty: 500, unit: '件', price: 1.2 },
+    ],
+  },
+  {
+    id: 4002, inquiry_no: 'INQ-20261212-4002', factory: '中山智能科技', contact: '李小姐 138-0000-2002',
+    category_id: 5, export_country: '美国', currency: 'USD', lead_time: '30天', status: 'sent',
+    remark: '智能锁样品单，含裸机报价', created_at: '2026-12-12 11:05', updated_at: '2026-12-12 11:05',
+    items: [
+      { name: '智能门锁', model: 'DL-2026', spec: '指纹+WiFi', qty: 200, unit: '套', price: 42 },
+    ],
+  },
+  {
+    id: 4003, inquiry_no: 'INQ-20261215-4003', factory: '佛山门配有限公司', contact: '陈总 138-0000-2003',
+    category_id: 2, export_country: '阿联酋', currency: 'USD', lead_time: '20天', status: 'draft',
+    remark: '待补充把手表面处理要求', created_at: '2026-12-15 16:30', updated_at: '2026-12-15 16:30',
+    items: [
+      { name: '不锈钢把手', model: 'SS-304', spec: '拉丝', qty: 3000, unit: '件', price: 1.9 },
+      { name: '门吸', model: 'MS-01', spec: '强磁', qty: 1500, unit: '件', price: 0.8 },
+    ],
+  },
+];
+
 const DOC_TYPE_NAME = {
   quotation: '报价单', pi: '形式发票 PI', so: '销售合同',
   ci: '商业发票 CI', pl: '装箱单', po: '采购单',
@@ -98,6 +139,9 @@ function overview() {
 
 module.exports = {
   CUSTOMER_STATUS,
+  INQUIRY_STATUS,
+  inquiryStatusName,
+  inquiries,
   customers,
   contacts,
   activities,

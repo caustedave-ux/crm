@@ -9,6 +9,9 @@
     "pages/product-edit/product-edit",
     "pages/documents/documents",
     "pages/document-detail/document-detail",
+    "pages/inquiries/inquiries",
+    "pages/inquiry-detail/inquiry-detail",
+    "pages/inquiry-edit/inquiry-edit",
     "pages/mine/mine",
     "pages/noauth/noauth"
   ],

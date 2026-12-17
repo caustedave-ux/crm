@@ -1,6 +1,15 @@
 .customer-card { padding: 28rpx; }
 .company { font-size: 30rpx; font-weight: 600; color: #1f2937; max-width: 420rpx; }
 .en-name { margin-top: 6rpx; font-size: 24rpx; }
+/* 客户名旁缩略图 */
+.c-thumb {
+  width: 72rpx; height: 72rpx; border-radius: 12rpx;
+  margin-right: 16rpx; flex-shrink: 0; background: #f1f5f9;
+}
+.c-thumb-empty {
+  display: flex; align-items: center; justify-content: center;
+  color: #cbd5e1; font-size: 26rpx;
+}
 .meta { margin-top: 20rpx; }
 .meta-left { gap: 8rpx; }
 .dot { font-size: 22rpx; }

@@ -240,3 +240,75 @@
 ### 云端一次性配置
 - 本次**无需新建集合**（复用 `customers` / `documents`），但改了云函数 `getCustomer` 与字段白名单 → **须重新部署 apiAuth**，否则客户订单区为空、图片保存报字段问题
 - 前端需重新编译 / 上传体验版才生效
+
+## 十、询价管理（2026-12-17）
+
+### 定位与入口
+- 场景：我方向工厂询价（采购侧），与销售主线的客户/产品/单据分开。
+- tabBar 已满（5 个上限），**不新增第 6 个 tab**；入口为「工作台」里新增的「询价管理」卡片（`navigateTo` 跳独立页，非 tabBar）。
+- 三个页面：`pages/inquiries`（列表）、`pages/inquiry-detail`（详情）、`pages/inquiry-edit`（新增/编辑）。
+
+### 数据模型（inquiries 集合）
+| 字段 | 含义 | 级别 |
+|---|---|---|
+| id / inquiry_no | 业务 id（起始 4001）/ 单号 INQ-日期-id | 整单 |
+| factory * / contact | 工厂名称（必填）/ 联系人电话 | 整单 |
+| category_id | **标签1 产品品类**，复用 `product_categories` 目录 | 整单 |
+| export_country | **标签2 出口国家**，选项来自 `customers.country` + 已有询价去重 | 整单 |
+| currency / lead_time | 币种（默认 USD）/ 交期 | 整单 |
+| status | draft 草稿 / sent 已发出 / quoted 已报价 / closed 已关闭 | 整单 |
+| items | 询价明细 JSON 数组字符串：`{name,model,spec,qty,unit,price}` | 明细 |
+| remark / created_at / updated_at | 备注 / 时间戳 | 整单 |
+
+- **工厂报价记在明细每行的 `price`**；整单金额 `amount` = Σ(qty×price)，查询时算、不入库。
+- 两个标签按用户确认**打在整单上**（不是逐产品）。
+
+### 搜索与导出
+- 列表页搜索框覆盖：工厂 / 单号 / 联系人 / 备注 / 明细里的产品名型号；叠加品类 chip 筛选 + 出口国家 picker 筛选，可组合。
+- 详情页「复制询价清单」按钮把单号、工厂、标签、交期、币种、产品明细、合计拼成文本放进剪贴板，便于按国家整理后转发客户。
+
+### 云端一次性配置（重要）
+1. 云开发控制台 → 数据库 → 新建集合 **`inquiries`**，权限「**所有用户不可读写**」
+2. **重新部署 apiAuth**：本次新增 `listInquiries` / `getInquiry` / `listCountries` / `saveInquiry` / `deleteInquiry` 五个 action。不重部署会报 `未知操作：saveInquiry`。
+3. 前端需重新编译 / 上传体验版才生效。
+- 降级：`inquiries` 集合未建时列表为空、国家选项退化为仅客户表 country；页面不报错。
+
+## 十一、客户删除 + 客户列表缩略图 + 清空数据（2026-12-17）
+
+### 客户删除
+- 详情页头部「编辑客户」旁新增「删除客户」红色按钮，二次确认后执行。
+- 云函数新增 `deleteCustomer` action：**级联删除该客户的 contacts（联系人）、activities（跟进记录）**；**保留 documents（单据）**——订单是独立业务凭证，不随客户删除，避免误删订单历史。
+- 云存储中的客户图片文件不会被物理清除（只清数据库引用），如需释放空间需到云存储控制台单独删除。
+- 未重新部署 `apiAuth` 时调用会报 `未知操作：deleteCustomer`。
+
+### 客户列表缩略图
+- 客户名旁显示首张客户照片（`api.listCustomers` 用 `firstImage()` 取 `image` 或 `images[0]`，再走 `resolveFileURLs` 换链，与产品列表同一链路）。无图显示「照」占位。
+- 数据来源：客户详情上传的图片（见第九节），写入 `customers.images`（JSON 数组）与 `customers.image`（首图）。
+
+### ⚠️ 清空所有业务数据（不可逆，谨慎）
+用户要求「删除小程序内所有数据，代码和结构不变」= **只清数据、保留集合结构、保留 whitelist 白名单**。
+
+**绝对不能删的集合**：
+| 集合 | 原因 |
+|---|---|
+| `whitelist` | 白名单鉴权根，删了所有成员都进不了小程序（包括你自己）。这是权限配置，不是业务数据。 |
+
+**要清空的 8 个业务集合**（按依赖顺序，先子后父）：
+1. `activities`（跟进记录）
+2. `contacts`（联系人）
+3. `documents`（单据）
+4. `product_reservations`（已定未出明细）
+5. `product_categories`（产品目录）
+6. `products`（产品）
+7. `inquiries`（询价单）
+8. `customers`（客户）
+
+**操作步骤（云开发控制台，无需改代码）**：
+1. 微信开发者工具 → 云开发 → 数据库 → 逐个选中上述 8 个集合。
+2. 每个集合点「清空集合 / 删除全部记录」（控制台有二次确认）。**不要点「删除集合」**——那会连结构一起删，违反「结构不变」。
+3. 留空后小程序各列表应显示空状态、工作台统计归零；云函数内置目录降级仍会显示 7 项默认目录（这是代码兜底，不是残留数据）。
+4. 云存储 `customer-images/` `product-images/` 目录里的图片文件不随数据库删除，如需彻底清理到云存储控制台单独删（同样不可逆）。
+
+**清空后验证**：进小程序工作台 → 客户/产品/单据/询价各页应为「暂无数据」；「我的」页授权状态正常（白名单还在）。
+
+> 提醒：`tools/cloud-import/` 里还留有从电脑版导出的 5 个真实数据 JSON 文件（customers/contacts/activities/products/documents）。它们是**导入源、不是云端数据**，清空云端不影响这些本地文件；如连本地导出文件也要删，需单独确认。

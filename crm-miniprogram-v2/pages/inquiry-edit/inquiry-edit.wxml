@@ -1,0 +1,101 @@
+<view class="page">
+  <view wx:if="{{loading}}" class="load-tip">加载中...</view>
+
+  <block wx:else>
+    <!-- 标签区：品类 + 出口国家 -->
+    <view class="card">
+      <view class="section-title">标签</view>
+      <view class="field">
+        <text class="label">产品品类</text>
+        <picker mode="selector" range="{{categoryNames}}" value="{{categoryIndex}}" bindchange="onCategoryChange">
+          <view class="picker-view">{{categoryNames[categoryIndex] || '未分类'}} ▾</view>
+        </picker>
+      </view>
+      <view class="field">
+        <text class="label">出口国家</text>
+        <picker mode="selector" range="{{countryLabels}}" value="{{countryIndex}}" bindchange="onCountryChange">
+          <view class="picker-view">{{countryLabels[countryIndex] || '未填写'}} ▾</view>
+        </picker>
+      </view>
+    </view>
+
+    <!-- 工厂信息 -->
+    <view class="card">
+      <view class="section-title">工厂信息</view>
+      <view class="field">
+        <text class="label">工厂名称 <text class="required">*</text></text>
+        <input class="input" value="{{form.factory}}" data-key="factory" bindinput="onInput" placeholder="如：永康五金制造厂" />
+      </view>
+      <view class="field">
+        <text class="label">联系人 / 电话</text>
+        <input class="input" value="{{form.contact}}" data-key="contact" bindinput="onInput" placeholder="如：王经理 138-0000-0000" />
+      </view>
+    </view>
+
+    <!-- 询价产品明细 -->
+    <view class="card">
+      <view class="row-between section-head">
+        <text class="section-title">询价产品</text>
+        <text class="add-item" bindtap="onItemAdd">+ 添加产品</text>
+      </view>
+
+      <view wx:for="{{items}}" wx:key="index" class="item-card">
+        <view class="item-head">
+          <text class="item-index">产品 {{index + 1}}</text>
+          <text class="item-remove" data-index="{{index}}" bindtap="onItemRemove">删除</text>
+        </view>
+        <view class="field">
+          <input class="input" value="{{item.name}}" data-index="{{index}}" data-key="name" bindinput="onItemInput" placeholder="产品名称 *" />
+        </view>
+        <view class="field-row">
+          <view class="field half">
+            <input class="input" value="{{item.model}}" data-index="{{index}}" data-key="model" bindinput="onItemInput" placeholder="型号" />
+          </view>
+          <view class="field half">
+            <input class="input" value="{{item.spec}}" data-index="{{index}}" data-key="spec" bindinput="onItemInput" placeholder="规格" />
+          </view>
+        </view>
+        <view class="field-row">
+          <view class="field half">
+            <input class="input" type="digit" value="{{item.qty}}" data-index="{{index}}" data-key="qty" bindinput="onItemInput" placeholder="数量" />
+          </view>
+          <view class="field quarter">
+            <input class="input" value="{{item.unit}}" data-index="{{index}}" data-key="unit" bindinput="onItemInput" placeholder="单位" />
+          </view>
+          <view class="field quarter">
+            <input class="input" type="digit" value="{{item.price}}" data-index="{{index}}" data-key="price" bindinput="onItemInput" placeholder="工厂报价" />
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 商务条款 -->
+    <view class="card">
+      <view class="section-title">商务条款</view>
+      <view class="field-row">
+        <view class="field half">
+          <text class="label">币种</text>
+          <input class="input" value="{{form.currency}}" data-key="currency" bindinput="onInput" placeholder="USD" />
+        </view>
+        <view class="field half">
+          <text class="label">交期</text>
+          <input class="input" value="{{form.lead_time}}" data-key="lead_time" bindinput="onInput" placeholder="如：25天" />
+        </view>
+      </view>
+      <view class="field">
+        <text class="label">状态</text>
+        <picker mode="selector" range="{{statusLabels}}" value="{{statusIndex}}" bindchange="onStatusChange">
+          <view class="picker-view">{{statusLabels[statusIndex] || '草稿'}} ▾</view>
+        </picker>
+      </view>
+    </view>
+
+    <!-- 备注 -->
+    <view class="card">
+      <view class="section-title">备注</view>
+      <textarea class="textarea" value="{{form.remark}}" data-key="remark" bindinput="onInput" placeholder="包装要求、注意事项等" maxlength="-1" auto-height />
+    </view>
+
+    <button class="save-btn" bindtap="onSave" loading="{{saving}}">{{isEdit ? '保存修改' : '新增询价单'}}</button>
+  </block>
+</view>

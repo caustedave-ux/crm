@@ -1,0 +1,41 @@
+.cat-bar { display: flex; align-items: center; background: #fff; padding: 16rpx 0 16rpx 24rpx; border-bottom: 1rpx solid #f0f1f5; }
+.cat-scroll { flex: 1; white-space: nowrap; }
+.cat-chip {
+  display: inline-block; padding: 12rpx 26rpx; margin-right: 16rpx;
+  font-size: 26rpx; color: #6b7280; background: #f3f4f6; border-radius: 999rpx;
+}
+.cat-chip.active { color: #fff; background: #2f6bff; font-weight: 500; }
+
+.filter-bar { display: flex; align-items: center; gap: 16rpx; margin: 20rpx 0; }
+.filter-bar .search-bar { flex: 1; margin-bottom: 0; }
+.country-picker {
+  flex-shrink: 0; height: 76rpx; line-height: 76rpx; padding: 0 20rpx;
+  background: #fff; border-radius: 12rpx; font-size: 26rpx; color: #374151;
+  max-width: 190rpx; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+
+.inquiry-card { padding: 28rpx; }
+.q-factory { font-size: 30rpx; font-weight: 600; color: #1f2937; flex: 1; margin-right: 16rpx; }
+.q-no { margin-top: 8rpx; }
+.tag-blue { background: #eaf0ff; color: #2f6bff; }
+
+.q-items { margin-top: 18rpx; padding: 16rpx 20rpx; background: #f9fafb; border-radius: 12rpx; }
+.q-item-line { display: flex; justify-content: space-between; align-items: center; font-size: 26rpx; color: #374151; padding: 4rpx 0; }
+.q-item-qty { color: #6b7280; margin-left: 16rpx; flex-shrink: 0; }
+
+.q-meta { margin-top: 18rpx; }
+.q-tags { flex-wrap: wrap; gap: 12rpx; }
+.q-tag {
+  display: inline-block; font-size: 22rpx; padding: 4rpx 16rpx; border-radius: 999rpx;
+  background: #eaf0ff; color: #2f6bff; line-height: 1.5;
+}
+.q-tag-country { background: #e7f7ee; color: #16a34a; }
+.q-amount { font-size: 30rpx; font-weight: 600; color: #ef4444; margin-left: 16rpx; }
+
+.fab {
+  position: fixed; right: 40rpx; bottom: 60rpx; width: 108rpx; height: 108rpx;
+  border-radius: 50%; background: #2f6bff; color: #fff; font-size: 60rpx;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 6rpx 20rpx rgba(47, 107, 255, 0.4);
+}
+.load-tip { text-align: center; padding: 40rpx; color: #9ca3af; font-size: 26rpx; }

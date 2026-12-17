@@ -40,6 +40,16 @@
       <view class="subtitle">共 {{overview.stats.docMonth}} 张单据 · 产品 {{overview.stats.productCount}} 款</view>
     </view>
 
+    <!-- 功能入口 -->
+    <view class="card entry-card" bindtap="goInquiries">
+      <view class="entry-icon">询</view>
+      <view class="flex-1">
+        <view class="entry-title">询价管理</view>
+        <view class="subtitle">向工厂询价 · 按品类 / 出口国家归类</view>
+      </view>
+      <text class="arrow">›</text>
+    </view>
+
     <!-- 待跟进 -->
     <view class="card">
       <view class="row-between section-head">

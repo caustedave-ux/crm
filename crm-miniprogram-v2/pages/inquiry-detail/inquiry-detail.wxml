@@ -1,0 +1,66 @@
+<view class="page">
+  <view wx:if="{{loading}}" class="load-tip">加载中...</view>
+
+  <block wx:elif="{{q}}">
+    <!-- 单号 + 状态 -->
+    <view class="card head-card">
+      <view class="row-between">
+        <text class="title">{{q.factory}}</text>
+        <text class="tag {{q.status === 'quoted' ? 'tag-green' : (q.status === 'closed' ? '' : 'tag-blue')}}">{{q.statusName}}</text>
+      </view>
+      <view class="subtitle" style="margin-top:12rpx">单号 {{q.inquiry_no}}</view>
+      <view class="subtitle">创建于 {{q.created_at}}</view>
+    </view>
+
+    <!-- 标签 -->
+    <view class="card">
+      <view class="section-title">标签</view>
+      <view class="tag-grid">
+        <view class="tag-cell">
+          <text class="label">产品品类</text>
+          <text class="tag-value">{{categoryName}}</text>
+        </view>
+        <view class="tag-cell">
+          <text class="label">出口国家</text>
+          <text class="tag-value">{{q.export_country || '未填写'}}</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 工厂信息 -->
+    <view class="card">
+      <view class="section-title">工厂与商务</view>
+      <view class="info-row"><text class="label">联系人</text><text class="info-value">{{q.contact || '—'}}</text></view>
+      <view class="info-row"><text class="label">交期</text><text class="info-value">{{q.lead_time || '—'}}</text></view>
+      <view class="info-row"><text class="label">币种</text><text class="info-value">{{q.currency || '—'}}</text></view>
+    </view>
+
+    <!-- 询价产品明细 -->
+    <view class="card">
+      <view class="row-between section-head">
+        <text class="section-title">询价产品（{{q.itemCount}} 项）</text>
+        <text class="total-amount">{{q.amountText}}</text>
+      </view>
+      <view wx:for="{{q.items}}" wx:key="index" class="item-block">
+        <view class="row-between">
+          <text class="item-name">{{item.name}}{{item.model ? ' · ' + item.model : ''}}</text>
+          <text class="item-price">{{item.price || 0}}</text>
+        </view>
+        <view class="subtitle" wx:if="{{item.spec}}">规格：{{item.spec}}</view>
+        <view class="subtitle">数量 {{item.qty || 0}}{{item.unit || ''}} · 单价 {{item.price || 0}} {{q.currency}}</view>
+      </view>
+      <view class="subtotal">共 {{q.qtyTotalText}} 件 · 合计 {{q.amountText}}</view>
+    </view>
+
+    <!-- 备注 -->
+    <view class="card" wx:if="{{q.remark}}">
+      <view class="section-title">备注</view>
+      <text class="remark">{{q.remark}}</text>
+    </view>
+
+    <!-- 操作 -->
+    <button class="btn btn-ghost copy-btn" bindtap="onCopySummary">复制询价清单</button>
+    <button class="btn btn-primary save-btn" bindtap="onEdit">编辑询价单</button>
+    <button class="btn btn-danger delete-btn" bindtap="onDelete">删除询价单</button>
+  </block>
+</view>

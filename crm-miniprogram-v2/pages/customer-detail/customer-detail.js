@@ -62,6 +62,36 @@ Page({
     wx.navigateTo({ url: '/pages/customer-edit/customer-edit?id=' + this.data.id });
   },
 
+  async onDelete() {
+    const name = (this.data.customer && this.data.customer.company_name) || '该客户';
+    const confirmed = await new Promise((resolve) => {
+      wx.showModal({
+        title: '确认删除客户',
+        content: '确定删除「' + name + '」吗？\n客户的联系人与跟进记录会一并删除；订单单据会保留。\n此操作不可恢复，云存储中的图片不会被清除。',
+        confirmText: '删除',
+        confirmColor: '#ef4444',
+        success: (r) => resolve(!!r.confirm),
+        fail: () => resolve(false),
+      });
+    });
+    if (!confirmed) return;
+    wx.showLoading({ title: '删除中...' });
+    try {
+      const res = await api.deleteCustomer(this.data.id);
+      wx.hideLoading();
+      if (res && res.removed === 0) {
+        wx.showToast({ title: '客户不存在或已删除', icon: 'none' });
+        return;
+      }
+      wx.showToast({ title: '已删除', icon: 'success' });
+      setTimeout(() => wx.navigateBack(), 600);
+    } catch (err) {
+      wx.hideLoading();
+      console.error('[customer-detail.delete]', err);
+      wx.showToast({ title: err.message || '删除失败', icon: 'none' });
+    }
+  },
+
   onDocTap(e) {
     wx.navigateTo({ url: '/pages/document-detail/document-detail?id=' + e.currentTarget.dataset.id });
   },

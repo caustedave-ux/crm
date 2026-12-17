@@ -57,4 +57,7 @@ Page({
   },
 
   goDocuments() { wx.switchTab({ url: '/pages/documents/documents' }); },
+
+  // 询价管理是独立页面（非 tabBar），用 navigateTo
+  goInquiries() { wx.navigateTo({ url: '/pages/inquiries/inquiries' }); },
 });

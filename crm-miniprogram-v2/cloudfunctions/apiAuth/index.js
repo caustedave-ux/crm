@@ -13,6 +13,7 @@ const _ = db.command;
 const PAGE_SIZE = 20;
 const WHITELIST = 'whitelist';
 const RESERVATIONS = 'product_reservations'; // 客户已定未出明细
+const INQUIRIES = 'inquiries'; // 询价管理（面向工厂询价，带品类/国家标签）
 
 function pad(n) { return n < 10 ? '0' + n : '' + n; }
 function dateStr(d) {
@@ -260,6 +261,86 @@ async function getDocument(id) {
   return { document, items };
 }
 
+// ---------------- 询价管理（inquiries）----------------
+// 面向工厂询价：一张询价单含工厂、明细（产品清单）、工厂报价、交期、货币，
+// 整单打两个标签——品类 category_id（复用 product_categories）、出口国家 export_country。
+// 明细存 JSON 字符串（与 documents.items 一致），读取时再 parse。
+function parseInquiryItems(raw) {
+  try {
+    const arr = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+function decorateInquiry(row) {
+  const items = parseInquiryItems(row.items);
+  const qtyTotal = items.reduce((s, it) => s + (Number(it.qty) || 0), 0);
+  const amount = items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.price) || 0), 0);
+  return Object.assign({}, row, {
+    itemCount: items.length,
+    qtyTotal,
+    amount,
+  });
+}
+
+async function listInquiries(o) {
+  const page = o.page || 1;
+  const kw = String(o.kw || '').trim();
+  const cat = Number(o.category) || 0;
+  const country = String(o.country || '').trim();
+  const conds = [];
+  if (kw) {
+    conds.push(_.or([
+      { factory: db.RegExp({ regexp: kw, options: 'i' }) },
+      { inquiry_no: db.RegExp({ regexp: kw, options: 'i' }) },
+      { contact: db.RegExp({ regexp: kw, options: 'i' }) },
+      { remark: db.RegExp({ regexp: kw, options: 'i' }) },
+      // items 存 JSON 字符串，正则可命中里面的产品名/型号
+      { items: db.RegExp({ regexp: kw, options: 'i' }) },
+    ]));
+  }
+  if (cat) conds.push({ category_id: cat });
+  if (country) conds.push({ export_country: country });
+  let where = {};
+  if (conds.length === 1) where = conds[0];
+  else if (conds.length > 1) where = _.and(conds);
+  const col = db.collection(INQUIRIES);
+  const count = await col.where(where).count();
+  const res = await col.where(where).orderBy('id', 'desc')
+    .skip((page - 1) * PAGE_SIZE).limit(PAGE_SIZE).get();
+  const list = (res.data || []).map(decorateInquiry);
+  return { list, total: count.total, page, pageSize: PAGE_SIZE };
+}
+
+async function getInquiry(id) {
+  const iid = Number(id);
+  const res = await db.collection(INQUIRIES).where({ id: iid }).limit(1).get();
+  const row = (res.data || [])[0] || null;
+  if (!row) return null;
+  return Object.assign(decorateInquiry(row), { items: parseInquiryItems(row.items) });
+}
+
+// 出口国家选项：合并客户表 country（目标市场）与询价单已打的国家标签，去重。
+// 客户集合查询失败时降级为仅询价单里已有的国家，不影响主流程。
+async function listCountries() {
+  const set = {};
+  try {
+    const res = await fetchAll(db.collection('customers'), {}, 30);
+    res.forEach((c) => {
+      const v = str(c.country);
+      if (v) set[v] = true;
+    });
+  } catch (e) { console.warn('[apiAuth] listCountries customers:', e && e.message); }
+  try {
+    const res = await fetchAll(db.collection(INQUIRIES), {}, 30);
+    res.forEach((r) => {
+      const v = str(r.export_country);
+      if (v) set[v] = true;
+    });
+  } catch (e) { console.warn('[apiAuth] listCountries inquiries:', e && e.message); }
+  const countries = Object.keys(set).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  return { list: countries };
+}
+
 // ---------------- 写操作（鉴权通过后执行，客户端禁直写）----------------
 // 分配下一个业务 id：取当前最大 id + 1，空集合从起始值开始。
 async function nextId(colName, start) {
@@ -433,6 +514,74 @@ async function deleteReservation(event) {
   return { id: rid, removed: (res.stats && res.stats.removed) || 0 };
 }
 
+// 询价单字段白名单。items 为 JSON 字符串（明细：name/model/spec/qty/unit/price）。
+// 工厂报价记在明细每行的 price，整单金额由明细汇总，避免冗余字段。
+const INQUIRY_TEXT_FIELDS = ['factory', 'contact', 'export_country', 'currency',
+  'lead_time', 'status', 'remark'];
+const INQUIRY_NUM_FIELDS = ['category_id'];
+async function saveInquiry(event) {
+  const now = new Date();
+  const stamp = dateStr(now) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes());
+  const payload = {};
+  INQUIRY_TEXT_FIELDS.forEach((k) => { payload[k] = str(event[k]); });
+  INQUIRY_NUM_FIELDS.forEach((k) => { payload[k] = num(event[k]); });
+  // 明细：规范化后转 JSON 字符串存储，丢弃空行
+  let items = [];
+  try { items = event.items ? (typeof event.items === 'string' ? JSON.parse(event.items) : event.items) : []; }
+  catch (e) { items = []; }
+  if (!Array.isArray(items)) items = [];
+  items = items.map((it) => ({
+    name: str(it.name), model: str(it.model), spec: str(it.spec),
+    qty: num(it.qty), unit: str(it.unit), price: num(it.price),
+  })).filter((it) => it.name || it.model);
+  payload.items = JSON.stringify(items);
+
+  if (!payload.factory) return { error: '工厂名称不能为空' };
+  if (!items.length) return { error: '请至少填写一条询价产品' };
+  payload.currency = payload.currency || 'USD';
+  payload.status = payload.status || 'draft';
+
+  const id = event.id ? Number(event.id) : 0;
+  if (id) {
+    payload.updated_at = stamp;
+    await db.collection(INQUIRIES).where({ id }).update({ data: payload });
+    return { id, updated: true };
+  }
+  const newId = await nextId(INQUIRIES, 4001);
+  payload.id = newId;
+  payload.inquiry_no = str(event.inquiry_no) || ('INQ-' + dateStr(now).replace(/-/g, '') + '-' + newId);
+  payload.created_at = stamp;
+  payload.updated_at = stamp;
+  await db.collection(INQUIRIES).add({ data: payload });
+  return { id: newId, updated: false, inquiry_no: payload.inquiry_no };
+}
+
+async function deleteInquiry(event) {
+  const id = Number(event.id) || 0;
+  if (!id) return { error: '缺少询价单 id' };
+  const res = await db.collection(INQUIRIES).where({ id }).remove();
+  return { id, removed: (res.stats && res.stats.removed) || 0 };
+}
+
+// 删除客户：级联清除依附于客户的联系人 / 跟进记录；
+// 单据（documents）作为独立业务凭证保留，避免因删客户误删订单历史。
+async function deleteCustomer(event) {
+  const id = Number(event.id) || 0;
+  if (!id) return { error: '缺少客户 id' };
+  const [c, contacts, activities] = await Promise.all([
+    db.collection('customers').where({ id }).remove(),
+    db.collection('contacts').where({ customer_id: id }).remove(),
+    db.collection('activities').where({ customer_id: id }).remove(),
+  ]);
+  const cnt = (r) => (r && r.stats && r.stats.removed) || 0;
+  return {
+    id,
+    removed: cnt(c),
+    contactsRemoved: cnt(contacts),
+    activitiesRemoved: cnt(activities),
+  };
+}
+
 // ---------------- 入口 ----------------
 exports.main = async (event) => {
   const action = event && event.action;
@@ -501,6 +650,27 @@ exports.main = async (event) => {
       }
       case 'deleteReservation': {
         const result = await deleteReservation(event);
+        if (result.error) return { ok: false, code: 'INVALID', message: result.error };
+        return { ok: true, data: result };
+      }
+      case 'listInquiries':
+        return { ok: true, data: await listInquiries(event) };
+      case 'getInquiry':
+        return { ok: true, data: await getInquiry(event.id) };
+      case 'listCountries':
+        return { ok: true, data: await listCountries() };
+      case 'saveInquiry': {
+        const result = await saveInquiry(event);
+        if (result.error) return { ok: false, code: 'INVALID', message: result.error };
+        return { ok: true, data: result };
+      }
+      case 'deleteInquiry': {
+        const result = await deleteInquiry(event);
+        if (result.error) return { ok: false, code: 'INVALID', message: result.error };
+        return { ok: true, data: result };
+      }
+      case 'deleteCustomer': {
+        const result = await deleteCustomer(event);
         if (result.error) return { ok: false, code: 'INVALID', message: result.error };
         return { ok: true, data: result };
       }
