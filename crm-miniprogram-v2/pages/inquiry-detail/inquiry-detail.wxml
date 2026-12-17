@@ -52,6 +52,23 @@
       <view class="subtotal">共 {{q.qtyTotalText}} 件 · 合计 {{q.amountText}}</view>
     </view>
 
+    <!-- 询价图片 -->
+    <view class="card">
+      <view class="section-title">询价图片（{{displayImages.length}}）</view>
+      <view wx:if="{{displayImages.length === 0}}" class="subtitle">暂无图片</view>
+      <view wx:else class="img-grid">
+        <image
+          wx:for="{{displayImages}}"
+          wx:key="*this"
+          class="inq-img"
+          src="{{item}}"
+          mode="aspectFill"
+          bindtap="onPreviewImage"
+          data-src="{{item}}"
+        />
+      </view>
+    </view>
+
     <!-- 备注 -->
     <view class="card" wx:if="{{q.remark}}">
       <view class="section-title">备注</view>

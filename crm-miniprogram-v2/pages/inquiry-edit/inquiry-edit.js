@@ -30,6 +30,10 @@ Page({
     statusKeys: ['draft', 'sent', 'quoted', 'closed'],
     statusLabels: ['草稿', '已发出', '已报价', '已关闭'],
     statusIndex: 0,
+    // 询价单图片（选图即上传云存储，保存询价单时写入 fields）
+    imageList: [],      // 云存储 fileID 数组
+    displayImages: [],  // 换链后的显示地址
+    uploading: false,
   },
 
   async onLoad(options) {
@@ -76,7 +80,14 @@ Page({
         unit: it.unit || '件',
         price: it.price === undefined || it.price === null ? '' : String(it.price),
       })) : [blankItem()];
-      this.setData({ form, items, loading: false });
+      // 图片：优先 images（JSON 数组），兼容历史单图 image
+      let images = [];
+      try { images = q.images ? (typeof q.images === 'string' ? JSON.parse(q.images) : q.images) : []; } catch (e) { images = []; }
+      if (!Array.isArray(images)) images = [];
+      if (!images.length && q.image) images = [q.image];
+      const urlMap = await api.resolveFileURLs(images);
+      const displayImages = images.map((s) => urlMap[s] || s);
+      this.setData({ form, items, imageList: images, displayImages, loading: false });
       this.syncPickers(q);
     } catch (err) {
       console.error('[inquiry-edit.load]', err);
@@ -124,6 +135,51 @@ Page({
     this.setData({ items });
   },
 
+  // ---------------- 询价单图片 ----------------
+  async onChooseImage() {
+    if (this.data.uploading) return;
+    try {
+      const choose = await wx.chooseMedia({
+        count: 9 - this.data.imageList.length,
+        mediaType: ['image'],
+        sizeType: ['compressed'],
+      });
+      const paths = (choose.tempFiles || []).map((f) => f.tempFilePath);
+      if (!paths.length) return;
+      this.setData({ uploading: true });
+      wx.showLoading({ title: '上传中...' });
+      const uploaded = [];
+      for (let i = 0; i < paths.length; i++) {
+        uploaded.push(await api.uploadImage(paths[i], 'inquiry-images'));
+      }
+      wx.hideLoading();
+      this.setData({ uploading: false });
+      // 立即换链用于预览；MOCK 模式下 uploadImage 返回本地路径，换链会原样返回
+      const urlMap = await api.resolveFileURLs(uploaded);
+      const display = uploaded.map((s) => urlMap[s] || s);
+      this.setData({
+        imageList: this.data.imageList.concat(uploaded),
+        displayImages: this.data.displayImages.concat(display),
+      });
+    } catch (err) {
+      wx.hideLoading();
+      this.setData({ uploading: false });
+      console.error('[inquiry-edit.upload]', err);
+      wx.showToast({ title: err.message || '上传失败', icon: 'none' });
+    }
+  },
+  onRemoveImage(e) {
+    const idx = Number(e.currentTarget.dataset.index);
+    const imageList = this.data.imageList.slice();
+    const displayImages = this.data.displayImages.slice();
+    imageList.splice(idx, 1);
+    displayImages.splice(idx, 1);
+    this.setData({ imageList, displayImages });
+  },
+  onPreviewImage(e) {
+    wx.previewImage({ current: e.currentTarget.dataset.src, urls: this.data.displayImages });
+  },
+
   async onSave() {
     const d = Object.assign({}, this.data.form);
     if (!String(d.factory || '').trim()) {
@@ -150,6 +206,7 @@ Page({
       d.category_id = this.data.categoryIds[this.data.categoryIndex] || 0;
       d.export_country = this.data.countryValues[this.data.countryIndex] || '';
       d.status = this.data.statusKeys[this.data.statusIndex] || 'draft';
+      d.images = this.data.imageList;
       if (this.data.id) d.id = this.data.id;
       const res = await api.saveInquiry(d);
       wx.showToast({ title: res.updated ? '已保存' : '已新增', icon: 'success' });

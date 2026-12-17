@@ -44,3 +44,18 @@
   margin-bottom: 40rpx;
 }
 .load-tip { text-align: center; padding: 80rpx; color: #9ca3af; font-size: 26rpx; }
+
+/* 询价单图片 */
+.no-mb { margin-bottom: 0; }
+.row-between { display: flex; align-items: center; justify-content: space-between; }
+.subtitle { font-size: 26rpx; color: #9ca3af; }
+.img-add-btn { padding: 10rpx 24rpx; background: #eaf0ff; color: #2f6bff; border-radius: 999rpx; font-size: 26rpx; }
+.img-empty { padding: 20rpx 0 8rpx; }
+.img-grid { display: flex; flex-wrap: wrap; gap: 16rpx; margin-top: 20rpx; }
+.img-cell { position: relative; width: 200rpx; height: 200rpx; }
+.inq-img { width: 200rpx; height: 200rpx; border-radius: 12rpx; background: #f3f4f6; }
+.img-del {
+  position: absolute; top: -10rpx; right: -10rpx; width: 44rpx; height: 44rpx;
+  border-radius: 50%; background: rgba(0,0,0,0.6); color: #fff; font-size: 32rpx;
+  display: flex; align-items: center; justify-content: center;
+}

@@ -6,6 +6,7 @@ Page({
     id: null,
     q: null,
     categoryName: '未分类',
+    displayImages: [],
   },
 
   onLoad(options) {
@@ -30,7 +31,14 @@ Page({
         const c = (catRes.list || []).filter((x) => Number(x.id) === Number(q.category_id))[0];
         if (c) categoryName = c.name;
       } catch (e) { /* 目录加载失败不影响详情 */ }
-      this.setData({ q, categoryName, loading: false });
+      // 图片：优先 images（JSON 数组），兼容历史单图 image
+      let images = [];
+      try { images = q.images ? (typeof q.images === 'string' ? JSON.parse(q.images) : q.images) : []; } catch (e) { images = []; }
+      if (!Array.isArray(images)) images = [];
+      if (!images.length && q.image) images = [q.image];
+      const urlMap = await api.resolveFileURLs(images);
+      const displayImages = images.map((s) => urlMap[s] || s);
+      this.setData({ q, categoryName, displayImages, loading: false });
     } catch (err) {
       console.error('[inquiry-detail]', err);
       this.setData({ loading: false });
@@ -40,6 +48,10 @@ Page({
 
   onEdit() {
     wx.navigateTo({ url: '/pages/inquiry-edit/inquiry-edit?id=' + this.data.id });
+  },
+
+  onPreviewImage(e) {
+    wx.previewImage({ current: e.currentTarget.dataset.src, urls: this.data.displayImages });
   },
 
   async onDelete() {

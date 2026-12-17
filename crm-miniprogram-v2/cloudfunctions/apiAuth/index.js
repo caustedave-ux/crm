@@ -572,8 +572,9 @@ async function deleteReservation(event) {
 
 // 询价单字段白名单。items 为 JSON 字符串（明细：name/model/spec/qty/unit/price）。
 // 工厂报价记在明细每行的 price，整单金额由明细汇总，避免冗余字段。
+// images 为 JSON 数组字符串（云存储 fileID）；image 为首图冗余，便于列表缩略图。
 const INQUIRY_TEXT_FIELDS = ['factory', 'contact', 'export_country', 'currency',
-  'lead_time', 'status', 'remark'];
+  'lead_time', 'status', 'remark', 'images', 'image'];
 const INQUIRY_NUM_FIELDS = ['category_id'];
 async function saveInquiry(event) {
   const now = new Date();
@@ -581,6 +582,14 @@ async function saveInquiry(event) {
   const payload = {};
   INQUIRY_TEXT_FIELDS.forEach((k) => { payload[k] = str(event[k]); });
   INQUIRY_NUM_FIELDS.forEach((k) => { payload[k] = num(event[k]); });
+  // 图片：规范化为 fileID 数组（存 JSON 字符串），首图冗余存 image
+  let images = [];
+  try { images = event.images ? (typeof event.images === 'string' ? JSON.parse(event.images) : event.images) : []; }
+  catch (e) { images = []; }
+  if (!Array.isArray(images)) images = [];
+  images = images.map((v) => str(v)).filter((v) => v).slice(0, 9);
+  payload.images = JSON.stringify(images);
+  payload.image = images[0] || '';
   // 明细：规范化后转 JSON 字符串存储，丢弃空行
   let items = [];
   try { items = event.items ? (typeof event.items === 'string' ? JSON.parse(event.items) : event.items) : []; }

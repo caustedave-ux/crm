@@ -28,3 +28,8 @@
 .copy-btn, .save-btn, .delete-btn { width: 100%; margin-bottom: 20rpx; }
 .btn-danger { background: #feecec; color: #ef4444; }
 .load-tip { text-align: center; padding: 80rpx; color: #9ca3af; font-size: 26rpx; }
+
+/* 询价图片 */
+.subtitle { font-size: 26rpx; color: #9ca3af; }
+.img-grid { display: flex; flex-wrap: wrap; gap: 16rpx; }
+.inq-img { width: 180rpx; height: 180rpx; border-radius: 12rpx; background: #f3f4f6; }
