@@ -35,7 +35,12 @@
   },
   "simulatorPluginLibVersion": {},
   "packOptions": {
-    "ignore": [],
+    "ignore": [
+      { "type": "folder", "value": "tools" },
+      { "type": "folder", "value": "database" },
+      { "type": "file", "value": "小程序项目档案.md" },
+      { "type": "file", "value": "README.md" }
+    ],
     "include": []
   },
   "isGameTourist": false
