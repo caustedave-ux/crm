@@ -12,9 +12,7 @@ Page({
       { key: '', name: '全部' },
       { key: 'quotation', name: '报价单' },
       { key: 'pi', name: '形式发票' },
-      { key: 'so', name: '销售合同' },
-      { key: 'ci', name: '商业发票' },
-      { key: 'pl', name: '装箱单' },
+      { key: 'logistics', name: '物流单' },
     ],
   },
 

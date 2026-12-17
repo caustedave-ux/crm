@@ -34,14 +34,18 @@
     </view>
 
     <view class="card">
-      <view class="section-title">产品明细（{{items.length}}）</view>
-      <view wx:if="{{items.length === 0}}" class="subtitle">暂无明细</view>
-      <view wx:for="{{items}}" wx:key="index" class="item-row">
-        <view class="row-between">
-          <text class="item-name">{{item.name}}</text>
-          <text class="item-amount">{{item.amount}}</text>
-        </view>
-        <view class="subtitle">型号 {{item.model}} · {{item.qty}} {{item.unit}} × {{item.price}}</view>
+      <view class="section-title">单据图片（{{displayImages.length}}）</view>
+      <view wx:if="{{displayImages.length === 0}}" class="subtitle">暂无图片</view>
+      <view wx:else class="img-grid">
+        <image
+          wx:for="{{displayImages}}"
+          wx:key="*this"
+          class="doc-img"
+          src="{{item}}"
+          mode="aspectFill"
+          bindtap="onPreviewImage"
+          data-src="{{item}}"
+        />
       </view>
     </view>
   </block>

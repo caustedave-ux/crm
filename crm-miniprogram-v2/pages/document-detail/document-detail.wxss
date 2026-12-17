@@ -19,7 +19,6 @@
 .info-label { width: 180rpx; color: #9ca3af; font-size: 26rpx; }
 .info-value { flex: 1; font-size: 28rpx; color: #1f2937; }
 
-.item-row { padding: 20rpx 0; border-bottom: 1rpx solid #f3f4f6; }
-.item-row:last-child { border-bottom: none; }
-.item-name { font-size: 28rpx; font-weight: 600; color: #1f2937; }
-.item-amount { font-size: 28rpx; font-weight: 600; color: #ef4444; }
+/* 单据图片 */
+.img-grid { display: flex; flex-wrap: wrap; gap: 16rpx; }
+.doc-img { width: 200rpx; height: 200rpx; border-radius: 12rpx; background: #f3f4f6; }

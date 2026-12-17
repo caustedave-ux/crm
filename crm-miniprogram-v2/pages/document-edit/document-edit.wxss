@@ -27,20 +27,21 @@
 .customer-name { font-size: 28rpx; color: #1f2937; font-weight: 500; }
 .customer-placeholder { font-size: 28rpx; color: #cbd5e1; }
 
-/* 明细 */
-.add-item { font-size: 26rpx; color: #2f6bff; }
-.item-card {
-  padding: 20rpx; margin-bottom: 16rpx;
-  background: #f8fafc; border-radius: 12rpx; border: 1rpx solid #eef2f7;
+/* 单据图片 */
+.no-mb { margin-bottom: 0; }
+.img-add-btn {
+  padding: 10rpx 24rpx; background: #eaf0ff; color: #2f6bff;
+  border-radius: 999rpx; font-size: 26rpx;
 }
-.item-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12rpx; }
-.item-index { font-size: 26rpx; font-weight: 600; color: #6b7280; }
-.item-remove { font-size: 26rpx; color: #ef4444; }
-.total-row {
-  display: flex; align-items: baseline; justify-content: space-between;
-  margin-top: 8rpx; padding-top: 20rpx; border-top: 1rpx solid #f3f4f6;
+.img-empty { padding: 24rpx 0 8rpx; }
+.img-grid { display: flex; flex-wrap: wrap; gap: 16rpx; margin-top: 20rpx; }
+.img-cell { position: relative; width: 200rpx; height: 200rpx; }
+.doc-img { width: 200rpx; height: 200rpx; border-radius: 12rpx; background: #f3f4f6; }
+.img-del {
+  position: absolute; top: -10rpx; right: -10rpx; width: 44rpx; height: 44rpx;
+  border-radius: 50%; background: rgba(0,0,0,0.6); color: #fff; font-size: 32rpx;
+  display: flex; align-items: center; justify-content: center;
 }
-.total-amount { font-size: 36rpx; font-weight: 700; color: #ef4444; }
 
 /* 保存按钮 */
 .save-btn {

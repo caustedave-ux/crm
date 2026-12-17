@@ -1,8 +1,5 @@
 const api = require('../../utils/api');
 
-function blankItem() {
-  return { name: '', model: '', qty: '', unit: '件', price: '' };
-}
 function today() {
   const d = new Date();
   const p = (n) => (n < 10 ? '0' + n : '' + n);
@@ -18,12 +15,11 @@ Page({
     form: {
       doc_no: '', doc_type: 'quotation', title: '', status: '草稿',
       customer_id: 0, customerName: '', currency: 'USD', issue_date: '',
+      total_amount: '',
     },
-    items: [blankItem()],
-    totalText: '0.00',
-    // 单据类型
-    typeKeys: ['quotation', 'pi', 'so', 'ci', 'pl', 'po'],
-    typeLabels: ['报价单', '形式发票 PI', '销售合同', '商业发票 CI', '装箱单', '采购单'],
+    // 单据类型：报价单 / 形式发票 / 物流单
+    typeKeys: ['quotation', 'pi', 'logistics'],
+    typeLabels: ['报价单', '形式发票', '物流单'],
     typeIndex: 0,
     // 状态（对齐主系统与订单分组）
     statusOptions: ['草稿', '已发送', '已确认', '执行中', '已完成', '已作废'],
@@ -31,6 +27,10 @@ Page({
     // 币种
     currencyOptions: ['USD', 'EUR', 'CNY', 'GBP', 'JPY'],
     currencyIndex: 0,
+    // 单据图片（选图即上传云存储，保存单据时写入 fields）
+    imageList: [],      // 云存储 fileID 数组
+    displayImages: [],  // 换链后的显示地址
+    uploading: false,
     // 客户搜索弹层
     customerShow: false,
     customerKw: '',
@@ -50,7 +50,6 @@ Page({
       this.setData({ form });
       wx.setNavigationBarTitle({ title: '新增单据' });
     }
-    this.recalc();
   },
 
   async loadDocument(id) {
@@ -63,17 +62,20 @@ Page({
         form[k] = src[k] === undefined || src[k] === null ? form[k] : (k === 'customer_id' ? Number(src[k]) : String(src[k]));
       });
       form.customerName = src.company_name || '';
-      const items = (res.items && res.items.length) ? res.items.map((it) => ({
-        name: it.name || '', model: it.model || '',
-        qty: it.qty === undefined || it.qty === null ? '' : String(it.qty),
-        unit: it.unit || '件',
-        price: it.price === undefined || it.price === null ? '' : String(it.price),
-      })) : [blankItem()];
+      // 图片：优先 images（JSON 数组），兼容历史单图 image
+      let images = [];
+      try { images = src.images ? JSON.parse(src.images) : []; } catch (e) { images = []; }
+      if (!Array.isArray(images)) images = [];
+      if (!images.length && src.image) images = [src.image];
+      const urlMap = await api.resolveFileURLs(images);
+      const displayImages = images.map((s) => urlMap[s] || s);
       const typeIndex = Math.max(0, this.data.typeKeys.indexOf(form.doc_type));
       const statusIndex = Math.max(0, this.data.statusOptions.indexOf(form.status));
       const currencyIndex = Math.max(0, this.data.currencyOptions.indexOf(form.currency));
-      this.setData({ form, items, typeIndex, statusIndex, currencyIndex, loading: false });
-      this.recalc();
+      this.setData({
+        form, typeIndex, statusIndex, currencyIndex,
+        imageList: images, displayImages, loading: false,
+      });
     } catch (err) {
       console.error('[document-edit.load]', err);
       this.setData({ loading: false });
@@ -86,30 +88,53 @@ Page({
     const key = e.currentTarget.dataset.key;
     this.setData({ ['form.' + key]: e.detail.value });
   },
-
   onTypeChange(e) { this.setData({ typeIndex: Number(e.detail.value) || 0 }); },
   onStatusChange(e) { this.setData({ statusIndex: Number(e.detail.value) || 0 }); },
   onCurrencyChange(e) { this.setData({ currencyIndex: Number(e.detail.value) || 0 }); },
 
-  // ---------------- 明细行 ----------------
-  onItemInput(e) {
-    const { index, key } = e.currentTarget.dataset;
-    this.setData({ ['items[' + index + '].' + key]: e.detail.value }, () => this.recalc());
+  // ---------------- 单据图片 ----------------
+  async onChooseImage() {
+    if (this.data.uploading) return;
+    try {
+      const choose = await wx.chooseMedia({
+        count: 9 - this.data.imageList.length,
+        mediaType: ['image'],
+        sizeType: ['compressed'],
+      });
+      const paths = (choose.tempFiles || []).map((f) => f.tempFilePath);
+      if (!paths.length) return;
+      this.setData({ uploading: true });
+      wx.showLoading({ title: '上传中...' });
+      const uploaded = [];
+      for (let i = 0; i < paths.length; i++) {
+        uploaded.push(await api.uploadImage(paths[i], 'document-images'));
+      }
+      wx.hideLoading();
+      this.setData({ uploading: false });
+      // 立即换链用于预览；MOCK 模式下 uploadImage 返回本地路径，换链会原样返回
+      const urlMap = await api.resolveFileURLs(uploaded);
+      const display = uploaded.map((s) => urlMap[s] || s);
+      this.setData({
+        imageList: this.data.imageList.concat(uploaded),
+        displayImages: this.data.displayImages.concat(display),
+      });
+    } catch (err) {
+      wx.hideLoading();
+      this.setData({ uploading: false });
+      console.error('[document-edit.upload]', err);
+      wx.showToast({ title: err.message || '上传失败', icon: 'none' });
+    }
   },
-  onItemAdd() {
-    this.setData({ items: this.data.items.concat([blankItem()]) });
-  },
-  onItemRemove(e) {
+  onRemoveImage(e) {
     const idx = Number(e.currentTarget.dataset.index);
-    const items = this.data.items.slice();
-    items.splice(idx, 1);
-    this.setData({ items: items.length ? items : [blankItem()] }, () => this.recalc());
+    const imageList = this.data.imageList.slice();
+    const displayImages = this.data.displayImages.slice();
+    imageList.splice(idx, 1);
+    displayImages.splice(idx, 1);
+    this.setData({ imageList, displayImages });
   },
-  recalc() {
-    const total = this.data.items.reduce((s, it) => {
-      return s + (Number(it.qty) || 0) * (Number(it.price) || 0);
-    }, 0);
-    this.setData({ totalText: total.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) });
+  onPreviewImage(e) {
+    wx.previewImage({ current: e.currentTarget.dataset.src, urls: this.data.displayImages });
   },
 
   // ---------------- 客户搜索选择 ----------------
@@ -158,21 +183,14 @@ Page({
       wx.showToast({ title: '请选择绑定客户', icon: 'none' });
       return;
     }
-    const items = this.data.items.map((it) => ({
-      name: String(it.name || '').trim(),
-      model: String(it.model || '').trim(),
-      qty: Number(it.qty) || 0,
-      unit: String(it.unit || '').trim(),
-      price: Number(it.price) || 0,
-    })).filter((it) => it.name || it.model);
-
     if (this.data.saving) return;
     this.setData({ saving: true });
     try {
       d.doc_type = this.data.typeKeys[this.data.typeIndex] || 'quotation';
       d.status = this.data.statusOptions[this.data.statusIndex] || '草稿';
       d.currency = this.data.currencyOptions[this.data.currencyIndex] || 'USD';
-      d.items = items;
+      d.total_amount = Number(d.total_amount) || 0;
+      d.images = this.data.imageList;
       if (this.data.id) d.id = this.data.id;
       const res = await api.saveDocument(d);
       wx.showToast({ title: res.updated ? '已保存' : '已新增', icon: 'success' });

@@ -60,9 +60,9 @@
 - 建议索引：`product_id`（按产品查明细与汇总）
 
 ### documents（单据）
-`id` / `doc_no` / `doc_type` / `title` / `status` / `customer_id`(number) / `company_name`(冗余，绑定时快照，客户改名不回填) / `total_amount`(number) / `currency` / `issue_date` / `items`(string, JSON 数组：name/model/qty/unit/price/amount) / `created_at` / `updated_at`
+`id` / `doc_no` / `doc_type` / `title` / `status` / `customer_id`(number) / `company_name`(冗余，绑定时快照，客户改名不回填) / `total_amount`(number，手动填写) / `currency` / `issue_date` / `images`(string, JSON 数组：云存储 fileID，最多 9 张) / `image`(首图冗余) / `created_at` / `updated_at`
 
-> 小程序端可手动新增/编辑单据（`pages/document-edit`），必填标题 + 绑定客户；明细金额与总金额由云函数按 `qty×price` 重算，不信任客户端传入。单号留空时按类型自动生成（QT/PI/SO/CI/PL/PO-年份-id）。读写都经 `apiAuth` 白名单（见 `WRITE-OPS.md` 第十三节）。
+> 单据类型仅三种：`quotation` 报价单 / `pi` 形式发票 / `logistics` 物流单（历史 so/ci/pl/po 类型仅兼容显示，不再提供新建）。小程序端可手动新增/编辑单据（`pages/document-edit`），必填标题 + 绑定客户；原产品明细已取消，改为上传单据图片（云存储 `document-images/` 目录）；金额改为手动填写，不再按明细自动汇总。单号留空时按类型自动生成（QT/PI/LOG-年份-id）。读写都经 `apiAuth` 白名单（见 `WRITE-OPS.md` 第十三、十四节）。
 
 ## 二、建议索引
 

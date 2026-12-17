@@ -95,8 +95,9 @@ const inquiries = [
 ];
 
 const DOC_TYPE_NAME = {
-  quotation: '报价单', pi: '形式发票 PI', so: '销售合同',
-  ci: '商业发票 CI', pl: '装箱单', po: '采购单',
+  quotation: '报价单', pi: '形式发票', logistics: '物流单',
+  // 历史类型：兼容旧数据显示，不在新建 picker 中提供
+  so: '销售合同', ci: '商业发票', pl: '装箱单', po: '采购单',
 };
 function docTypeName(key) { return DOC_TYPE_NAME[key] || key; }
 

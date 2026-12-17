@@ -334,25 +334,20 @@ async function deleteDocument(id) {
   }
 }
 
-// 保存单据（新增/编辑）。明细存 mock.docItems（供 getDocument 读取），金额按明细汇总。
+// 保存单据（新增/编辑）。图片为 fileID 数组（存 images JSON 字符串 + image 首图冗余），金额手动填写。
 async function saveDocument(data) {
   const d = data || {};
-  let items = Array.isArray(d.items) ? d.items : [];
-  items = items.map((it) => {
-    const qty = Number(it.qty) || 0; const price = Number(it.price) || 0;
-    return {
-      name: String(it.name || ''), model: String(it.model || ''), qty,
-      unit: String(it.unit || ''), price, amount: Math.round(qty * price * 100) / 100,
-    };
-  }).filter((it) => it.name || it.model);
-  const totalAmount = items.reduce((s, it) => s + it.amount, 0);
+  let images = Array.isArray(d.images) ? d.images : [];
+  images = images.map((v) => String(v || '').trim()).filter((v) => v).slice(0, 9);
+  const image = images[0] || '';
+  const totalAmount = Number(d.total_amount) || 0;
   const customer = (d.customerName || (d.customer && d.customer.company_name) || '').trim();
   if (!String(d.title || '').trim()) throw new Error('单据标题不能为空');
   if (!Number(d.customer_id)) throw new Error('请绑定客户');
 
   if (useMock()) {
     const id = d.id ? Number(d.id) : 0;
-    const prefixMap = { quotation: 'QT', pi: 'PI', so: 'SO', ci: 'CI', pl: 'PL', po: 'PO' };
+    const prefixMap = { quotation: 'QT', pi: 'PI', logistics: 'LOG', so: 'SO', ci: 'CI', pl: 'PL', po: 'PO' };
     if (id) {
       const idx = mock.documents.findIndex((x) => Number(x.id) === id);
       if (idx < 0) throw new Error('单据不存在');
@@ -362,8 +357,9 @@ async function saveDocument(data) {
         status: d.status || old.status, customer_id: Number(d.customer_id),
         company_name: customer || old.company_name, currency: d.currency || old.currency,
         issue_date: d.issue_date || old.issue_date, total_amount: totalAmount,
+        images: JSON.stringify(images), image,
       });
-      mock.docItems[id] = items;
+      mock.docItems[id] = [];
       return { id, updated: true };
     }
     const newId = mock.documents.reduce((m, x) => Math.max(m, Number(x.id) || 0), 3000) + 1;
@@ -374,9 +370,10 @@ async function saveDocument(data) {
       title: String(d.title).trim(), status: d.status || '草稿',
       customer_id: Number(d.customer_id), company_name: customer,
       currency: d.currency || 'USD', issue_date: d.issue_date || '',
-      total_amount: totalAmount, created_at: '', updated_at: '',
+      total_amount: totalAmount, images: JSON.stringify(images), image,
+      created_at: '', updated_at: '',
     });
-    mock.docItems[newId] = items;
+    mock.docItems[newId] = [];
     return { id: newId, updated: false, doc_no: docNo };
   }
   try {
@@ -384,7 +381,7 @@ async function saveDocument(data) {
       id: d.id || 0, title: d.title, doc_no: d.doc_no || '', doc_type: d.doc_type,
       status: d.status, customer_id: Number(d.customer_id),
       company_name: customer, currency: d.currency, issue_date: d.issue_date,
-      items: JSON.stringify(items),
+      total_amount: totalAmount, images: JSON.stringify(images), image,
     });
   } catch (err) {
     console.error('[api.saveDocument]', err);
@@ -792,9 +789,8 @@ module.exports = {
   PAGE_SIZE,
   CUSTOMER_STATUS: mock.CUSTOMER_STATUS,
   DOC_TYPES: [
-    { key: 'quotation', name: '报价单' }, { key: 'pi', name: '形式发票 PI' },
-    { key: 'so', name: '销售合同' }, { key: 'ci', name: '商业发票 CI' },
-    { key: 'pl', name: '装箱单' }, { key: 'po', name: '采购单' },
+    { key: 'quotation', name: '报价单' }, { key: 'pi', name: '形式发票' },
+    { key: 'logistics', name: '物流单' },
   ],
   INQUIRY_STATUS: mock.INQUIRY_STATUS,
   docTypeName: mock.docTypeName,

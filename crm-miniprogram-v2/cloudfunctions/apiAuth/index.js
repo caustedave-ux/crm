@@ -270,13 +270,15 @@ async function deleteDocument(event) {
   return { id, removed: (res.stats && res.stats.removed) || 0 };
 }
 
-// 单据可编辑字段白名单。items 为 JSON 数组字符串（明细：name/model/qty/unit/price）。
+// 单据可编辑字段白名单。images 为 JSON 数组字符串（云存储 fileID）；image 为首图冗余。
 // customer_id 绑定客户，company_name 为冗余存储（列表展示免联表；客户改名不会回填，属预期）。
 const DOC_TEXT_FIELDS = ['doc_no', 'doc_type', 'title', 'status', 'company_name',
-  'currency', 'issue_date'];
+  'currency', 'issue_date', 'images', 'image'];
 const DOC_NUM_FIELDS = ['customer_id', 'total_amount'];
+// 单据类型：报价单 / 形式发票 / 物流单（保留旧类型前缀以兼容历史数据）
 const DOC_TYPE_PREFIX = {
-  quotation: 'QT', pi: 'PI', so: 'SO', ci: 'CI', pl: 'PL', po: 'PO',
+  quotation: 'QT', pi: 'PI', logistics: 'LOG',
+  so: 'SO', ci: 'CI', pl: 'PL', po: 'PO',
 };
 async function saveDocument(event) {
   const now = new Date();
@@ -284,27 +286,20 @@ async function saveDocument(event) {
   const payload = {};
   DOC_TEXT_FIELDS.forEach((k) => { payload[k] = str(event[k]); });
   DOC_NUM_FIELDS.forEach((k) => { payload[k] = num(event[k]); });
-  // 明细：规范化后转 JSON 字符串存储，丢弃空行；金额由 qty×price 计算，不信任客户端传入
-  let items = [];
-  try { items = event.items ? (typeof event.items === 'string' ? JSON.parse(event.items) : event.items) : []; }
-  catch (e) { items = []; }
-  if (!Array.isArray(items)) items = [];
-  items = items.map((it) => {
-    const qty = num(it.qty); const price = num(it.price);
-    return {
-      name: str(it.name), model: str(it.model), qty, unit: str(it.unit),
-      price, amount: Math.round(qty * price * 100) / 100,
-    };
-  }).filter((it) => it.name || it.model);
-  payload.items = JSON.stringify(items);
+  // 图片：规范化为 fileID 数组（存 JSON 字符串），首图冗余存 image 便于列表缩略图
+  let images = [];
+  try { images = event.images ? (typeof event.images === 'string' ? JSON.parse(event.images) : event.images) : []; }
+  catch (e) { images = []; }
+  if (!Array.isArray(images)) images = [];
+  images = images.map((v) => str(v)).filter((v) => v).slice(0, 9);
+  payload.images = JSON.stringify(images);
+  payload.image = images[0] || '';
 
   if (!payload.title) return { error: '单据标题不能为空' };
   if (!payload.customer_id) return { error: '请绑定客户' };
   if (!payload.doc_type) payload.doc_type = 'quotation';
   if (!payload.status) payload.status = '草稿';
   if (!payload.currency) payload.currency = 'USD';
-  // 总金额一律按明细重算，防止客户端篡改 total_amount
-  payload.total_amount = items.reduce((s, it) => s + it.amount, 0);
 
   const id = event.id ? Number(event.id) : 0;
   if (id) {

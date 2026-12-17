@@ -43,9 +43,14 @@
           </picker>
         </view>
         <view class="field half">
-          <text class="field-label">开具日期</text>
-          <input class="input" value="{{form.issue_date}}" data-key="issue_date" bindinput="onFieldInput" placeholder="YYYY-MM-DD" />
+          <text class="field-label">单据金额</text>
+          <input class="input" type="digit" value="{{form.total_amount}}" data-key="total_amount" bindinput="onFieldInput" placeholder="0.00" />
         </view>
+      </view>
+
+      <view class="field">
+        <text class="field-label">开具日期</text>
+        <input class="input" value="{{form.issue_date}}" data-key="issue_date" bindinput="onFieldInput" placeholder="YYYY-MM-DD" />
       </view>
     </view>
 
@@ -67,42 +72,20 @@
       </view>
     </view>
 
-    <!-- 产品明细 -->
+    <!-- 单据图片（替代原产品明细） -->
     <view class="card">
-      <view class="row-between section-head">
-        <text class="section-title">产品明细</text>
-        <text class="add-item" bindtap="onItemAdd">+ 添加一行</text>
+      <view class="row-between">
+        <view class="section-title no-mb">单据图片（{{displayImages.length}}）</view>
+        <view wx:if="{{displayImages.length < 9}}" class="img-add-btn" bindtap="onChooseImage">＋ 上传</view>
       </view>
-
-      <view wx:for="{{items}}" wx:key="index" class="item-card">
-        <view class="item-head">
-          <text class="item-index">明细 {{index + 1}}</text>
-          <text class="item-remove" data-index="{{index}}" bindtap="onItemRemove">删除</text>
-        </view>
-        <view class="field">
-          <input class="input" value="{{item.name}}" data-index="{{index}}" data-key="name" bindinput="onItemInput" placeholder="产品名称" />
-        </view>
-        <view class="field-row">
-          <view class="field half">
-            <input class="input" value="{{item.model}}" data-index="{{index}}" data-key="model" bindinput="onItemInput" placeholder="型号" />
-          </view>
-          <view class="field half">
-            <input class="input" value="{{item.unit}}" data-index="{{index}}" data-key="unit" bindinput="onItemInput" placeholder="单位" />
-          </view>
-        </view>
-        <view class="field-row">
-          <view class="field half">
-            <input class="input" type="digit" value="{{item.qty}}" data-index="{{index}}" data-key="qty" bindinput="onItemInput" placeholder="数量" />
-          </view>
-          <view class="field half">
-            <input class="input" type="digit" value="{{item.price}}" data-index="{{index}}" data-key="price" bindinput="onItemInput" placeholder="单价" />
-          </view>
-        </view>
+      <view wx:if="{{displayImages.length === 0}}" class="subtitle img-empty">
+        暂无图片，点右上角上传单据截图 / 照片（最多 9 张）
       </view>
-
-      <view class="total-row">
-        <text class="subtitle">单据总金额</text>
-        <text class="total-amount">{{form.currency}} {{totalText}}</text>
+      <view wx:else class="img-grid">
+        <view wx:for="{{displayImages}}" wx:key="index" class="img-cell">
+          <image class="doc-img" src="{{item}}" mode="aspectFill" bindtap="onPreviewImage" data-src="{{item}}" />
+          <view class="img-del" catchtap="onRemoveImage" data-index="{{index}}">×</view>
+        </view>
       </view>
     </view>
 

@@ -4,7 +4,7 @@ Page({
   data: {
     loading: true,
     document: null,
-    items: [],
+    displayImages: [],
     amountText: '',
   },
 
@@ -16,11 +16,19 @@ Page({
     this.setData({ loading: true });
     try {
       const res = await api.getDocument(id);
-      res.document.typeName = api.docTypeName(res.document.doc_type);
+      const doc = res.document || {};
+      doc.typeName = api.docTypeName(doc.doc_type);
+      // 图片：优先 images（JSON 数组），兼容历史单图 image
+      let images = [];
+      try { images = doc.images ? JSON.parse(doc.images) : []; } catch (e) { images = []; }
+      if (!Array.isArray(images)) images = [];
+      if (!images.length && doc.image) images = [doc.image];
+      const urlMap = await api.resolveFileURLs(images);
+      const displayImages = images.map((s) => urlMap[s] || s);
       this.setData({
-        document: res.document,
-        items: res.items,
-        amountText: api.money(res.document.total_amount, res.document.currency),
+        document: doc,
+        displayImages,
+        amountText: api.money(doc.total_amount, doc.currency),
         loading: false,
       });
     } catch (err) {
@@ -34,13 +42,17 @@ Page({
     wx.navigateTo({ url: '/pages/document-edit/document-edit?id=' + this.data.document.id });
   },
 
+  onPreviewImage(e) {
+    wx.previewImage({ current: e.currentTarget.dataset.src, urls: this.data.displayImages });
+  },
+
   async onDelete() {
     const doc = this.data.document || {};
     const label = doc.doc_no || doc.title || '该单据';
     const confirmed = await new Promise((resolve) => {
       wx.showModal({
         title: '确认删除单据',
-        content: '确定删除「' + label + '」吗？\n单据及其产品明细会一并删除，不可恢复。客户与产品资料不受影响。',
+        content: '确定删除「' + label + '」吗？\n单据及其图片记录会一并删除，不可恢复。客户与产品资料不受影响。',
         confirmText: '删除',
         confirmColor: '#ef4444',
         success: (r) => resolve(!!r.confirm),
