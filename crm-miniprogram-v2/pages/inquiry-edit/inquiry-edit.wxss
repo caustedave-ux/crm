@@ -42,6 +42,8 @@
 .item-remove { font-size: 24rpx; color: #ef4444; }
 .item-card .field { margin-bottom: 16rpx; }
 .item-card .input { background: #fff; }
+.item-card .textarea { background: #fff; }
+.item-note { min-height: 80rpx; font-size: 26rpx; }
 
 .save-btn {
   width: 100%; height: 92rpx; background: #2f6bff; color: #fff;

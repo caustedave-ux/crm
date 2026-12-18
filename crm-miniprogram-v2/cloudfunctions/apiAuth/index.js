@@ -320,20 +320,33 @@ async function saveDocument(event) {
 // ---------------- 询价管理（inquiries）----------------
 // 面向工厂询价：一张询价单含工厂、明细（产品清单）、工厂报价、交期、货币，
 // 整单打两个标签——品类 category_id（复用 product_categories）、出口国家 export_country。
-// 明细存 JSON 字符串（与 documents.items 一致），读取时再 parse。
+// 明细存 JSON 字符串（与 documents.items 一致），字段只有品名/单价/装箱数/备注，读取时再 parse。
+// 兼容历史数据（name/model/spec/qty/unit/price）：装箱数取 qty、备注取 spec 或 model，避免旧单明细丢失。
+function normalizeInquiryItem(it) {
+  if (!it || typeof it !== 'object') return null;
+  return {
+    name: str(it.name),
+    price: num(it.price),
+    packing_qty: it.packing_qty === undefined || it.packing_qty === null ? num(it.qty) : num(it.packing_qty),
+    note: it.note === undefined || it.note === null ? str(it.spec || it.model) : str(it.note),
+  };
+}
 function parseInquiryItems(raw) {
   try {
     const arr = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
-    return Array.isArray(arr) ? arr : [];
+    if (!Array.isArray(arr)) return [];
+    return arr.map(normalizeInquiryItem).filter((it) => it);
   } catch (e) { return []; }
 }
 function decorateInquiry(row) {
   const items = parseInquiryItems(row.items);
-  const qtyTotal = items.reduce((s, it) => s + (Number(it.qty) || 0), 0);
-  const amount = items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.price) || 0), 0);
+  const packingTotal = items.reduce((s, it) => s + (Number(it.packing_qty) || 0), 0);
+  // 明细只有单价、没有数量，合计口径改为「单价合计」
+  const amount = items.reduce((s, it) => s + (Number(it.price) || 0), 0);
   return Object.assign({}, row, {
     itemCount: items.length,
-    qtyTotal,
+    packingTotal,
+    qtyTotal: packingTotal, // 兼容旧前端字段别名
     amount,
   });
 }
@@ -350,7 +363,7 @@ async function listInquiries(o) {
       { inquiry_no: db.RegExp({ regexp: kw, options: 'i' }) },
       { contact: db.RegExp({ regexp: kw, options: 'i' }) },
       { remark: db.RegExp({ regexp: kw, options: 'i' }) },
-      // items 存 JSON 字符串，正则可命中里面的产品名/型号
+      // items 存 JSON 字符串，正则可命中里面的品名/备注
       { items: db.RegExp({ regexp: kw, options: 'i' }) },
     ]));
   }
@@ -570,8 +583,9 @@ async function deleteReservation(event) {
   return { id: rid, removed: (res.stats && res.stats.removed) || 0 };
 }
 
-// 询价单字段白名单。items 为 JSON 字符串（明细：name/model/spec/qty/unit/price）。
-// 工厂报价记在明细每行的 price，整单金额由明细汇总，避免冗余字段。
+// 询价单字段白名单。items 为 JSON 字符串（明细：name/price/packing_qty/note）。
+// 工厂报价即明细每行的 price（单价），装箱数 packing_qty、备注 note 按行填写；
+// 整单金额为「单价合计」由明细汇总，避免冗余字段。
 // images 为 JSON 数组字符串（云存储 fileID）；image 为首图冗余，便于列表缩略图。
 const INQUIRY_TEXT_FIELDS = ['factory', 'contact', 'export_country', 'currency',
   'lead_time', 'status', 'remark', 'images', 'image'];
@@ -596,9 +610,10 @@ async function saveInquiry(event) {
   catch (e) { items = []; }
   if (!Array.isArray(items)) items = [];
   items = items.map((it) => ({
-    name: str(it.name), model: str(it.model), spec: str(it.spec),
-    qty: num(it.qty), unit: str(it.unit), price: num(it.price),
-  })).filter((it) => it.name || it.model);
+    name: str(it.name), price: num(it.price),
+    packing_qty: num(it.packing_qty), note: str(it.note),
+  })).filter((it) => it.name);
+  items = items.slice(0, 50); // 明细行数上限，防止超大 payload
   payload.items = JSON.stringify(items);
 
   if (!payload.factory) return { error: '工厂名称不能为空' };

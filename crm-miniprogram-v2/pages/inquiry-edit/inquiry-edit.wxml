@@ -49,26 +49,18 @@
           <text class="item-remove" data-index="{{index}}" bindtap="onItemRemove">删除</text>
         </view>
         <view class="field">
-          <input class="input" value="{{item.name}}" data-index="{{index}}" data-key="name" bindinput="onItemInput" placeholder="产品名称 *" />
+          <input class="input" value="{{item.name}}" data-index="{{index}}" data-key="name" bindinput="onItemInput" placeholder="品名 *" />
         </view>
         <view class="field-row">
           <view class="field half">
-            <input class="input" value="{{item.model}}" data-index="{{index}}" data-key="model" bindinput="onItemInput" placeholder="型号" />
+            <input class="input" type="digit" value="{{item.price}}" data-index="{{index}}" data-key="price" bindinput="onItemInput" placeholder="单价" />
           </view>
           <view class="field half">
-            <input class="input" value="{{item.spec}}" data-index="{{index}}" data-key="spec" bindinput="onItemInput" placeholder="规格" />
+            <input class="input" type="digit" value="{{item.packing_qty}}" data-index="{{index}}" data-key="packing_qty" bindinput="onItemInput" placeholder="装箱数" />
           </view>
         </view>
-        <view class="field-row">
-          <view class="field half">
-            <input class="input" type="digit" value="{{item.qty}}" data-index="{{index}}" data-key="qty" bindinput="onItemInput" placeholder="数量" />
-          </view>
-          <view class="field quarter">
-            <input class="input" value="{{item.unit}}" data-index="{{index}}" data-key="unit" bindinput="onItemInput" placeholder="单位" />
-          </view>
-          <view class="field quarter">
-            <input class="input" type="digit" value="{{item.price}}" data-index="{{index}}" data-key="price" bindinput="onItemInput" placeholder="工厂报价" />
-          </view>
+        <view class="field">
+          <textarea class="textarea item-note" value="{{item.note}}" data-index="{{index}}" data-key="note" bindinput="onItemInput" placeholder="备注（选填）" maxlength="-1" auto-height />
         </view>
       </view>
     </view>

@@ -85,10 +85,13 @@ Page({
     if (q.lead_time) lines.push('交期：' + q.lead_time + (q.currency ? '　币种：' + q.currency : ''));
     lines.push('—— 询价产品 ——');
     (q.items || []).forEach((it, i) => {
-      lines.push((i + 1) + '. ' + (it.name || '') + (it.model ? ' [' + it.model + ']' : '')
-        + '  ' + (it.qty || 0) + (it.unit || '') + '  报价 ' + (it.price || 0));
+      lines.push((i + 1) + '. ' + (it.name || '')
+        + '  单价 ' + (it.price || 0) + (q.currency ? ' ' + q.currency : '')
+        + '  装箱数 ' + (it.packing_qty || 0)
+        + (it.note ? '  备注 ' + it.note : ''));
     });
-    lines.push('合计：' + (q.amountText || q.amount || 0));
+    lines.push('装箱合计：' + (q.packingTotalText || q.packingTotal || 0)
+      + ' · 单价合计：' + (q.amountText || q.amount || 0));
     if (q.remark) lines.push('备注：' + q.remark);
     wx.setClipboardData({
       data: lines.join('\n'),

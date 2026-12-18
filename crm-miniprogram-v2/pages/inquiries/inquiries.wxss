@@ -15,6 +15,12 @@
 }
 
 .inquiry-card { padding: 28rpx; }
+
+/* 头部：询价单首图缩略图 + 工厂/单号 */
+.q-head { display: flex; align-items: center; gap: 20rpx; }
+.q-thumb { width: 120rpx; height: 120rpx; border-radius: 12rpx; background: #f3f4f6; flex-shrink: 0; }
+.q-thumb-empty { display: flex; align-items: center; justify-content: center; font-size: 22rpx; color: #cbd5e1; }
+.q-head-main { flex: 1; min-width: 0; }
 .q-factory { font-size: 30rpx; font-weight: 600; color: #1f2937; flex: 1; margin-right: 16rpx; }
 .q-no { margin-top: 8rpx; }
 .tag-blue { background: #eaf0ff; color: #2f6bff; }
@@ -30,7 +36,7 @@
   background: #eaf0ff; color: #2f6bff; line-height: 1.5;
 }
 .q-tag-country { background: #e7f7ee; color: #16a34a; }
-.q-amount { font-size: 30rpx; font-weight: 600; color: #ef4444; margin-left: 16rpx; }
+.q-amount { font-size: 26rpx; font-weight: 600; color: #ef4444; margin-left: 16rpx; flex-shrink: 0; }
 
 .fab {
   position: fixed; right: 40rpx; bottom: 60rpx; width: 108rpx; height: 108rpx;

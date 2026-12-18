@@ -39,17 +39,17 @@
     <view class="card">
       <view class="row-between section-head">
         <text class="section-title">询价产品（{{q.itemCount}} 项）</text>
-        <text class="total-amount">{{q.amountText}}</text>
+        <text class="total-amount">单价合计 {{q.amountText}}</text>
       </view>
       <view wx:for="{{q.items}}" wx:key="index" class="item-block">
         <view class="row-between">
-          <text class="item-name">{{item.name}}{{item.model ? ' · ' + item.model : ''}}</text>
-          <text class="item-price">{{item.price || 0}}</text>
+          <text class="item-name">{{item.name}}</text>
+          <text class="item-price">{{item.priceText}}</text>
         </view>
-        <view class="subtitle" wx:if="{{item.spec}}">规格：{{item.spec}}</view>
-        <view class="subtitle">数量 {{item.qty || 0}}{{item.unit || ''}} · 单价 {{item.price || 0}} {{q.currency}}</view>
+        <view class="subtitle">装箱数 {{item.packing_qty || 0}}</view>
+        <view wx:if="{{item.note}}" class="subtitle">备注：{{item.note}}</view>
       </view>
-      <view class="subtotal">共 {{q.qtyTotalText}} 件 · 合计 {{q.amountText}}</view>
+      <view class="subtotal">共 {{q.itemCount}} 项 · 装箱合计 {{q.packingTotalText}} · 单价合计 {{q.amountText}}</view>
     </view>
 
     <!-- 询价图片 -->

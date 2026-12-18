@@ -1,7 +1,8 @@
 const api = require('../../utils/api');
 
+// 明细行只有 4 个字段：品名 / 单价 / 装箱数 / 备注
 function blankItem() {
-  return { name: '', model: '', spec: '', qty: '', unit: '件', price: '' };
+  return { name: '', price: '', packing_qty: '', note: '' };
 }
 function blankForm() {
   return {
@@ -75,10 +76,10 @@ Page({
       form.currency = form.currency || 'USD';
       form.status = form.status || 'draft';
       const items = (q.items && q.items.length) ? q.items.map((it) => ({
-        name: it.name || '', model: it.model || '', spec: it.spec || '',
-        qty: it.qty === undefined || it.qty === null ? '' : String(it.qty),
-        unit: it.unit || '件',
+        name: it.name || '',
         price: it.price === undefined || it.price === null ? '' : String(it.price),
+        packing_qty: it.packing_qty === undefined || it.packing_qty === null ? '' : String(it.packing_qty),
+        note: it.note || '',
       })) : [blankItem()];
       // 图片：优先 images（JSON 数组），兼容历史单图 image
       let images = [];
@@ -193,17 +194,15 @@ Page({
       wx.showToast({ title: '请填写工厂名称', icon: 'none' });
       return;
     }
-    // 明细：至少一条有产品名或型号，数字字段转数值
+    // 明细：至少一条填了品名，单价/装箱数转数值，备注去空格
     const items = this.data.items.map((it) => ({
       name: String(it.name || '').trim(),
-      model: String(it.model || '').trim(),
-      spec: String(it.spec || '').trim(),
-      qty: Number(it.qty) || 0,
-      unit: String(it.unit || '').trim(),
       price: Number(it.price) || 0,
-    })).filter((it) => it.name || it.model);
+      packing_qty: Number(it.packing_qty) || 0,
+      note: String(it.note || '').trim(),
+    })).filter((it) => it.name);
     if (!items.length) {
-      wx.showToast({ title: '请至少填写一条询价产品', icon: 'none' });
+      wx.showToast({ title: '请至少填写一条询价产品（品名）', icon: 'none' });
       return;
     }
     if (this.data.saving) return;

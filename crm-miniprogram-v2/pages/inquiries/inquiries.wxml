@@ -50,17 +50,24 @@
       bindtap="onItemTap"
       data-id="{{item.id}}"
     >
-      <view class="row-between">
-        <text class="q-factory ellipsis">{{item.factory}}</text>
-        <text class="tag {{item.status === 'quoted' ? 'tag-green' : (item.status === 'closed' ? '' : 'tag-blue')}}">{{item.statusName}}</text>
+      <!-- 头部：询价单首图缩略图 + 工厂/单号 -->
+      <view class="q-head">
+        <image wx:if="{{item.thumb}}" class="q-thumb" src="{{item.thumb}}" mode="aspectFill" lazy-load />
+        <view wx:else class="q-thumb q-thumb-empty"><text>无图</text></view>
+        <view class="q-head-main">
+          <view class="row-between">
+            <text class="q-factory ellipsis">{{item.factory}}</text>
+            <text class="tag {{item.status === 'quoted' ? 'tag-green' : (item.status === 'closed' ? '' : 'tag-blue')}}">{{item.statusName}}</text>
+          </view>
+          <view class="subtitle q-no">{{item.inquiry_no}} · {{item.created_at}}</view>
+        </view>
       </view>
-      <view class="subtitle q-no">{{item.inquiry_no}} · {{item.created_at}}</view>
 
-      <!-- 产品明细摘要（最多显示前 3 条） -->
+      <!-- 产品明细摘要（最多显示前 3 条）：品名 + 单价 + 装箱数 -->
       <view class="q-items">
         <view wx:for="{{item.itemsPreview}}" wx:for-item="it" wx:key="index" class="q-item-line">
-          <text class="ellipsis">{{it.name}}{{it.model ? ' · ' + it.model : ''}}</text>
-          <text class="q-item-qty">×{{it.qty}}{{it.unit || ''}}</text>
+          <text class="ellipsis">{{it.name}}</text>
+          <text class="q-item-qty">{{it.priceText}} · 装箱 {{it.packing_qty}}</text>
         </view>
       </view>
 
@@ -70,7 +77,7 @@
           <text class="q-tag">{{item.categoryName || '未分类'}}</text>
           <text wx:if="{{item.export_country}}" class="q-tag q-tag-country">{{item.export_country}}</text>
         </view>
-        <text class="q-amount">{{item.amountText}}</text>
+        <text class="q-amount">单价合计 {{item.amountText}}</text>
       </view>
     </view>
 

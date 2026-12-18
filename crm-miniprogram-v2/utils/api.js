@@ -98,26 +98,47 @@ function decorateDoc(d) {
   return d;
 }
 
-// 询价单：明细可能是 JSON 字符串（云端）或数组（MOCK），统一解析并装饰展示字段
+// 询价单：明细可能是 JSON 字符串（云端）或数组（MOCK），统一解析并装饰展示字段。
+// 明细字段只有 4 个：品名 name / 单价 price / 装箱数 packing_qty / 备注 note。
+// 兼容历史数据（旧结构 name/model/spec/qty/unit/price）：装箱数取 qty，备注取 spec 或 model。
+function normalizeInquiryItem(it) {
+  if (!it || typeof it !== 'object') return null;
+  return {
+    name: String(it.name || ''),
+    price: Number(it.price) || 0,
+    packing_qty: it.packing_qty === undefined || it.packing_qty === null
+      ? (Number(it.qty) || 0) : (Number(it.packing_qty) || 0),
+    note: it.note === undefined || it.note === null
+      ? String(it.spec || it.model || '') : String(it.note),
+  };
+}
 function parseInquiryItems(raw) {
-  if (Array.isArray(raw)) return raw;
-  try {
-    const arr = raw ? JSON.parse(raw) : [];
-    return Array.isArray(arr) ? arr : [];
-  } catch (e) { return []; }
+  let arr = [];
+  if (Array.isArray(raw)) arr = raw;
+  else {
+    try {
+      const v = raw ? JSON.parse(raw) : [];
+      arr = Array.isArray(v) ? v : [];
+    } catch (e) { return []; }
+  }
+  return arr.map(normalizeInquiryItem).filter((it) => it);
 }
 function decorateInquiry(q) {
   const items = parseInquiryItems(q.items);
-  const qtyTotal = items.reduce((s, it) => s + (Number(it.qty) || 0), 0);
-  const amount = items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.price) || 0), 0);
+  const packingTotal = items.reduce((s, it) => s + (Number(it.packing_qty) || 0), 0);
+  // 明细只有单价、没有数量，合计口径改为「单价合计」
+  const amount = items.reduce((s, it) => s + (Number(it.price) || 0), 0);
+  items.forEach((it) => { it.priceText = fmt.money(it.price, q.currency); });
   q.itemCount = items.length;
-  q.qtyTotal = qtyTotal;
+  q.packingTotal = packingTotal;
+  q.packingTotalText = packingTotal.toLocaleString('zh-CN');
+  q.qtyTotal = packingTotal;              // 兼容旧 UI 字段别名
+  q.qtyTotalText = q.packingTotalText;
   q.amount = amount;
   q.amountText = fmt.money(amount, q.currency);
-  q.qtyTotalText = qtyTotal.toLocaleString('zh-CN');
   q.statusName = mock.inquiryStatusName(q.status);
   q.itemsPreview = items.slice(0, 3).map((it) => ({
-    name: it.name, model: it.model, qty: it.qty, unit: it.unit,
+    name: it.name, priceText: it.priceText, packing_qty: it.packing_qty, note: it.note,
   }));
   q.items = items; // 统一为数组，详情页直接用
   return q;
@@ -390,6 +411,13 @@ async function saveDocument(data) {
 }
 
 // ---------------- 询价管理 ----------------
+// 列表缩略图：取整单已上传图片的首图（image 冗余字段或 images[0]），统一换链后写 thumb
+async function attachThumbs(list) {
+  const ids = (list || []).map((q) => firstImage(q));
+  const urlMap = await resolveFileURLs(ids);
+  (list || []).forEach((q, i) => { q.thumb = urlMap[ids[i]] || ids[i]; });
+}
+
 async function listInquiries(opts) {
   const o = opts || {};
   const page = o.page || 1;
@@ -400,15 +428,17 @@ async function listInquiries(opts) {
     const kw = String(o.kw || '').trim().toLowerCase();
     if (kw) {
       list = list.filter((q) => {
-        const itemText = (q.items || []).map((it) => [it.name, it.model, it.spec].join(' ')).join(' ');
+        const itemText = (q.items || []).map((it) => [it.name, it.note].join(' ')).join(' ');
         return [q.factory, q.inquiry_no, q.contact, q.remark, itemText]
           .some((v) => String(v || '').toLowerCase().indexOf(kw) >= 0);
       });
     }
     if (cat) list = list.filter((q) => Number(q.category_id) === cat);
     if (country) list = list.filter((q) => q.export_country === country);
+    const mockList = slice(list, page).map((q) => decorateInquiry(Object.assign({}, q)));
+    await attachThumbs(mockList);
     return {
-      list: slice(list, page).map((q) => decorateInquiry(Object.assign({}, q))),
+      list: mockList,
       total: list.length, page, pageSize: PAGE_SIZE,
     };
   }
@@ -417,6 +447,7 @@ async function listInquiries(opts) {
       kw: o.kw || '', page, category: cat, country,
     });
     data.list = (data.list || []).map((q) => decorateInquiry(q));
+    await attachThumbs(data.list);
     return data;
   } catch (err) {
     console.error('[api.listInquiries]', err);

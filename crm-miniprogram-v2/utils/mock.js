@@ -64,15 +64,16 @@ const docItems = {
 };
 
 // 询价单（面向工厂询价，虚构数据）。整单打品类 category_id + 出口国家 export_country 两个标签。
-// 工厂报价记在明细每行 price；交期 lead_time、货币 currency 为整单级。
+// 明细每行只有 4 个字段：品名 name / 单价 price / 装箱数 packing_qty / 备注 note；
+// 交期 lead_time、货币 currency、整单备注 remark 为整单级。
 const inquiries = [
   {
     id: 4001, inquiry_no: 'INQ-20261210-4001', factory: '永康五金制造厂', contact: '王经理 138-0000-2001',
     category_id: 1, export_country: '德国', currency: 'USD', lead_time: '25天', status: 'quoted',
     remark: '德国客户门窗项目，需 SGS 报告', created_at: '2026-12-10 09:20', updated_at: '2026-12-12 15:40',
     items: [
-      { name: '铝合金门窗型材', model: 'AL-6063', spec: '6063-T5', qty: 1000, unit: '件', price: 2.85 },
-      { name: '不锈钢合页', model: 'H-304', spec: '4寸', qty: 500, unit: '件', price: 1.2 },
+      { name: '铝合金门窗型材', price: 2.85, packing_qty: 1000, note: '6063-T5，需 SGS 报告' },
+      { name: '不锈钢合页', price: 1.2, packing_qty: 500, note: '4寸' },
     ],
   },
   {
@@ -80,7 +81,7 @@ const inquiries = [
     category_id: 5, export_country: '美国', currency: 'USD', lead_time: '30天', status: 'sent',
     remark: '智能锁样品单，含裸机报价', created_at: '2026-12-12 11:05', updated_at: '2026-12-12 11:05',
     items: [
-      { name: '智能门锁', model: 'DL-2026', spec: '指纹+WiFi', qty: 200, unit: '套', price: 42 },
+      { name: '智能门锁', price: 42, packing_qty: 200, note: '指纹+WiFi，含裸机报价' },
     ],
   },
   {
@@ -88,8 +89,8 @@ const inquiries = [
     category_id: 2, export_country: '阿联酋', currency: 'USD', lead_time: '20天', status: 'draft',
     remark: '待补充把手表面处理要求', created_at: '2026-12-15 16:30', updated_at: '2026-12-15 16:30',
     items: [
-      { name: '不锈钢把手', model: 'SS-304', spec: '拉丝', qty: 3000, unit: '件', price: 1.9 },
-      { name: '门吸', model: 'MS-01', spec: '强磁', qty: 1500, unit: '件', price: 0.8 },
+      { name: '不锈钢把手', price: 1.9, packing_qty: 3000, note: 'SS-304 拉丝，表面处理待确认' },
+      { name: '门吸', price: 0.8, packing_qty: 1500, note: '强磁' },
     ],
   },
 ];
