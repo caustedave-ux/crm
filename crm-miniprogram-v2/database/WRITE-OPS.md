@@ -649,3 +649,22 @@ Your current request size 29881251B exceeds the maximum allowed limit 104857600B
 - **精确裁剪方法**：`require('wx-server-sdk')` + `init` + `database().get()` 后遍历 `require.cache`，得到运行时**实际只加载 399 个模块文件**，涉及 79 个顶层包，完全不含 typescript 系。据此删除其余 47 个顶层包 + `.map`/`.d.ts`/`*.ts`/test/docs/`*.md` 文件。
 - **结果**：node_modules 81M→24M、6554→3238 文件；删除 `@typescript`/`typescript`/`@typescript-eslint` 后本地复验 `getMyOpenid` 返回 `{"ok":true,"openid":""}`、`database()` 路径加载正常，**功能完整无损**。
 - **结论**：裁剪后的 24M 目录用「上传并部署：所有文件」可正常上传；`node_modules` 仍被 .gitignore 忽略，不进 git / 不算小程序主包。若裁剪后又发现缺模块（云端报 `Cannot find module 'xxx'`），把该包名补回 `node_modules` 即可。
+
+### 附二：真正的运行时根因——sax 2.0.0 与云端 Node 12 不兼容（2026-12-18，关键）
+按附一裁剪后上传成功，云函数终于启动，但前端诊断页显示「具体原因：**WritableStream is not defined**」。逐层定位：
+- 该 message 来自云函数 `exports.main` 的 catch（index.js 末尾）返回 `{ok:false,code:'ERROR',message:err.message}`，经 `api.js` 的 `!r.ok` 分支透传。**证明 v2.1.14 的结构化错误诊断生效**，函数已能在云端执行。
+- 真因：`xml2js@0.4.23` 依赖 `sax >=0.6.0`，npm 装了最新 **sax 2.0.0**，其 `dist/commonjs/stream.js` 用了 `class SAXStream extends WritableStream` + 私有字段 `#onerror`。`WritableStream` 是 Node 18+ 才有的全局类，微信云函数默认 **Node 12** 运行时没有它 → 模块加载即抛错 → 此前表现为 `145 code exit unexpected` / `-504002`。本地 Node 22 有该全局，故本地自测永远通过，本地验证不出这个坑。
+- 附一过度裁剪还误删了 `request-promise`/`lodash`/`bluebird`/`buffer` 等运行时依赖（本地只跑一次 `get().catch()` 的追踪没覆盖 SDK 内部完整请求链路），已全部补装回来。
+
+**修复（已落地）**：
+1. `package.json` 增加 `"sax": "1.4.1"` 精确锁定（`npm install sax@1.4.1 --save-exact`），1.4.1 为 ES5 实现，不使用 WritableStream，兼容 Node 12。`package-lock.json` 同步更新。
+2. 补装所有 lock 声明但被误删的运行时依赖，校验「缺失: 无」。
+3. 只删除确认为编译期的 typescript/ts-node/@typescript-eslint/undici-types/make-error/yn/@types（约 6M）。
+
+**验证**：模拟云端 Node 12（启动时 `delete global.WritableStream/ReadableStream/TransformStream`）后 `require('./index.js')` + 调 `getMyOpenid` 返回 `{"ok":true,"openid":""}`；全依赖树 grep `extends WritableStream` 无残留；9 个关键运行时依赖 `require` 全部 OK；入口语法通过。
+
+**部署（二选一，根因已在 package.json 锁死，两种方式都能装到 sax 1.4.1）**：
+- 优先「上传并部署：云端安装依赖」——只传 index.js + package.json + lock，体积小，云端 npm install 会按 lock 装 sax 1.4.1；
+- 或「上传并部署：所有文件」——用本地已装好的 node_modules（69M，解压体积，压缩后约 20-30M，需实测是否触发上次的大小限制）。
+
+**待确认**：云端 Node 运行时版本（云开发控制台 → 云函数 → 配置）。若是 Node 18+，sax 2.0.0 本可用，但锁 1.4.1 同样兼容，无损。
