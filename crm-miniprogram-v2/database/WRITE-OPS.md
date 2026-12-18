@@ -637,3 +637,15 @@ HTTPS_PROXY=http://127.0.0.1:64602 HTTP_PROXY=http://127.0.0.1:64602 \
 - 云函数「云端测试」传 `{"action":"getMyOpenid"}`，返回 `{"ok":true,"openid":"..."}` 即函数活了；
 - 再传 `{"action":"checkAuth"}`：`{ok:false,code:'NO_PERMISSION',openid:'...'}` 表示函数正常、只差把 openid 加入 whitelist；`{ok:true,...}` 表示已在白名单；
 - 小程序重新编译，若显示一串 openid → 进入白名单层，把该 openid 加入 whitelist 集合（`_id`/`openid` 均填该值，`enabled` 不为 false）。
+
+### 附：上传报 RequestSizeLimitExceeded（2026-12-18 追加，关键）
+用户按方案 1「上传所有文件」时报错：
+```
+TencentCloud API error: RequestSizeLimitExceeded
+Your current request size 29881251B exceeds the maximum allowed limit 104857600B
+[Action:UpdateFunctionCode]
+```
+- **根因**：本机全量 `npm install` 把 `@typescript`(27M) / `typescript`(2.2M) / `@typescript-eslint` 等**编译期依赖**装进了 node_modules（由 `tcb-admin-node: latest` 间接拉入），整个目录 81M / 6554 文件，上传请求体超限。这些包云函数运行时根本不会加载。
+- **精确裁剪方法**：`require('wx-server-sdk')` + `init` + `database().get()` 后遍历 `require.cache`，得到运行时**实际只加载 399 个模块文件**，涉及 79 个顶层包，完全不含 typescript 系。据此删除其余 47 个顶层包 + `.map`/`.d.ts`/`*.ts`/test/docs/`*.md` 文件。
+- **结果**：node_modules 81M→24M、6554→3238 文件；删除 `@typescript`/`typescript`/`@typescript-eslint` 后本地复验 `getMyOpenid` 返回 `{"ok":true,"openid":""}`、`database()` 路径加载正常，**功能完整无损**。
+- **结论**：裁剪后的 24M 目录用「上传并部署：所有文件」可正常上传；`node_modules` 仍被 .gitignore 忽略，不进 git / 不算小程序主包。若裁剪后又发现缺模块（云端报 `Cannot find module 'xxx'`），把该包名补回 `node_modules` 即可。
