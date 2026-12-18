@@ -5,10 +5,19 @@
 //   3. 云函数用管理员权限查库（不受客户端安全规则限制），因此即使发布上线，
 //      非白名单用户也拿不到一条真实数据。
 //   4. getMyOpenid 是唯一免鉴权 action：仅返回调用者自己的 openid，用于申请加入白名单，不泄露任何业务数据。
-const cloud = require('wx-server-sdk');
-cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
-const db = cloud.database();
-const _ = db.command;
+// 延迟到请求内再初始化。原来放在模块顶层时，一旦云端没装好 wx-server-sdk 或
+// 环境初始化失败，进程会在模块加载阶段直接 145 退出，exports.main 的 try/catch 兜不住，
+// 客户端只看到 -504002 / functions execute fail，拿不到任何具体原因。
+// 改为在 main 的 try 内调用后，这类故障会变成结构化错误返回，便于一次定位。
+let cloud, db, _;
+function ensureCloud() {
+  if (db) return true;
+  cloud = require('wx-server-sdk');
+  cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
+  db = cloud.database();
+  _ = db.command;
+  return true;
+}
 
 const PAGE_SIZE = 20;
 const WHITELIST = 'whitelist';
@@ -672,10 +681,13 @@ async function deleteCustomer(event) {
 // ---------------- 入口 ----------------
 exports.main = async (event) => {
   const action = event && event.action;
-  const wxCtx = cloud.getWXContext();
-  const openid = wxCtx.OPENID || '';
 
   try {
+    // 放在 try 内：依赖缺失 / 环境初始化异常会走下面的 catch 返回具体 message
+    ensureCloud();
+    const wxCtx = cloud.getWXContext();
+    const openid = wxCtx.OPENID || '';
+
     // 唯一免鉴权：拿自己的 openid（不含任何业务数据）
     if (action === 'getMyOpenid') {
       return { ok: true, openid };

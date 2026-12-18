@@ -571,3 +571,39 @@ ResourceNotFound.Function
 3. 等 1–3 分钟云端装完依赖 → 云端测试 `{"action":"checkAuth"}` → 回小程序重新编译。
 
 > 另注：本机 `npm view wx-server-sdk` 直连 registry 也失败（代理错误，约 2.5 分钟超时），故「本地 npm install 后用『上传并部署：所有文件』绕过云端装依赖」这条备选在本机不可行，云端安装依赖仍应走第 2 步。
+
+---
+
+## 二十二、云函数崩溃可诊断化改造（v2.1.14）
+
+### 背景
+20:38 用户截图：访问受限页「具体原因」已正确显示中文（v2.1.13 生效），说明**前端代码侧无问题**；但云函数仍 `-504002 / 145` 崩溃。连续多轮都卡在「云端崩了却看不到细节」，需要把不可诊断的进程崩溃变成可读的结构化返回。
+
+### 根因（为什么 try/catch 兜不住）
+原 `apiAuth/index.js` 顶层直接执行：
+```js
+const cloud = require('wx-server-sdk');
+cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
+const db = cloud.database();
+const _ = db.command;
+```
+这四行在**模块加载阶段**执行，位于 `exports.main` 的 try/catch **之外**。一旦云端 `wx-server-sdk` 没装好或环境初始化失败，Node 进程直接 `145 code exit unexpected` 退出，云函数连一个返回值都没有，客户端只能拿到平台侧 `-504002`，日志全是 443。
+
+### 改动
+| 文件 | 内容 |
+|---|---|
+| `cloudfunctions/apiAuth/index.js` | 顶层改为 `let cloud, db, _;` + `ensureCloud()`（幂等，内部 require/init/database/command）；`exports.main` 的 `try` 内**首先**调用 `ensureCloud()`，再取 `cloud.getWXContext()`。依赖缺失/初始化异常会落入既有 catch，返回 `{ok:false, code:'ERROR', message:"Cannot find module 'wx-server-sdk'"}` |
+| `utils/api.js` | `!r.ok` 分支增加 `if (r && r.message && e.code !== 'NO_PERMISSION') e.detail = r.message;`，把云端返回的具体 message 透传到 noauth 页「具体原因」；NO_PERMISSION 仍用页面自带的 whitelist 指引 |
+
+正常逻辑完全不变：Node 的 `require` 有模块缓存，`ensureCloud()` 每次调用只做一次布尔判断，开销可忽略；白名单校验仍先于 switch，安全模型不变。
+
+### 部署后的判定（一次部署即可看清根因）
+1. 云开发控制台先「新建云函数」`apiAuth`（若已删），再「上传并部署：云端安装依赖」。
+2. 云端测试 `{"action":"checkAuth"}`：
+   - `{ok:false, code:'ERROR', message:"Cannot find module 'wx-server-sdk'"}` → **依赖没装**，重新用「云端安装依赖」部署，或检查 Node 运行时版本与 `~2.6.3` 的兼容性；
+   - 其他 `ERROR` message → 按 message 直接定位（环境 init 失败等）；
+   - `{ok:false, code:'NO_PERMISSION', openid:'...'}` 或 `{ok:true,...}` → **函数活了**，回到白名单层。
+3. 小程序重新编译，页面「具体原因」会显示云端 message 而非笼统的「云函数连接失败」。
+
+### 自检
+- 14/14 通过：vm 加载完整云函数并注入「依赖缺失」与「正常 SDK」两种 mock，验证依赖缺失返回结构化 ERROR 且 message 含 `Cannot find module`、getMyOpenid 免鉴权返回、白名单未命中返回 NO_PERMISSION 且带 openid、已授权时 checkAuth 正常、未知 action 走 BAD_ACTION；静态核对 ensureCloud 位置、catch 结构与 detail 透传；4 个 JS 语法检查通过。
