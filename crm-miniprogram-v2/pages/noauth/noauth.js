@@ -41,13 +41,15 @@ Page({
     errorMsg: '',
     diagTip: '',
     diagLevel: '',
+    cloudBuild: '',
   },
 
   onLoad(options) {
     const code = decode(options.code);
     const detail = decode(options.detail);
     const openid = decode(options.openid);
-    this.setData({ openid });
+    const build = decode(options.build);
+    this.setData({ openid, cloudBuild: build });
     // 有 code 就展示诊断指引（即使是 NO_PERMISSION，也给出 whitelist 的具体操作），
     // 有 openid 时再覆盖回身份标识文本，避免显示「获取失败」。
     if (code) this.applyDiag(code, detail);
@@ -61,6 +63,7 @@ Page({
           if (r && r.openid) {
             this.setData({
               openid: r.openid, openidText: r.openid,
+              cloudBuild: r.build || this.data.cloudBuild,
               errorCode: '', errorMsg: '', diagTip: '', diagLevel: '',
             });
           } else {

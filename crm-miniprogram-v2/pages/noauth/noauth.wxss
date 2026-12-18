@@ -83,6 +83,14 @@
   margin-top: 8rpx;
 }
 
+.build-tip {
+  font-size: 22rpx;
+  color: #6b7280;
+  text-align: center;
+  margin-top: 16rpx;
+}
+.build-tip-warn { color: #ef4444; }
+
 .foot {
   font-size: 22rpx;
   color: #9ca3af;

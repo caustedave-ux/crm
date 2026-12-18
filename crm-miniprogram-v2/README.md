@@ -89,6 +89,7 @@ tools/cloud-import/           【本地真实数据】导出结果 —— gitign
 
 ## 七、版本
 
+- v2.1.15 — 云函数顶部补 WritableStream/ReadableStream 兜底（根治 sax 2.x 在云端 Node 缺 Web Streams 导致的 145 崩溃）；加 CF_BUILD 版本标记，诊断页显示云端版本，部署是否生效一眼可见
 - v2.1.14 — 云函数改为请求内延迟初始化，依赖缺失/初始化失败返回结构化错误而非进程 145 崩溃；客户端透传云端 message 到诊断页
 - v2.1.13 — 修复「访问受限」页「具体原因」显示为 `%E4%BA%91...` URL 编码乱码（reLaunch 的参数不会自动还原）
 - v2.1.12 — 补充 `-504002 FUNCTIONS_EXECUTE_FAIL` 翻译（云函数执行崩溃 / 云端依赖未装），指向云函数日志

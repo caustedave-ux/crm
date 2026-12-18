@@ -67,6 +67,8 @@ async function call(action, params) {
     // 云端函数已能正常返回（不再是进程崩溃）时，把它的具体 message 透传到诊断页。
     // NO_PERMISSION 用页面自带的 whitelist 指引，不覆盖。
     if (r && r.message && e.code !== 'NO_PERMISSION') e.detail = r.message;
+    // 云端 build 标记：诊断页据此确认是否跑到最新部署版本。
+    if (r && r.build) e.build = r.build;
 
     // 未授权：跳转无权限页（带 openid，便于申请加入白名单）。
     // 用全局标记防止多个并发请求重复跳转。
@@ -82,6 +84,7 @@ async function call(action, params) {
         if (e.openid) qs.push('openid=' + encodeURIComponent(e.openid));
         qs.push('code=' + encodeURIComponent(e.code || 'NO_PERMISSION'));
         if (e.detail) qs.push('detail=' + encodeURIComponent(String(e.detail).slice(0, 160)));
+        if (e.build) qs.push('build=' + encodeURIComponent(e.build));
         const url = '/pages/noauth/noauth?' + qs.join('&');
         wx.reLaunch({ url, complete: () => { redirecting = false; } });
       }

@@ -9,6 +9,35 @@
 // 环境初始化失败，进程会在模块加载阶段直接 145 退出，exports.main 的 try/catch 兜不住，
 // 客户端只看到 -504002 / functions execute fail，拿不到任何具体原因。
 // 改为在 main 的 try 内调用后，这类故障会变成结构化错误返回，便于一次定位。
+
+// ===== 云端运行时兼容兜底（关键）=====
+// 微信云函数默认 Node 运行时没有 Web Streams 全局（WritableStream / ReadableStream）。
+// 间接依赖 sax 2.x 在模块加载时执行 `class SAXStream extends WritableStream`，
+// 一旦云端装到该版本，进程启动即崩溃，报 -504002 / 145 / "WritableStream is not defined"。
+// 本网关不真正使用流式写入 API，这里补一个最小占位实现，保证任何依赖版本都能加载。
+// 放在最顶部、require('wx-server-sdk') 之前执行，确保覆盖整条依赖链。
+if (typeof globalThis.WritableStream === 'undefined') {
+  globalThis.WritableStream = class WritableStream {
+    constructor() {}
+    write() { return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+    abort() { return Promise.resolve(); }
+    get locked() { return false; }
+    getWriter() {
+      return {
+        write() { return Promise.resolve(); },
+        close() { return Promise.resolve(); },
+        abort() { return Promise.resolve(); },
+        releaseLock() {},
+      };
+    }
+  };
+}
+if (typeof globalThis.ReadableStream === 'undefined') {
+  globalThis.ReadableStream = class ReadableStream { constructor() {} };
+}
+
+const CF_BUILD = '20261218c'; // 版本标记：确认云端是否跑到本版本
 let cloud, db, _;
 function ensureCloud() {
   if (db) return true;
@@ -689,8 +718,9 @@ exports.main = async (event) => {
     const openid = wxCtx.OPENID || '';
 
     // 唯一免鉴权：拿自己的 openid（不含任何业务数据）
+    // build 字段用于确认云端是否跑到本版本（v2.1.15 兼容兜底）。
     if (action === 'getMyOpenid') {
-      return { ok: true, openid };
+      return { ok: true, openid, build: CF_BUILD };
     }
 
     const member = await checkMember(openid);
@@ -788,6 +818,11 @@ exports.main = async (event) => {
     }
   } catch (err) {
     console.error('[apiAuth]', action, err);
-    return { ok: false, code: 'ERROR', message: (err && err.message) || '服务异常' };
+    return {
+      ok: false,
+      code: 'ERROR',
+      build: CF_BUILD,
+      message: ((err && err.message) || '服务异常') + '（build ' + CF_BUILD + '）',
+    };
   }
 };

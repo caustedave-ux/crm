@@ -23,6 +23,8 @@
     <view class="section-title">你的身份标识</view>
     <view class="openid-box {{openid ? '' : 'openid-box-error'}}">{{openidText}}</view>
     <button class="btn" bindtap="copyOpenid">复制 openid</button>
+    <view class="build-tip" wx:if="{{cloudBuild}}">云端版本：{{cloudBuild}}</view>
+    <view class="build-tip build-tip-warn" wx:elif="{{diagLevel === 'cloud'}}">云端版本：未返回（说明仍是旧版云函数，请重新部署）</view>
   </view>
 
   <view class="card diag-card" wx:if="{{diagTip && diagLevel !== 'cloud'}}">

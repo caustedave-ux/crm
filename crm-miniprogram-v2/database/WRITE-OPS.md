@@ -668,3 +668,22 @@ Your current request size 29881251B exceeds the maximum allowed limit 104857600B
 - 或「上传并部署：所有文件」——用本地已装好的 node_modules（69M，解压体积，压缩后约 20-30M，需实测是否触发上次的大小限制）。
 
 **待确认**：云端 Node 运行时版本（云开发控制台 → 云函数 → 配置）。若是 Node 18+，sax 2.0.0 本可用，但锁 1.4.1 同样兼容，无损。
+
+---
+
+## 二十三、WritableStream 兜底 + 版本标记（2026-12-18，v2.1.15）
+
+用户部署后诊断页仍显示「具体原因：WritableStream is not defined」——说明云端仍跑着含 sax 2.x 的旧代码，上一节「锁 sax 1.4.1」未生效（云端 npm install 未解析到新 lock，或部署未成功）。**不再依赖依赖版本，改为入口兜底，无论装成哪版都不崩。**
+
+### 改动
+- `cloudfunctions/apiAuth/index.js` 顶部（`require('wx-server-sdk')` 之前）补 `globalThis.WritableStream` / `ReadableStream` 最小占位实现：sax 2.x 的 `class SAXStream extends WritableStream` 在云端 Node 无需真实流能力，占位类即可让依赖模块加载通过。本网关不真正使用流式写入。
+- 加 `CF_BUILD = '20261218c'`：`getMyOpenid` 与 catch 的 ERROR 返回都带 `build` 字段；catch 的 message 末尾附「（build 20261218c）」。
+- `utils/api.js`：`!r.ok` 分支把 `r.build` 挂到 `e.build`；两处跳转 noauth 的 URL 加 `build` 参数。
+- `noauth.js`/`wxml`/`wxss`：data 加 `cloudBuild`，onLoad 从 options 与 getMyOpenid 结果两处读取，身份卡片显示「云端版本：xxx」；云函数未就绪且无 build 时红字提示「仍是旧版云函数，请重新部署」。
+
+### 如何判断部署是否生效（核心）
+- 诊断页/云端测试看到 **build 20261218c** → 新代码已运行；若此时仍报 WritableStream，说明兜底也被绕过（极罕见），需查云函数实际入口文件。
+- 看不到 build → **部署没成功**，重新右键 `apiAuth` →「上传并部署：云端安装依赖」，等状态正常后重试。
+
+### 自检
+- 18/18 通过：静态结构（兜底位置/CF_BUILD/build 透传/WXML 展示）；**用 vm 构造无 Web Streams 全局的沙箱**加载云函数，验证模块不崩、兜底注入成功、依赖缺失转化为带 build 的结构化 ERROR 而非进程崩溃；真实 SDK 下 getMyOpenid 正常且带 build。4 个 JS 语法检查通过，`config.local.js` 未改动。
