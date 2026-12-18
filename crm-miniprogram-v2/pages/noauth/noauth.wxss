@@ -57,6 +57,14 @@
   margin-bottom: 20rpx;
 }
 
+.openid-box-error { color: #b45309; background: #fffbeb; }
+
+.diag-card { border-left: 6rpx solid #f59e0b; }
+.diag-msg {
+  font-size: 28rpx; font-weight: 600; color: #b45309; margin-bottom: 12rpx;
+}
+.diag-tip { font-size: 25rpx; color: #4b5563; line-height: 1.75; }
+
 .btn {
   font-size: 28rpx;
   color: #2f6bff;

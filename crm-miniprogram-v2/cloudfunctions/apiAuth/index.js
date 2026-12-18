@@ -29,8 +29,15 @@ function daysAfter(n) {
   return dateStr(d);
 }
 
-function deny(message) {
-  return { ok: false, code: 'NO_PERMISSION', message: message || '无访问权限，请联系管理员' };
+// 带上调用者本人的 openid：不泄露任何他人信息，但让客户端一次调用即可在
+// 「访问受限」页显示身份标识，不必再单独调一次 getMyOpenid（云函数异常时那次调用也会失败）。
+function deny(message, openid) {
+  return {
+    ok: false,
+    code: 'NO_PERMISSION',
+    message: message || '无访问权限，请联系管理员',
+    openid: openid || '',
+  };
 }
 
 // 校验白名单。whitelist 集合文档：{ _id: openid, openid, name, role, enabled }
@@ -676,7 +683,7 @@ exports.main = async (event) => {
 
     const member = await checkMember(openid);
     if (!member) {
-      return deny();
+      return deny(undefined, openid);
     }
 
     switch (action) {

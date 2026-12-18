@@ -5,7 +5,14 @@
     <view class="desc">本系统为内部使用，数据仅对授权人员开放。你的身份暂未在授权名单中。</view>
   </view>
 
-  <view class="card">
+  <!-- 云函数未就绪时，把「加白名单」步骤换成故障排查指引，避免误导 -->
+  <view class="card diag-card" wx:if="{{diagLevel === 'cloud'}}">
+    <view class="section-title">当前问题：云函数未就绪</view>
+    <view class="diag-msg">{{errorMsg}}</view>
+    <view class="diag-tip">{{diagTip}}</view>
+  </view>
+
+  <view class="card" wx:else>
     <view class="section-title">如何获得访问权限</view>
     <view class="step">1. 复制下方你的身份标识（openid）</view>
     <view class="step">2. 发送给系统管理员</view>
@@ -14,8 +21,14 @@
 
   <view class="card">
     <view class="section-title">你的身份标识</view>
-    <view class="openid-box">{{openid || '获取中…'}}</view>
+    <view class="openid-box {{openid ? '' : 'openid-box-error'}}">{{openidText}}</view>
     <button class="btn" bindtap="copyOpenid">复制 openid</button>
+  </view>
+
+  <view class="card diag-card" wx:if="{{diagTip && diagLevel !== 'cloud'}}">
+    <view class="section-title">诊断信息</view>
+    <view class="diag-msg">{{errorMsg}}</view>
+    <view class="diag-tip">{{diagTip}}</view>
   </view>
 
   <button class="btn-primary" bindtap="retry" loading="{{loading}}">我已获授权，重新进入</button>

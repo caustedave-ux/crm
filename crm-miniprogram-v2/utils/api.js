@@ -45,7 +45,10 @@ async function call(action, params) {
       }
       if (!redirecting) {
         redirecting = true;
-        const url = '/pages/noauth/noauth' + (e.openid ? '?openid=' + encodeURIComponent(e.openid) : '');
+        const qs = [];
+        if (e.openid) qs.push('openid=' + encodeURIComponent(e.openid));
+        qs.push('code=' + encodeURIComponent(e.code || 'NO_PERMISSION'));
+        const url = '/pages/noauth/noauth?' + qs.join('&');
         wx.reLaunch({ url, complete: () => { redirecting = false; } });
       }
     }

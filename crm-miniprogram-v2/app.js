@@ -43,8 +43,10 @@ App({
         this.globalData.authState = 'denied';
         this.globalData.openid = err.openid || '';
         console.warn('[App] 未授权或鉴权失败', err && err.code);
-        const url = '/pages/noauth/noauth' + (err.openid ? '?openid=' + encodeURIComponent(err.openid) : '');
-        wx.reLaunch({ url });
+        const qs = [];
+        if (err.openid) qs.push('openid=' + encodeURIComponent(err.openid));
+        qs.push('code=' + encodeURIComponent((err && err.code) || 'NETWORK'));
+        wx.reLaunch({ url: '/pages/noauth/noauth?' + qs.join('&') });
       });
   },
 

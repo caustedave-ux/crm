@@ -431,3 +431,32 @@
 
 ### 自检
 - 27/27 通过：旧结构映射与旧字段剥离、装箱/单价合计口径、新结构保存往返、行备注与装箱数保留、`itemsPreview` 摘要、列表 thumb 生成与换链、云函数数值转换/旧字段丢弃/空行过滤/50 行上限/非法入参降级、三个页面 WXML 字段引用核对；配置文件未被改写。
+
+---
+
+## 十八、「访问受限」页诊断增强（v2.1.10）
+
+### 现象与根因
+用户真机截图：访问受限页「你的身份标识」一直显示「获取中…」，点「我已获授权，重新进入」提示「仍未授权，请联系管理员」。
+
+**判断要点**：`getMyOpenid` 是唯一免鉴权 action，若只是 openid 没进 `whitelist`，它本该正常返回并显示一串 openid；卡在「获取中…」说明连这次调用都没通，即 **apiAuth 云函数未部署 / 部署失败 / 云环境不可用**，而不一定是白名单问题。
+
+代码层面的两个掩盖因素：
+- `noauth.js` 的 `api.getMyOpenid().catch(() => {})` 静默吞掉失败，页面永远停在「获取中…」。
+- `retry()` 的 catch 无论 `NO_PERMISSION` 还是 `NETWORK`/`ERROR` 都提示「仍未授权，请联系管理员」。
+
+### 改动
+| 文件 | 内容 |
+|---|---|
+| `app.js` / `utils/api.js` | 跳转 noauth 时把错误 `code` 一并作为 query 传入（原来只传 openid） |
+| `pages/noauth/noauth.js` | 新增 `diag(code)`：`NO_PERMISSION` → auth（whitelist 加记录的具体操作）；`NETWORK`/`ERROR`/`BAD_ACTION`/`EMPTY_OPENID` → cloud（云函数部署 + CLOUD_ENV 核对指引）；`getMyOpenid` 失败不再静默，改显示「获取失败：<原因>」；`retry()` toast 按 code 分流 |
+| `pages/noauth/noauth.wxml` / `.wxss` | cloud 级别时把「如何获得访问权限」卡片换成「当前问题：云函数未就绪」；身份标识框改用 `openidText`；另加通用「诊断信息」卡片 |
+| `cloudfunctions/apiAuth/index.js` | `deny(message, openid)` 返回本人 openid；`if (!member) return deny(undefined, openid)`。客户端 `call()` 已会把 `r.openid` 挂到错误对象，因此未授权时**一次调用**即可显示身份标识，不依赖第二次 `getMyOpenid`。openid 属调用者本人，不泄露任何他人信息 |
+
+### 云端一次性配置
+- **重新部署 apiAuth**（deny 已改；同时覆盖前面累积的询价/单据改动）。
+- 前端重新编译 / 上传体验版、后台「选为体验版」。
+- 排查顺序：① 云开发 → 云函数确认 apiAuth 已「上传并部署：云端安装依赖」；② `utils/config.local.js` 的 `CLOUD_ENV` 与小程序所属环境一致；③ 若页面显示的是 openid 字符串（auth 级别），才是把该 openid 加入 `whitelist` 集合；④ 团队成员还需在微信后台加入**体验成员**（微信号，非 openid）。
+
+### 自检
+- 25/25 通过：带 openid 参数直接显示、NO_PERMISSION 诊断与 whitelist 指引、getMyOpenid 成功回填并清空诊断、网络失败不再卡「获取中…」、cloud 级别部署指引、空 openid 归类、retry 两种 toast 分流、loading 复位、复制失败提示原因、云函数 deny 带 openid 与降级、跳转链路带 code、WXML 三个渲染分支；5 个 JS 语法检查通过。
