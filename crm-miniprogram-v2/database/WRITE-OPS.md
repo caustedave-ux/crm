@@ -607,3 +607,33 @@ const _ = db.command;
 
 ### 自检
 - 14/14 通过：vm 加载完整云函数并注入「依赖缺失」与「正常 SDK」两种 mock，验证依赖缺失返回结构化 ERROR 且 message 含 `Cannot find module`、getMyOpenid 免鉴权返回、白名单未命中返回 NO_PERMISSION 且带 openid、已授权时 checkAuth 正常、未知 action 走 BAD_ACTION；静态核对 ensureCloud 位置、catch 结构与 detail 透传；4 个 JS 语法检查通过。
+
+---
+
+## 二十二、根治云端依赖：本地装好 node_modules + 上传全部文件（2026-12-18）
+
+前 21 节都在「让错误可见」，但云端反复卡在 Updating / 依赖装不上。本节给出**绕开云端 npm install 的根治方案**。
+
+### 关键环境变化
+- 之前本机 npm registry、git push 都不通，判定「本地装依赖」不可行；
+- 当前环境变量代理变为 `http://127.0.0.1:64602`（旧 53114/7897 TLS 握手失败），**该代理下 registry.npmmirror.com 与 registry.npmjs.org 均返回 200**；
+- git push 也通过该代理成功同步（`aca91d4..c235162`）。
+
+### 已执行（本地）
+```
+cd cloudfunctions/apiAuth
+HTTPS_PROXY=http://127.0.0.1:64602 HTTP_PROXY=http://127.0.0.1:64602 \
+  npm install --registry=https://registry.npmmirror.com --no-audit --no-fund
+```
+- 结果：`added 143 packages`，`node_modules/wx-server-sdk` 版本 `2.6.3`，与 `package.json` 的 `~2.6.3` 一致；`package-lock.json` 已生成；
+- `node_modules` 被根 `.gitignore` 第 2 行忽略，不会提交 git；云函数目录不计入小程序主包体积；
+- **真实 SDK 验证**：本地直接 `require('./index.js')` 并调用 `main({action:'getMyOpenid'})` 返回 `{"ok":true,"openid":""}`，证明延迟初始化改造在真 SDK 下正常，代码本身无 145 崩溃。
+
+### 部署方式（用户操作，二选一）
+1. **推荐·根治**：右键 `cloudfunctions/apiAuth` →「上传并部署：**所有文件**」（菜单措辞以开发者工具当前版本为准，部分版本叫「上传并部署：云端安装依赖（同时上传 node_modules）」或直接选包含 node_modules 的那项）。这样云端直接用已装好的依赖，不再跑 npm install，从根本上避开卡死环节。**前提**：云端函数需先存在（若之前删除了，先在云开发控制台「新建云函数」`apiAuth`）。
+2. **备选**：若菜单无「所有文件」选项，仍用「云端安装依赖」，但现在网络已通，大概率能成功；失败则回到方案 1。
+
+### 验证
+- 云函数「云端测试」传 `{"action":"getMyOpenid"}`，返回 `{"ok":true,"openid":"..."}` 即函数活了；
+- 再传 `{"action":"checkAuth"}`：`{ok:false,code:'NO_PERMISSION',openid:'...'}` 表示函数正常、只差把 openid 加入 whitelist；`{ok:true,...}` 表示已在白名单；
+- 小程序重新编译，若显示一串 openid → 进入白名单层，把该 openid 加入 whitelist 集合（`_id`/`openid` 均填该值，`enabled` 不为 false）。
