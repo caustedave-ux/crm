@@ -555,3 +555,19 @@ errMsg: 145 code exit unexpected ... FUNCTIONS_EXECUTE_FAIL
 
 ### 自检
 - 10/10 通过：用截图里的乱码串复刻验证中文还原、无残留 `%XX`、非法编码不崩、openid/code 解码后原样、无 detail 时不追加、两处 `encodeURIComponent` 与 `decode` 函数仍存在；4 个 JS 语法检查通过。
+
+### 补充：删除卡死函数后重建的顺序坑（20:34 实战）
+删除 `apiAuth` 后直接点「上传并部署：云端安装依赖」会报：
+```
+ResourceNotFound.Function
+[code=ResourceNotFound.Function,msg=未找到指定的Function，请创建后再试]
+[action=UpdateFunctionCode region=ap-shanghai namespace=cloud1-d8gwq7iie669c331c]
+```
+原因：开发者工具的「上传并部署」对本地已有目录走的是 **`UpdateFunctionCode`（更新代码）**，不会自动 `CreateFunction`；函数被删后云端无此对象，更新自然失败。**这个报错是进展而非退步**——说明 Updating 悬挂状态已解除。
+
+正确顺序：
+1. 云开发控制台 → 云函数 →「**新建云函数**」，函数名必须精确填 `apiAuth`，创建方式选空白函数 / Node.js 运行时（与 `wx-server-sdk ~2.6.3` 兼容）；**不要在开发者工具 `cloudfunctions` 目录上「新建 Node.js 云函数」，本地已有同名目录会冲突**。
+2. 云端创建成功后，再在开发者工具右键 `cloudfunctions/apiAuth` →「上传并部署：云端安装依赖」，此时 `UpdateFunctionCode` 能找到目标。
+3. 等 1–3 分钟云端装完依赖 → 云端测试 `{"action":"checkAuth"}` → 回小程序重新编译。
+
+> 另注：本机 `npm view wx-server-sdk` 直连 registry 也失败（代理错误，约 2.5 分钟超时），故「本地 npm install 后用『上传并部署：所有文件』绕过云端装依赖」这条备选在本机不可行，云端安装依赖仍应走第 2 步。
