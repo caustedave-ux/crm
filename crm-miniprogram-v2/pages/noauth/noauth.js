@@ -38,10 +38,11 @@ Page({
 
   onLoad(options) {
     const code = options.code || '';
+    const detail = options.detail || '';
     this.setData({ openid: options.openid || '' });
     // 有 code 就展示诊断指引（即使是 NO_PERMISSION，也给出 whitelist 的具体操作），
     // 有 openid 时再覆盖回身份标识文本，避免显示「获取失败」。
-    if (code) this.applyDiag(code);
+    if (code) this.applyDiag(code, detail);
     if (options.openid) this.setData({ openidText: options.openid });
 
     // 无 openid 参数时主动拿一次（免鉴权 action）。
@@ -58,16 +59,17 @@ Page({
             this.applyDiag('EMPTY_OPENID');
           }
         })
-        .catch((err) => this.applyDiag((err && err.code) || 'NETWORK'));
+        .catch((err) => this.applyDiag((err && err.code) || 'NETWORK', err && err.detail));
     }
   },
 
-  applyDiag(code) {
+  applyDiag(code, detail) {
     const d = diag(code);
+    const tip = d.tip + (detail ? '\n\n具体原因：' + detail : '');
     this.setData({
       errorCode: code,
       errorMsg: d.msg,
-      diagTip: d.tip,
+      diagTip: tip,
       diagLevel: d.level,
       openidText: this.data.openid || ('获取失败：' + d.msg),
     });
@@ -98,7 +100,7 @@ Page({
       })
       .catch((err) => {
         const code = (err && err.code) || 'NETWORK';
-        self.applyDiag(code);
+        self.applyDiag(code, err && err.detail);
         self.setData({ loading: false });
         const title = code === 'NO_PERMISSION'
           ? '仍未授权，请联系管理员'

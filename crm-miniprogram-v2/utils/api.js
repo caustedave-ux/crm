@@ -16,6 +16,28 @@ function useMock() { return config.USE_MOCK; }
 // 无权限跳转防抖标记
 let redirecting = false;
 
+// wx.cloud.callFunction 抛异常时，把微信原始错误翻译成能直接行动的原因。
+// 之前只抛「网络异常，请稍后重试」，把「云函数没部署」和「代理/环境错误」混在一起，无法排查。
+function describeCallError(err) {
+  const raw = [err && err.errMsg, err && err.message, err && err.errCode, err && err.code]
+    .filter((v) => v !== undefined && v !== null && v !== '')
+    .join(' | ');
+  const s = String(raw);
+  if (/FunctionName|function.*not.*found|不存在|未部署|-501000|cloudfunction/i.test(s)) {
+    return '云函数 apiAuth 在云端不存在（未部署或部署失败）';
+  }
+  if (/env|环境|Env|-501001|invalid.*env/i.test(s)) {
+    return '云环境 ID 不正确或云开发未开通';
+  }
+  if (/timeout|ETIMEDOUT|ESOCKETTIMEDOUT|超时/i.test(s)) {
+    return '调用超时，多为网络代理或云函数冷启动超时';
+  }
+  if (/ECONNREFUSED|ENOTFOUND|ECONNRESET|connect|502|网络|network/i.test(s)) {
+    return '网络连接失败，多为开发者工具代理设置异常';
+  }
+  return raw ? '微信原始错误：' + raw : '微信未返回错误详情';
+}
+
 // 统一云函数调用：鉴权失败抛出带 code 的错误，供上层统一处理
 async function call(action, params) {
   let res;
@@ -25,8 +47,12 @@ async function call(action, params) {
       data: Object.assign({ action }, params || {}),
     });
   } catch (err) {
+    // 原始错误打到控制台，便于在开发者工具里一眼看到真实原因
+    console.error('[apiAuth] callFunction 失败', action, err);
     const e = new Error('网络异常，请稍后重试');
     e.code = 'NETWORK';
+    e.raw = err;
+    e.detail = describeCallError(err);
     throw e;
   }
   const r = res && res.result;
@@ -48,6 +74,7 @@ async function call(action, params) {
         const qs = [];
         if (e.openid) qs.push('openid=' + encodeURIComponent(e.openid));
         qs.push('code=' + encodeURIComponent(e.code || 'NO_PERMISSION'));
+        if (e.detail) qs.push('detail=' + encodeURIComponent(String(e.detail).slice(0, 160)));
         const url = '/pages/noauth/noauth?' + qs.join('&');
         wx.reLaunch({ url, complete: () => { redirecting = false; } });
       }

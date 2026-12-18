@@ -63,7 +63,7 @@
 .diag-msg {
   font-size: 28rpx; font-weight: 600; color: #b45309; margin-bottom: 12rpx;
 }
-.diag-tip { font-size: 25rpx; color: #4b5563; line-height: 1.75; }
+.diag-tip { font-size: 25rpx; color: #4b5563; line-height: 1.75; white-space: pre-wrap; }
 
 .btn {
   font-size: 28rpx;

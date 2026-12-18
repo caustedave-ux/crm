@@ -46,6 +46,7 @@ App({
         const qs = [];
         if (err.openid) qs.push('openid=' + encodeURIComponent(err.openid));
         qs.push('code=' + encodeURIComponent((err && err.code) || 'NETWORK'));
+        if (err && err.detail) qs.push('detail=' + encodeURIComponent(String(err.detail).slice(0, 160)));
         wx.reLaunch({ url: '/pages/noauth/noauth?' + qs.join('&') });
       });
   },

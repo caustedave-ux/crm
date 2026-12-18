@@ -460,3 +460,42 @@
 
 ### 自检
 - 25/25 通过：带 openid 参数直接显示、NO_PERMISSION 诊断与 whitelist 指引、getMyOpenid 成功回填并清空诊断、网络失败不再卡「获取中…」、cloud 级别部署指引、空 openid 归类、retry 两种 toast 分流、loading 复位、复制失败提示原因、云函数 deny 带 openid 与降级、跳转链路带 code、WXML 三个渲染分支；5 个 JS 语法检查通过。
+
+---
+
+## 十九、云函数错误原因可见化（v2.1.11）
+
+### 现象
+开发者工具控制台：
+```
+[App] 未授权或鉴权失败 NETWORK                        app.js:45
+[api.getOverview] Error: 网络异常，请稍后重试         api.js:196
+    at api.js:28
+[dashboard] Error: 网络异常，请稍后重试              dashboard.js:39
+    at fail (api.js:65)
+```
+
+`api.js:28` 即 `call()` 里 `wx.cloud.callFunction` 的 catch。这**坐实了请求没到云函数**：若请求到达，云函数会返回 `{ok:false, code:'NO_PERMISSION'}`（或业务数据），而不是客户端抛 `NETWORK` 异常。因此与 `whitelist` 集合内容无关。
+
+### 根因（信息缺失）
+原 `call()` 的 catch 把微信原始 `err` 整个丢掉，只抛 `new Error('网络异常，请稍后重试')` + `code='NETWORK'`，导致三种完全不同的故障显示同一句话：
+1. 云函数 `apiAuth` 未部署 / 部署失败；
+2. `CLOUD_ENV` 填错、云开发未开通或环境不属于当前 AppID；
+3. 开发者工具代理异常（`ECONNREFUSED` / 502 / 超时，本项目此前多次遇到）。
+
+### 改动（纯前端，不需要部署云函数）
+| 位置 | 内容 |
+|---|---|
+| `utils/api.js` | catch 里 `console.error('[apiAuth] callFunction 失败', action, err)` 打印原始错误；新增 `describeCallError(err)`，按 `errMsg`/`message`/`errCode` 匹配关键串翻译为中文原因；错误对象挂 `e.raw`（原始 err）与 `e.detail`（中文原因） |
+| 翻译规则 | `FunctionName`/`not found`/`-501000` → 「云函数 apiAuth 在云端不存在（未部署或部署失败）」；`env`/`-501001` → 「云环境 ID 不正确或云开发未开通」；`timeout`/`ETIMEDOUT` → 「调用超时，多为网络代理或云函数冷启动超时」；`ECONNREFUSED`/`ENOTFOUND`/`502` → 「网络连接失败，多为开发者工具代理设置异常」；兜底显示微信原始错误文本 |
+| `app.js` / `api.js` 跳转 | noauth URL 追加 `detail=`（encode 后截断 160 字） |
+| `pages/noauth/*` | `applyDiag(code, detail)` 把具体原因追加到诊断文案；`onLoad`、`retry()` catch、`getMyOpenid` catch 三处均传 detail；`.diag-tip` 加 `white-space: pre-wrap` 支持换行 |
+
+### 排查顺序（拿到「具体原因」后）
+1. 具体原因提到**未部署 / 云函数不存在** → 云开发 → 云函数 → 右键 `apiAuth` →「上传并部署：云端安装依赖」。部署完可用云函数「云端测试」传 `{"action":"checkAuth"}` 验证。
+2. 提到**云环境 ID** → 核对 `utils/config.local.js` 的 `CLOUD_ENV` 与开发者工具云开发面板里的环境 ID；确认该环境属于当前 AppID、云开发已开通。
+3. 提到**代理 / 超时 / 连接拒绝** → 开发者工具「设置 → 代理设置」改为「不使用任何代理」（或系统代理），重启工具再试；本项目此前出现过失效代理端口 `7897` 导致云函数上传失败。
+4. 部署通了之后，若页面显示的是一串 openid（auth 级别），才是把该 openid 加入 `whitelist` 集合。
+
+### 自检
+- 20/20 通过：7 类错误翻译与空错误兜底、控制台打印与 `e.raw`/`e.detail`、两处跳转带 detail 与 160 字截断、onLoad detail 与 getMyOpenid 失败 detail 分别进入诊断文案、retry 失败展示具体原因、WXSS 换行；5 个 JS 语法检查通过。
