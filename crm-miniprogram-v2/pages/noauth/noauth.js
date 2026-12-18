@@ -1,5 +1,12 @@
 const api = require('../../utils/api');
 
+// 页面 query 里带的是 encodeURIComponent 后的值，微信 reLaunch 不会自动还原，
+// 直接显示会变成 %E4%BA%91... 乱码，导致诊断信息失去可读性。
+function decode(v) {
+  if (v === undefined || v === null || v === '') return '';
+  try { return decodeURIComponent(String(v)); } catch (e) { return String(v); }
+}
+
 // 把底层错误码翻译成用户能看懂的原因 + 处理建议。
 // 关键：区分「确实没加白名单」与「apiAuth 云函数没部署/调不通」，
 // 后者若只提示「联系管理员」会掩盖真正的故障。
@@ -37,17 +44,18 @@ Page({
   },
 
   onLoad(options) {
-    const code = options.code || '';
-    const detail = options.detail || '';
-    this.setData({ openid: options.openid || '' });
+    const code = decode(options.code);
+    const detail = decode(options.detail);
+    const openid = decode(options.openid);
+    this.setData({ openid });
     // 有 code 就展示诊断指引（即使是 NO_PERMISSION，也给出 whitelist 的具体操作），
     // 有 openid 时再覆盖回身份标识文本，避免显示「获取失败」。
     if (code) this.applyDiag(code, detail);
-    if (options.openid) this.setData({ openidText: options.openid });
+    if (openid) this.setData({ openidText: openid });
 
     // 无 openid 参数时主动拿一次（免鉴权 action）。
     // 失败不再静默吞掉，避免身份标识永远卡在「获取中…」。
-    if (!options.openid) {
+    if (!openid) {
       api.getMyOpenid()
         .then((r) => {
           if (r && r.openid) {

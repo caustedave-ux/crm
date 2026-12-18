@@ -530,3 +530,28 @@ errMsg: 145 code exit unexpected ... FUNCTIONS_EXECUTE_FAIL
 
 ### 自检
 - 7/7 通过：用用户控制台里的真实 errMsg 验证命中且指向云端日志、不被误判为「未部署」，以及未部署/环境/代理三类既有分支未被破坏；4 个 JS 语法检查通过。
+
+---
+
+## 二十一、诊断文案 URL 编码乱码修复 + 云端就绪判定（v2.1.13）
+
+### 现象
+用户截图同时显示三件事：
+1. 右侧开发者工具绿色提示「**上传云函数 apiAuth 成功**，上传包大小 8.8 KB，文件数量 2」；
+2. 左侧控制台仍报 `-504002 functions execute fail | 145 code exit unexpected`（时间 17:28，紧接上传之后）；
+3. 访问受限页「具体原因：」后面是 `%E4%BA%91%E5%87%BD%E6%95%B0apiAuth%E6%89%A7...` 乱码。
+
+### 乱码根因与修复
+`app.js` / `api.js` 跳转时用 `encodeURIComponent(detail)` 编码，但 `wx.reLaunch` 传给 `onLoad(options)` 的 query **不会自动还原**，因此中文诊断文案被原样渲染成 `%XX`。修复：`noauth.js` 新增 `decode(v)`（`decodeURIComponent` + try/catch 防非法 `%` 序列抛 `URIError`），`onLoad` 对 `code`/`detail`/`openid` 统一安全解码后再使用。**纯前端，无需部署云函数**。
+
+### 「上传成功 ≠ 云端就绪」
+上传提示只表示**本地代码包上传完成**（8.8 KB / 2 个文件即 `index.js` + `package.json`，说明没有 `node_modules`）。云端还要经历 Updating → 安装依赖 → 冷启动，通常需要几十秒到几分钟；这段时间调用仍会拿到 `-504002` / `443`，与上一轮的「Updating 状态拒绝上传」是同一部署周期的不同阶段。
+
+因此判定顺序应为：
+1. 等 1–3 分钟，到云开发控制台确认 `apiAuth` 状态不再「更新中」；
+2. 确认部署方式选的是「**上传并部署：云端安装依赖**」——只有 `index.js` + `package.json` 两个文件时，若选了「仅上传代码 / 不上传 node_modules」，云端不会有 `wx-server-sdk`，会持续 `145 code exit unexpected`；
+3. 云函数「云端测试」传 `{"action":"checkAuth"}`：返回 `{ok:true,...}` 或 `{ok:false,code:'NO_PERMISSION'}` 才算函数就绪（后者只是白名单下一层问题）；
+4. 云端测试通过后回小程序重新编译，若仍失败再看云函数日志（此时不会是 443 一片红）。
+
+### 自检
+- 10/10 通过：用截图里的乱码串复刻验证中文还原、无残留 `%XX`、非法编码不崩、openid/code 解码后原样、无 detail 时不追加、两处 `encodeURIComponent` 与 `decode` 函数仍存在；4 个 JS 语法检查通过。
