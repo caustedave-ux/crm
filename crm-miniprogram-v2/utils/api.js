@@ -23,6 +23,10 @@ function describeCallError(err) {
     .filter((v) => v !== undefined && v !== null && v !== '')
     .join(' | ');
   const s = String(raw);
+  // 云函数存在且已被调度，但进程异常退出（如 wx-server-sdk 云端依赖未装、顶层初始化崩溃）
+  if (/FUNCTIONS_EXECUTE_FAIL|-504002|code exit unexpected|exit unexpected|functions execute fail/i.test(s)) {
+    return '云函数 apiAuth 执行时异常退出（多为云端依赖未安装或部署中断），请到云开发控制台查看云函数日志';
+  }
   if (/FunctionName|function.*not.*found|不存在|未部署|-501000|cloudfunction/i.test(s)) {
     return '云函数 apiAuth 在云端不存在（未部署或部署失败）';
   }

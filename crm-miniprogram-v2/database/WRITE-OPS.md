@@ -499,3 +499,34 @@
 
 ### 自检
 - 20/20 通过：7 类错误翻译与空错误兜底、控制台打印与 `e.raw`/`e.detail`、两处跳转带 detail 与 160 字截断、onLoad detail 与 getMyOpenid 失败 detail 分别进入诊断文案、retry 失败展示具体原因、WXSS 换行；5 个 JS 语法检查通过。
+
+---
+
+## 二十、-504002 云函数执行崩溃的实战定位（v2.1.12）
+
+### 用户控制台真实报错
+```
+[apiAuth] callFunction 失败 checkAuth Error:
+cloud.callFunction:fail Error: errCode: -504002 functions execute fail |
+errMsg: 145 code exit unexpected ... FUNCTIONS_EXECUTE_FAIL
+(trace: start -> app show -> normal poll -> system error(...), abort)
+```
+
+### 含义与判断修正
+`-504002 FUNCTIONS_EXECUTE_FAIL` 表示**云函数存在且已被调度执行，但进程异常退出**（`145 code exit unexpected`），与「未部署」(`-501000`)、环境 ID 错误、代理失败都不同。因此第十九节里「请求没到云函数」的判断需要修正为：**请求到达了调度层，但函数进程没能正常跑完 `exports.main`**。
+
+项目档案记载 2026-12-15 真机验证通过（工作台能显示真实数据），说明 `apiAuth` 曾正常，故更可能是**最近一次部署中断/失败或云端依赖丢失**。
+
+本地 `cloudfunctions/apiAuth/` 只有 `index.js` + `package.json`（`wx-server-sdk ~2.6.3`），无 `node_modules`：必须选「**上传并部署：云端安装依赖**」。若选「仅上传代码」或云端 npm install 失败，`require('wx-server-sdk')` 在模块加载阶段即崩溃，不会被 `exports.main` 的 try/catch 捕获，正好表现为 145 退出。
+
+### 排查顺序（按命中率）
+1. **云开发控制台 → 云函数 → apiAuth → 日志**：找 `Cannot find module 'wx-server-sdk'` / 异常堆栈，一步定位。
+2. **重新「上传并部署：云端安装依赖」**，等状态变为已部署；不要用「仅上传代码」。部署前可把开发者工具代理设为「不使用任何代理」，避免 npm install 拉取失败。
+3. 检查云函数配置：Node 运行时版本与 `~2.6.3` 兼容、内存/超时不是极小值、环境未欠费或停用。
+4. 云函数「**云端测试**」传 `{"action":"checkAuth"}`，直接看返回与日志；成功后再回小程序重新编译。
+
+### 代码改动
+`utils/api.js` 的 `describeCallError()` 增加 `-504002` / `FUNCTIONS_EXECUTE_FAIL` / `code exit unexpected` / `functions execute fail` 分支，返回「云函数 apiAuth 执行时异常退出（多为云端依赖未安装或部署中断），请到云开发控制台查看云函数日志」，置于「未部署」分支之前避免误判。**纯前端，不需部署云函数**；云函数本身无需改动（模块加载期崩溃无法在函数内 try/catch 兜住）。
+
+### 自检
+- 7/7 通过：用用户控制台里的真实 errMsg 验证命中且指向云端日志、不被误判为「未部署」，以及未部署/环境/代理三类既有分支未被破坏；4 个 JS 语法检查通过。
