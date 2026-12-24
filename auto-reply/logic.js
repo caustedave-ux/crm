@@ -12,7 +12,38 @@ const FACEBOOK_INVITATIONS = {
   es: 'Puedes seguirnos en Facebook para ver nuestros nuevos diseños de herrajes para puertas.',
   ru: 'Подписывайтесь на нашу страницу в Facebook, чтобы увидеть новые модели дверной фурнитуры.',
   sw: 'Unaweza kufuata ukurasa wetu wa Facebook kuona miundo mipya ya vifaa vya milango.',
+  pt: 'Siga nossa página no Facebook para ver os novos modelos de ferragens para portas.',
 };
+
+/** WhatsApp 通用问候语识别（B 方案）：模板存 config.greetingTemplates 可改，
+ * 归一化后包含模板片段即命中。问候语是系统自动发的，不算人工接手。 */
+function normalizeGreetingText(text) {
+  return String(text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+function isGreetingMessage(text, templates) {
+  const s = normalizeGreetingText(text);
+  if (!s) return false;
+  const list = (templates && templates.length ? templates : ['Welcome to CAUSTE hardware']);
+  return list.some(t => {
+    const k = normalizeGreetingText(t);
+    return k.length >= 8 && s.includes(k);
+  });
+}
+
+/** 回复输出硬过滤：货币金额 / 非 Facebook 链接 / 电话号码命中即转人工，不自动发。
+ * Facebook 邀请链接（caustechina 主页）是唯一放行的链接。返回命中说明或空串。 */
+function outputViolation(text) {
+  const s = String(text || '');
+  if (!s) return '';
+  const withoutFb = s.replace(/https?:\/\/(?:www\.)?facebook\.com\/caustechina\/?/gi, '');
+  if (/https?:\/\/|www\.[a-z0-9-]+\.[a-z]{2,}|wa\.me\//i.test(withoutFb)) return '含非 Facebook 链接';
+  if (/(?:\$|USD|RMB|CNY|¥|€|£)\s*\d|\d+(?:\.\d+)?\s*(?:USD|dollars?|元|人民币)/i.test(s)) return '含货币金额';
+  if (/\+\d[\d\s-]{7,}\d/.test(s)) return '含电话号码';
+  return '';
+}
+
+/** 价格谈判词：已精准客户出现这类词时重新判定，不再永久免判定 */
+const PRICE_NEGOTIATION_RE = /discount|best price|cheaper|lower price|price too high|降价|优惠|便宜|太贵|打折|desconto|mais barato/i;
 
 function facebookInvitation(language) {
   const key = String(language || '').toLowerCase().split(/[-_]/)[0];
@@ -75,13 +106,13 @@ function humanReplied(lastMsg) {
   return !!(lastMsg && Number(lastMsg.from_me) === 1);
 }
 
-/** 敏感词命中：返回命中的词数组，未命中返回空数组 */
+/** 敏感词命中：返回命中的词数组，未命中返回空数组（大小写不敏感） */
 function isSensitive(text, words) {
-  const s = String(text || '');
+  const s = String(text || '').toLowerCase();
   const hit = [];
   for (const w of (words || [])) {
     const k = String(w || '').trim();
-    if (k && s.includes(k)) hit.push(k);
+    if (k && s.includes(k.toLowerCase())) hit.push(k);
   }
   return hit;
 }
@@ -243,7 +274,7 @@ function normalizeConfidence(raw) {
 
 const RISK_ALIASES = [
   ['complaint', /投诉|质量争议|质量不符|质量差|货不对板|描述不符|破损|缺陷|少发|错发|complain|complaint|quality\s*issue|defect|damaged|wrong\s*(item|product)|not\s*as\s*described|short\s*shipment/],
-  ['refund', /退款|退货|返款|refund|return|chargeback/],
+  ['refund', /退款|退货|返款|refund|return\s+(?:the|my|it|goods|products?|items?|order)|returning\s+(?:goods|products?)|chargeback/],
   ['lawyer', /律师|诉讼|法律|lawyer|legal action|lawsuit/],
   ['payment_dispute', /付款争议|拒付|payment\s*dispute/],
   ['abuse', /辱骂|骚扰|威胁|abuse|harass|threat/],
@@ -278,7 +309,8 @@ function strongSignalCount(signals) {
     (['explicit', 'inferred'].includes(String(s.importExperience || '')) ? 1 : 0);
 }
 
-const HARD_STOP_RE = /投诉|退款|退货|返款|律师|诉讼|拒付|辱骂|威胁|质量不符|质量差|货不对板|描述不符|破损|缺陷|少发|错发|complain|complaint|refund|return|chargeback|lawyer|lawsuit|payment\s*dispute|abuse|threat|defect|damaged|wrong\s*(item|product)|not\s*as\s*described|short\s*shipment/i;
+// return 必须带宾语才算退货（"I will return tomorrow" 是明天回来，不拦截）
+const HARD_STOP_RE = /投诉|退款|退货|返款|律师|诉讼|拒付|辱骂|威胁|质量不符|质量差|货不对板|描述不符|破损|缺陷|少发|错发|complain|complaint|refund|return\s+(?:the|my|it|goods|products?|items?|order)|returning\s+(?:goods|products?)|chargeback|lawyer|lawsuit|payment\s*dispute|abuse|threat|defect|damaged|wrong\s*(item|product)|not\s*as\s*described|short\s*shipment/i;
 
 /** 客户目的归一化：catalog 画册 / quote 报价 / stock 现货图 / other 其他 */
 function normalizePurpose(raw) {
@@ -393,7 +425,7 @@ function parseVerdict(text) {
 }
 
 module.exports = {
-  facebookInvitation, shouldCloseOffTopic,
+  facebookInvitation, shouldCloseOffTopic, isGreetingMessage, outputViolation, PRICE_NEGOTIATION_RE,
   phoneNumberRegion, hasBlockedQuestion, trimRepeatedGreeting,
   isPinned, humanReplied, isSensitive, isCoolingDown, quotaExceeded, chooseDecision,
   normalizePrecision, normalizePurpose, normalizeConfidence, normalizeRiskFlags, hasBlockingRisk, strongSignalCount, HARD_STOP_RE, decideQualification, isQualified, parseVerdict,

@@ -136,3 +136,24 @@ A：不会。按 `wa_messages.id` 游标 + `qualification` 状态双重记账，
 
 **Q：想退回 v1 简单模式？**
 A：`config.json` 里把 `qualify.enabled` 改成 `false`。
+
+## 2026-12-24 审计修复（2.0.25）
+
+- **不再丢消息**：冷却/额度/瞬时失败进 `pending_queue` 延迟队列到点重跑；客户回答自动追问免冷却；额度超限排队次日并强弹窗（每天一次）。
+- **问候语 B 方案**：WhatsApp 通用问候语模板存 `config.json` 的 `greetingTemplates`，我方首条命中模板不算人工接手，机器人照常发筛选句并建档进跟进。问候语文案改了同步改模板。
+- **不堵队**：失败计数退避（1/5 分钟），3 次进 `dead_letter` 死信表并强弹窗；AI 连续判定失败 5 次熔断 10 分钟。
+- **心跳告警**：worker 每轮写 `state.db` meta `heartbeat_at`；开关开但 Worker 未运行/心跳超 5 分钟，CRM 首页红色告警；开关每次变更写通知中心留痕（操作人+时间）。
+- **素材精选**：现货图默认最多 5 张，按产品 `positioning` 定位优先、最近更新兜底。
+- **限额**：300 批/200 客户/天，跟进最多占 30%。
+- **自动建档绑定**：挖到具体需求或判精准发素材时调 `/api/wa/auto-bind` 建档绑定（防重复，置顶/群聊拒绝）。
+- **其他**：非文字消息引导打字+建档；转人工超 24 小时未处理重复弹窗；回复输出过滤（金额/链接/电话转人工）；已精准超 30 天或价格谈判词重判；4 并发+单会话锁；每日汇总写 meta `daily_summary:日期`。
+- **安全**：`config.json` 含 `sessionCookie` 明文，只留在服务器本地，不要提交到公开仓库（仓库里的 config 应保持 cookie 为空）。
+
+## 进程守护（服务器部署建议）
+
+worker 由 CRM 页面开关拉起，但服务器重启/进程崩溃后不会自动恢复。建议二选一：
+
+- systemd：建 `crm-auto-reply.service`，`WorkingDirectory` 指向本目录，`ExecStart=/usr/bin/node worker.js`，`Restart=always`，`RestartSec=10`。注意开关关闭时不要用 systemd 强行拉起——关开关前先 `systemctl stop`，或只守护 CRM 主服务、worker 仍由页面开关管理。
+- PM2：`pm2 start worker.js --name crm-auto-reply --cwd <本目录>` 后 `pm2 save`，同样注意与页面开关的启停配合，避免关了又被拉起。
+
+无论哪种，首页心跳告警都是最后一道防线：看到红色告警先查开关状态和 `auto-reply.log`。

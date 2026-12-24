@@ -14,7 +14,8 @@ function emptyStats(status) {
     actions: {}, sentBatches: 0, customers: 0, messages: 0, files: 0, asks: 0, materialPackages: 0,
     skips: 0, holds: 0, unqualified: 0, errors: 0, dry: 0,
     qualified: 0, pending: 0, review: 0, done: 0, precisionHigh: 0, precisionUnknown: 0, precisionLow: 0,
-    recent: [], limits: { batches: 150, customers: 120, materials: 20, files: 300 },
+    recent: [], limits: { batches: 300, customers: 200, materials: 20, files: 300 },
+    pendingQueue: 0, deadLetters: 0, followups: 0, dailySummary: null,
   };
 }
 
@@ -68,6 +69,13 @@ function todayStats() {
       else if (row.precision === 'low') out.precisionLow += n;
       else out.precisionUnknown += n;
     }
+    try { out.pendingQueue = Number((db.prepare('SELECT COUNT(*) n FROM pending_queue').get() || {}).n) || 0; } catch (e) {}
+    try { out.deadLetters = Number((db.prepare("SELECT COUNT(*) n FROM dead_letter WHERE substr(at,1,10)=?").get(day) || {}).n) || 0; } catch (e) {}
+    try { out.followups = Number((db.prepare("SELECT COUNT(*) n FROM sent_log WHERE action='sent' AND reason LIKE '%followup:%' AND substr(at,1,10)=?").get(day) || {}).n) || 0; } catch (e) {}
+    try {
+      const ds = db.prepare("SELECT value FROM meta WHERE key=?").get('daily_summary:' + day);
+      if (ds) out.dailySummary = JSON.parse(ds.value);
+    } catch (e) {}
     out.recent = db.prepare(`SELECT chat_name, action, reason, draft, message_count, file_count, at
       FROM sent_log WHERE substr(at,1,10)=? ORDER BY id DESC LIMIT 10`).all(day);
   } catch (e) {

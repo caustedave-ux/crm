@@ -755,6 +755,14 @@ function registerRoutes(app, router) {
         }
       }
       await autoReplyControl.setEnabled(ctx.user.id, ctx.sessionToken, enabled);
+      // 开关变更留痕：谁、何时、开还是关，写进通知中心（2026-12-24 审计：开关被关无人知）
+      try {
+        run('INSERT INTO notifications(user_id,type,title,body,link,chat_key,is_read,created_at) VALUES(?,?,?,?,?,?,0,?)',
+          ctx.user.id, 'auto_reply_switch',
+          enabled ? '自动回复总开关已开启' : '自动回复总开关已关闭',
+          '操作人：' + (ctx.user.display_name || ctx.user.username || ('用户#' + ctx.user.id)) + '，时间：' + nowStr(),
+          '/dashboard', '', nowStr());
+      } catch (e) {}
       ok(ctx, enabled ? '自动回复已开启，后台 worker 正在运行' : '自动回复已关闭，后台 worker 已停止', waBack(ctx));
     } catch (e) {
       fail(ctx, '自动回复开关操作失败：' + e.message, waBack(ctx));
@@ -1228,6 +1236,38 @@ function registerRoutes(app, router) {
     const r = run('INSERT INTO notifications(user_id,type,title,body,link,chat_key,is_read,created_at) VALUES(?,?,?,?,?,?,0,?)',
       ctx.user.id, type, title, body, link, chatKey, nowStr());
     ctx.res.json(200, { ok: true, id: Number(r.lastInsertRowid) });
+  });
+
+  // 自动建档绑定：机器人挖到具体需求时调用。防重复（按 WhatsApp 号码找已有档案），
+  // 置顶会话拒绝（置顶客户绝不自动碰），群聊拒绝，已绑定的直接返回。
+  router.post('/api/wa/auto-bind', (ctx) => {
+    const chat = ownedChat(ctx.body.chat_id, ctx.user.id);
+    if (!chat) return ctx.res.json(404, { ok: false, error: '会话不存在或无权操作' });
+    if (Number(chat.is_group) === 1) return ctx.res.json(400, { ok: false, error: '群聊不自动建档' });
+    if (String(chat.pinned_at || '').trim()) return ctx.res.json(400, { ok: false, error: '置顶会话不自动建档' });
+    if (chat.customer_id) return ctx.res.json(200, { ok: true, customer_id: chat.customer_id, created: false });
+    const digits = String(chat.phone || (String(chat.jid || '').split('@')[0] || '')).replace(/\D/g, '');
+    let customer = null;
+    if (digits) {
+      customer = get(`SELECT id FROM customers WHERE user_id=? AND
+        (replace(replace(replace(COALESCE(whatsapp,''),'+',''),' ',''),'-','')=?
+         OR replace(replace(replace(COALESCE(phone,''),'+',''),' ',''),'-','')=?) LIMIT 1`,
+        ctx.user.id, digits, digits);
+    }
+    let created = false;
+    if (!customer) {
+      const name = String(chat.name || '').trim() || (digits ? '+' + digits : 'WhatsApp客户');
+      const evidence = String(ctx.body.evidence || '').trim().slice(0, 300);
+      const r = run(`INSERT INTO customers(user_id,company_name,source,status,phone,whatsapp,notes,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?)`,
+        ctx.user.id, name, 'WhatsApp自动建档', '潜在客户', digits ? '+' + digits : '', digits ? '+' + digits : '',
+        '自动回复挖到具体需求后自动建档绑定。' + (evidence ? '依据：' + evidence : ''), nowStr(), nowStr());
+      customer = { id: Number(r.lastInsertRowid) };
+      created = true;
+    }
+    run('UPDATE wa_chats SET customer_id=?, updated_at=? WHERE id=? AND customer_id IS NULL', customer.id, nowStr(), chat.id);
+    const after = get('SELECT customer_id FROM wa_chats WHERE id=?', chat.id);
+    ctx.res.json(200, { ok: true, customer_id: after ? after.customer_id : customer.id, created });
   });
 
   router.get('/api/notifications', (ctx) => {

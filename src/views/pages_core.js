@@ -312,9 +312,11 @@ function dashboardPage(ctx) {
       <td class="small text-muted"><div class="text-truncate" style="max-width:520px" title="${esc(row.reason || '')}">${esc(row.reason || '-')}</div></td>
     </tr>`;
   }).join('') || `<tr><td colspan="4" class="text-center text-muted py-4">${ar.status.running ? '今日暂无自动回复动作，worker 正在等待新消息' : '今日暂无自动回复动作，worker 当前未运行'}</td></tr>`;
-  const arWorkerBadge = ar.status.running
-    ? '<span class="badge text-bg-success">Worker 运行中</span>'
-    : '<span class="badge text-bg-secondary">Worker 未运行</span>';
+  const arWorkerBadge = ar.status.alert
+    ? '<span class="badge text-bg-danger">⚠ 自动回复异常：开关开但 Worker 未运行或心跳过期（' + esc(ar.status.heartbeatAt || '无心跳') + '），新询盘无人接</span>'
+    : ar.status.running
+      ? '<span class="badge text-bg-success">Worker 运行中</span>'
+      : '<span class="badge text-bg-secondary">Worker 未运行</span>';
   const arEnabledBadge = ar.status.enabled
     ? '<span class="badge text-bg-primary">总开关：开</span>'
     : '<span class="badge text-bg-light border">总开关：关</span>';

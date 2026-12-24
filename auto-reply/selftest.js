@@ -458,9 +458,9 @@ t('L2：点“去跟进”也标已读（M12：未读上限放宽到 50、弹窗
 });
 
 console.log('== v3.1 bug 修复：游标重试 / 额度 hold 不弹通知 / 文件接手误判 / 轮数与去重 ==');
-t('H1：游标只推进到连续成功的最后一条，失败停下次重跑', () => {
-  assert(worker.includes('advancedTo') && worker.includes("metaSet('cursor', advancedTo)"));
-  assert(worker.includes('游标停在') && worker.includes('下次重跑'));
+t('H1：失败进延迟队列退避/死信，游标照常推进不堵队（2026-12-24 审计改版）', () => {
+  assert(worker.includes('pending_queue') && worker.includes('handleFailure'));
+  assert(worker.includes('dead_letter') && worker.includes("metaSet('cursor', maxId)"));
 });
 t('H1：processChat/processQualified 返回成功与否', () => {
   assert(worker.includes('async function processChat(item)') && worker.includes('return processQualified(item, chat, chatKey, msgId, customerText, hitSensitive)'));
@@ -501,6 +501,45 @@ t('M4：worker 调 decideQualification 时传会话绑定状态', () => {
 t('L11：破冰打法转人工节点与 v4 一致，不再写“答了 2 个及以上问题”', () => {
   assert(!icebreakers.includes('答了 2 个及以上问题'));
   assert(icebreakers.includes('追问到 6 轮上限仍未给具体需求'));
+});
+
+
+console.log('== 2026-12-24 审计修复 ==');
+t('问候语模板命中（大小写/标点不敏感）', () => {
+  assert.strictEqual(L.isGreetingMessage('Welcome to CAUSTE hardware! Thanks for contacting us.', ['Welcome to CAUSTE hardware']), true);
+  assert.strictEqual(L.isGreetingMessage('welcome to causte hardware', []), true);
+  assert.strictEqual(L.isGreetingMessage('Hi, I will send the price list later', ['Welcome to CAUSTE hardware']), false);
+});
+t('敏感词大小写不敏感', () => assert.deepStrictEqual(L.isSensitive('Complaint about quality', ['complaint']), ['complaint']));
+t('HARD_STOP return 带宾语才拦，return tomorrow 不拦', () => {
+  assert.strictEqual(L.HARD_STOP_RE.test('I will return tomorrow'), false);
+  assert.strictEqual(L.HARD_STOP_RE.test('I want to return the goods'), true);
+  assert.strictEqual(L.HARD_STOP_RE.test('returning customer, need more locks'), false);
+});
+t('输出过滤：金额/链接/电话拦截，Facebook 邀请放行', () => {
+  assert.ok(L.outputViolation('The price is $2.50 per piece'));
+  assert.ok(L.outputViolation('See https://example.com/catalog'));
+  assert.ok(L.outputViolation('Call me +8613800138000'));
+  assert.strictEqual(L.outputViolation('Follow us\nhttps://www.facebook.com/caustechina/'), '');
+  assert.strictEqual(L.outputViolation('Got it — how many cartons do you need?'), '');
+});
+t('葡语 Facebook 邀请', () => assert.ok(L.facebookInvitation('pt').includes('Facebook')));
+t('价格谈判词识别', () => {
+  assert.strictEqual(L.PRICE_NEGOTIATION_RE.test('can you give a discount?'), true);
+  assert.strictEqual(L.PRICE_NEGOTIATION_RE.test('do you have stock?'), false);
+});
+t('worker 含延迟队列/死信/心跳/自动建档/非文字引导', () => {
+  for (const k of ['pending_queue', 'dead_letter', 'heartbeat_at', 'autoBindCustomer', 'processNonText', 'reviewReminders', 'aiCircuitOpen', 'daily_summary:']) {
+    assert(worker.includes(k), 'worker 缺 ' + k);
+  }
+});
+t('config 限额与素材上限已更新', () => {
+  const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
+  assert.strictEqual(cfg.dailyLimit, 300);
+  assert.strictEqual(cfg.dailyUniqueCustomers, 200);
+  assert.strictEqual(cfg.qualify.maxStockImages, 5);
+  assert.ok(Array.isArray(cfg.greetingTemplates) && cfg.greetingTemplates.length);
+  assert.ok(!cfg.sensitiveWords.includes('price') && !cfg.sensitiveWords.includes('报价'));
 });
 
 if (!process.exitCode) console.log('\n全部 ' + pass + ' 项通过 ✓');

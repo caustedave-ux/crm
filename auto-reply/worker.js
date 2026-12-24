@@ -109,6 +109,35 @@ function initState() {
       prompt_version TEXT DEFAULT '',
       updated_at TEXT
     );
+    CREATE TABLE IF NOT EXISTS pending_queue (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      chat_key TEXT NOT NULL,
+      account_id INTEGER NOT NULL,
+      chat_jid TEXT NOT NULL,
+      msg_db_id INTEGER NOT NULL,
+      kind TEXT DEFAULT 'text',
+      reason TEXT DEFAULT '',
+      not_before TEXT NOT NULL,
+      attempts INTEGER DEFAULT 0,
+      created_at TEXT,
+      UNIQUE(chat_key, msg_db_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_pending_due ON pending_queue(not_before);
+    CREATE TABLE IF NOT EXISTS msg_failures (
+      msg_db_id INTEGER PRIMARY KEY,
+      chat_key TEXT,
+      attempts INTEGER DEFAULT 0,
+      last_error TEXT DEFAULT '',
+      updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS dead_letter (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      chat_key TEXT,
+      chat_name TEXT,
+      msg_db_id INTEGER,
+      reason TEXT DEFAULT '',
+      at TEXT
+    );
     CREATE TABLE IF NOT EXISTS followup (
       chat_key TEXT PRIMARY KEY,
       followups_sent INTEGER DEFAULT 0,
@@ -160,6 +189,82 @@ function metaGet(key, def) {
 function metaSet(key, value) {
   state.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
     .run(key, String(value));
+}
+
+/* ---------------- 延迟队列 / 失败退避 / 死信（2026-12-24 审计修复） ----------------
+ * 冷却、额度、瞬时失败都不再永久丢弃：进 pending_queue，到点重跑；
+ * 同一消息失败 3 次进 dead_letter 并强弹窗，游标照常推进，不堵全队。 */
+function fmtTs(ms) {
+  const d = new Date(ms);
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
+    p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+function queuePending(item, reason, notBeforeMs) {
+  const chatKey = item.account_id + ':' + item.chat_jid;
+  state.prepare(`INSERT INTO pending_queue(chat_key,account_id,chat_jid,msg_db_id,kind,reason,not_before,attempts,created_at)
+    VALUES(?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(chat_key,msg_db_id) DO UPDATE SET reason=excluded.reason, not_before=excluded.not_before`)
+    .run(chatKey, item.account_id, item.chat_jid, item.last_customer_id, item.kind || 'text',
+      String(reason || '').slice(0, 200), fmtTs(notBeforeMs), Number(item.attempts) || 0, nowStr());
+  log('INFO', '延迟队列 ' + item.chat_jid + '：' + reason + '，' + fmtTs(notBeforeMs) + ' 后重试');
+}
+/** 处理失败：计数+退避进队列；满 3 次进死信+强弹窗。永远返回 true（游标推进，不堵队） */
+async function handleFailure(item, chat, error) {
+  const chatKey = item.account_id + ':' + item.chat_jid;
+  const row = state.prepare('SELECT attempts FROM msg_failures WHERE msg_db_id=?').get(item.last_customer_id);
+  const attempts = (row ? Number(row.attempts) : 0) + 1;
+  state.prepare(`INSERT INTO msg_failures(msg_db_id,chat_key,attempts,last_error,updated_at) VALUES(?,?,?,?,?)
+    ON CONFLICT(msg_db_id) DO UPDATE SET attempts=excluded.attempts,last_error=excluded.last_error,updated_at=excluded.updated_at`)
+    .run(item.last_customer_id, chatKey, attempts, String(error || '').slice(0, 300), nowStr());
+  if (attempts >= 3) {
+    state.prepare('INSERT INTO dead_letter(chat_key,chat_name,msg_db_id,reason,at) VALUES(?,?,?,?,?)')
+      .run(chatKey, (chat && chat.name) || '', item.last_customer_id, String(error || '').slice(0, 300), nowStr());
+    state.prepare('DELETE FROM pending_queue WHERE chat_key=? AND msg_db_id=?').run(chatKey, item.last_customer_id);
+    recordLog({ msgDbId: item.last_customer_id, chatKey, chatName: chat && chat.name, action: 'error', reason: '失败 3 次进死信：' + String(error || '').slice(0, 200) });
+    await notifyGeneric(chat, chatKey, 'dead_letter', '自动回复处理失败已进死信：' + ((chat && chat.name) || item.chat_jid),
+      '同一条客户消息处理失败 3 次，机器人已跳过继续处理其他客户，请人工查看。失败原因：' + String(error || '').slice(0, 200));
+    log('ERROR', '死信 ' + item.chat_jid + '：' + error);
+  } else {
+    const backoffMin = attempts === 1 ? 1 : 5;
+    queuePending({ ...item, attempts }, '处理失败第 ' + attempts + ' 次退避：' + String(error || '').slice(0, 120), Date.now() + backoffMin * 60000);
+  }
+  return true;
+}
+/** AI 熔断：连续判定失败 5 次暂停调用 AI 10 分钟，期间消息进延迟队列 */
+function aiCircuitOpen() {
+  const until = logic.parseTs(metaGet('ai_circuit_until', ''));
+  return until !== null && Date.now() < until;
+}
+function noteAiResult(ok) {
+  if (ok) { metaSet('ai_fail_streak', '0'); return; }
+  const streak = (Number(metaGet('ai_fail_streak', '0')) || 0) + 1;
+  metaSet('ai_fail_streak', String(streak));
+  if (streak >= 5) {
+    metaSet('ai_circuit_until', fmtTs(Date.now() + 10 * 60000));
+    metaSet('ai_fail_streak', '0');
+    log('ERROR', 'AI 判定连续失败 ' + streak + ' 次，熔断 10 分钟，期间消息进延迟队列');
+  }
+}
+/** 通用强弹窗通知（死信/额度/心跳等系统类事件，复用 /api/notifications） */
+async function notifyGeneric(chat, chatKey, type, title, body) {
+  try {
+    const r = await apiPostForm('/api/notifications', {
+      type, title: String(title).slice(0, 200), body: String(body || '').slice(0, 500),
+      link: chat ? '/whatsapp/session?chat=' + encodeURIComponent(chat.id) : '/dashboard',
+      chat_key: chatKey || '',
+    });
+    if (!(r.status === 200 && r.body && r.body.ok)) log('WARN', '系统通知写入失败 ' + type + '：HTTP ' + r.status);
+  } catch (e) { log('WARN', '系统通知异常 ' + type + '：' + (e && e.message)); }
+}
+/** 我方最后一条是不是 WhatsApp 通用问候语且为首条我方消息（B 方案双条件） */
+function isGreetingOnly(chat) {
+  try {
+    const rows = crm.prepare('SELECT id, text FROM wa_messages WHERE account_id=? AND chat_jid=? AND from_me=1 ORDER BY id ASC LIMIT 2')
+      .all(chat.account_id, chat.jid);
+    if (rows.length !== 1) return false;
+    return logic.isGreetingMessage(rows[0].text, cfg.greetingTemplates);
+  } catch (e) { return false; }
 }
 
 /* ---------------- 跟进状态存取（state.db，不写主库） ---------------- */
@@ -322,6 +427,8 @@ function getLastCustomerMsg(accountId, jid) {
 function humanTookOver(chat, chatKey) {
   const last = getLastMsg(chat.account_id, chat.jid);
   if (!last || Number(last.from_me) !== 1) return false;
+  // 只有 WhatsApp 通用问候语（系统自动发）不算人工接手
+  if (isGreetingOnly(chat)) return false;
   const text = String(last.text || '').slice(0, 120);
   if (text) {
     try {
@@ -372,6 +479,10 @@ function chatSentToday(chatKey) {
 }
 function materialPackagesToday() {
   const r = state.prepare("SELECT COUNT(*) AS n FROM sent_log WHERE action='sent' AND reason LIKE '%material:%' AND substr(at,1,10)=?").get(todayStr());
+  return r ? Number(r.n) : 0;
+}
+function followupSentToday() {
+  const r = state.prepare("SELECT COUNT(*) AS n FROM sent_log WHERE action='sent' AND reason LIKE '%followup:%' AND substr(at,1,10)=?").get(todayStr());
   return r ? Number(r.n) : 0;
 }
 function filesSentToday() {
@@ -473,19 +584,46 @@ async function processChat(item) {
   let quotaReason = '';
   if (batchQuotaHit) quotaReason = '今日自动回复批次已达上限 ' + cfg.dailyLimit;
   else if (customerQuotaHit) quotaReason = '今日自动覆盖客户数已达上限 ' + customerLimit;
+  // B 方案：只有通用问候语时不算人工已回；并先建 qualification 占位，跟进够得着
+  const greetingOnly = logic.humanReplied(last) && isGreetingOnly(chat);
+  if (greetingOnly && !getQualification(chatKey)) {
+    saveQualification(chatKey, { status: 'pending', precision: 'unknown', purpose: 'other', language: '', evidence: '仅收到 WhatsApp 通用问候语，待机器人筛选', ask_rounds: 0, confidence: 0, signals: {}, riskFlags: [], promptVersion: '' });
+  }
+  // 冷却豁免：客户正在回答我们的自动追问（qualification 待判定且上次自动回复后客户才回）不拦
+  const qNow = getQualification(chatKey);
+  const answeringAsk = !!(qNow && qNow.status === 'pending' && lastAutoReplyAt(chatKey));
+  const cooling = !answeringAsk && logic.isCoolingDown(lastAutoReplyAt(chatKey), Date.now(), cfg.cooldownMinutes);
   const decision = logic.chooseDecision({
     pinned: logic.isPinned(chat),
-    human: logic.humanReplied(last),
-    cooling: logic.isCoolingDown(lastAutoReplyAt(chatKey), Date.now(), cfg.cooldownMinutes),
+    human: logic.humanReplied(last) && !greetingOnly,
+    cooling,
     quota: !!(batchQuotaHit || customerQuotaHit),
     sensitive: (cfg.qualify && cfg.qualify.enabled) ? [] : hitSensitive,
   });
   if (quotaReason && decision.action === 'skip') decision.reason = quotaReason;
 
   if (decision.action !== 'send') {
+    // 冷却/额度不再永久丢弃：进延迟队列到点重跑（置顶/人工已回/敏感词仍直接跳过或转人工）
+    if (!logic.isPinned(chat) && (cooling || quotaReason)) {
+      const notBefore = quotaReason
+        ? new Date(new Date().setHours(24, 5, 0, 0)).getTime()
+        : (logic.parseTs(lastAutoReplyAt(chatKey)) || Date.now()) + Number(cfg.cooldownMinutes || 10) * 60000;
+      queuePending(item, decision.reason, notBefore);
+      if (quotaReason && metaGet('quota_notified_date', '') !== todayStr()) {
+        metaSet('quota_notified_date', todayStr());
+        await notifyGeneric(chat, chatKey, 'quota_full', '自动回复今日额度已满，新询盘已排队到次日',
+          quotaReason + '。后续新询盘不会丢弃，已进延迟队列次日自动处理；如需立即处理请人工跟进或调高限额。');
+      }
+      return true;
+    }
     recordLog({ msgDbId: msgId, chatKey, chatName: chat.name, action: decision.action, reason: decision.reason });
     log('INFO', '跳过 ' + (chat.name || item.chat_jid) + '：' + decision.reason);
     return true;
+  }
+
+  // 非文字消息（语音/图片等无 caption）：引导客户打字说明并建档进跟进，不无视
+  if (item.kind && item.kind !== 'text' && (!customerText || KIND_LABEL_TEXTS.has(customerText))) {
+    return processNonText(item, chat, chatKey, msgId);
   }
 
   // ============ v2 资格判定模式 ============
@@ -508,7 +646,52 @@ async function processChat(item) {
     return false;
   }
   const delivered = await deliver(chat, chatKey, msgId, [{ type: 'text', text: draft.text }], draft.text);
-  return !!(delivered && (delivered.sent || delivered.dry));
+  return !!(delivered && (delivered.sent || delivered.dry || delivered.skipped));
+}
+
+const GUIDE_TEXTS = {
+  en: 'Thanks for sending this. Could you type which type of door lock you need? Then I can check the right models for you.',
+  fr: 'Merci pour votre envoi. Pouvez-vous écrire quel type de serrure vous cherchez ? Je vérifierai les modèles adaptés.',
+  ar: 'شكرًا لإرسالك. هل يمكنك كتابة نوع قفل الباب الذي تحتاجه؟ سأتحقق من الموديلات المناسبة لك.',
+  es: 'Gracias por enviarlo. ¿Podría escribir qué tipo de cerradura necesita? Revisaré los modelos adecuados.',
+  pt: 'Obrigado pelo envio. Pode escrever que tipo de fechadura você precisa? Vou verificar os modelos certos.',
+  zh: '收到，谢谢。方便打字说下您需要哪种门锁吗？我帮您对一下合适的款。',
+  ru: 'Спасибо за отправку. Напишите, пожалуйста, какой тип дверного замка вам нужен, и я подберу подходящие модели.',
+  sw: 'Asante kwa kutuma. Unaweza kuandika aina ya kufuli unayohitaji? Nitakagua modeli zinazofaa.',
+};
+/** 非文字首条：按已知语言（或英文）引导打字 + 建 qualification 进跟进；24 小时内只引导一次 */
+async function processNonText(item, chat, chatKey, msgId) {
+  if (item.kind === 'sticker') {
+    recordLog({ msgDbId: msgId, chatKey, chatName: chat.name, action: 'skip', reason: '贴纸消息不触发引导' });
+    return true;
+  }
+  const q = getQualification(chatKey);
+  if (!q) {
+    saveQualification(chatKey, { status: 'pending', precision: 'unknown', purpose: 'other', language: '', evidence: '客户发来' + item.kind + '消息，待引导打字说明需求', ask_rounds: 0, confidence: 0, signals: {}, riskFlags: [], promptVersion: '' });
+  }
+  const lastGuide = logic.parseTs(metaGet('guide_sent:' + chatKey, ''));
+  if (lastGuide !== null && Date.now() - lastGuide < 24 * 3600000) {
+    recordLog({ msgDbId: msgId, chatKey, chatName: chat.name, action: 'skip', reason: '非文字消息，24 小时内已引导过' });
+    return true;
+  }
+  const lang = String((q && q.language) || 'en').toLowerCase().split(/[-_]/)[0];
+  const text = GUIDE_TEXTS[lang] || GUIDE_TEXTS.en;
+  const delivered = await deliver(chat, chatKey, msgId, [{ type: 'text', text }], text, 'nontext_guide');
+  if (delivered && delivered.sent) metaSet('guide_sent:' + chatKey, nowStr());
+  return !!(delivered && (delivered.sent || delivered.dry || delivered.skipped));
+}
+
+/** 挖到具体需求自动建档绑定（服务端防重复、置顶拒绝）；尽力而为不阻塞 */
+async function autoBindCustomer(chat, chatKey, evidence) {
+  if (!chat || chat.customer_id || logic.isPinned(chat)) return;
+  try {
+    const r = await apiPostForm('/api/wa/auto-bind', { chat_id: chat.id, evidence: String(evidence || '').slice(0, 300) });
+    if (r.status === 200 && r.body && r.body.ok) {
+      log('INFO', '自动建档绑定 ' + (chat.name || chat.jid) + ' → 客户#' + r.body.customer_id + (r.body.created ? '（新建）' : '（已有档案）'));
+    } else {
+      log('WARN', '自动建档绑定失败 ' + (chat.name || chat.jid) + '：HTTP ' + r.status + ' ' + ((r.body && r.body.error) || ''));
+    }
+  } catch (e) { log('WARN', '自动建档绑定异常：' + (e && e.message)); }
 }
 
 /** v2 核心：资格判定 → 按状态发素材/追问/放弃。返回值同 processChat：true=已处理完，false=瞬时失败需重试 */
@@ -519,8 +702,12 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
   let decision = null;
   let offTopicClosing = false;
 
-  if (logic.isQualified(q)) {
+  const qualifiedStale = logic.isQualified(q) && (
+    (logic.parseTs(q.updated_at || '') !== null && Date.now() - logic.parseTs(q.updated_at) > 30 * 86400000)
+    || logic.PRICE_NEGOTIATION_RE.test(customerText));
+  if (logic.isQualified(q) && !qualifiedStale) {
     // 已精准：不再重复调用 AI；只有客户明确提到新目的时才切换素材类型
+    // 例外：超 30 天或出现价格谈判词时重新判定（qualifiedStale）
     const requestedPurpose = logic.normalizePurpose(customerText);
     const purpose = requestedPurpose !== 'other' ? requestedPurpose : (q.purpose || 'catalog');
     decision = { action: 'send_material', purpose, precision: 'high', confidence: Number(q.confidence) || 1,
@@ -528,13 +715,19 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
       reason: '已判定精准，检查素材是否已发送' };
     verdict = { language: q.language, reply: '', precision: 'high', purpose };
   } else {
+    // AI 熔断期间不调用，进延迟队列等恢复
+    if (aiCircuitOpen()) {
+      queuePending(item, 'AI 熔断中，延迟判定', (logic.parseTs(metaGet('ai_circuit_until', '')) || Date.now()) + 60000);
+      return true;
+    }
     // 调 AI 判定
     const context = buildJudgeContext(item, chat, hitSensitive);
     const judge = await require('./qualify').judge(context);
+    noteAiResult(!!judge.ok);
     if (!judge.ok) {
       recordLog({ msgDbId: msgId, chatKey, chatName: name, action: 'error', reason: '资格判定失败：' + judge.error });
       log('ERROR', '资格判定失败 ' + name + '：' + judge.error);
-      return false;
+      return handleFailure(item, chat, '资格判定失败：' + judge.error);
     }
     verdict = judge.verdict;
     // 老客户直发要交叉核对会话是否已绑定客户（M4），只靠 AI 的 existingCustomer 信号不够
@@ -564,6 +757,19 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
       setNotInterested(chatKey, 14);
       log('INFO', name + ' 明确无采购意向，14 天内不再跟进');
     }
+  }
+
+  // 回复输出硬过滤：金额/链接/电话命中不自动发，转人工（Facebook 邀请除外）
+  const violation = verdict.reply ? logic.outputViolation(verdict.reply) : '';
+  if (violation && decision.action !== 'unqualified') {
+    recordLog({ msgDbId: msgId, chatKey, chatName: name, action: 'hold', reason: '回复输出过滤拦截（' + violation + '），转人工', draft: verdict.reply });
+    log('WARN', name + '：回复输出过滤拦截（' + violation + '），未发送');
+    await notifyHandoff(chat, chatKey, 'AI 回复被输出过滤拦截（' + violation + '），请人工回复', verdict.evidence);
+    return true;
+  }
+  // 挖到具体需求（转人工弹窗）或已判精准发素材：自动建档绑定，未绑定不再卡报价
+  if (decision.notify || decision.action === 'send_material') {
+    await autoBindCustomer(chat, chatKey, verdict.evidence || decision.reason);
   }
 
   // 根据决策分流
@@ -608,7 +814,7 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
         state.prepare('UPDATE qualification SET ask_rounds=ask_rounds+1, updated_at=? WHERE chat_key=?').run(nowStr(), chatKey);
       } catch (e) { log('WARN', '追问轮次+1 失败 ' + name + '：' + (e && e.message)); }
     }
-    return !!(delivered && (delivered.sent || delivered.dry));
+    return !!(delivered && (delivered.sent || delivered.dry || delivered.skipped));
   }
   // send_material：按目的准备素材
   const material = prepareMaterial(decision.purpose);
@@ -641,7 +847,7 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
   if (logic.isCoolingDown(metaGet(materialKey, ''), Date.now(), resendHours * 60)) {
     recordLog({ msgDbId: msgId, chatKey, chatName: name, action: 'skip', reason: '已在 ' + resendHours + ' 小时内发送过 ' + material.kind + ' 素材，避免重复刷屏' });
     log('INFO', name + '：重复素材已抑制（' + material.kind + '）');
-    return;
+    return true; // 已处理完，不能返回 undefined 堵队（2026-12-24 审计 bug）
   }
   if (cfg.qualify.sendMaterialPackage && material.files.length) {
     for (const f of material.files) sends.push({ type: 'file', path: f });
@@ -659,7 +865,7 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
     if (allFilesOk) metaSet(materialKey, nowStr());
     else log('WARN', name + '：素材包部分文件发送失败（成功 ' + Number(delivered.sentFiles || 0) + '/' + plannedFileCount + '），未置去重，下次可补发');
   }
-  return !!(delivered && (delivered.sent || delivered.dry));
+  return !!(delivered && (delivered.sent || delivered.dry || delivered.skipped));
 }
 
 function materialCaption(purpose, material) {
@@ -754,7 +960,7 @@ async function deliver(chat, chatKey, msgId, sends, summary, tag, opts) {
     return { sent: false, skipped: true };
   }
   if (!opts || !opts.skipHumanCheck) {
-    if (logic.humanReplied(freshLast) && Number(freshLast.id) > msgId) {
+    if (logic.humanReplied(freshLast) && Number(freshLast.id) > msgId && !isGreetingOnly(chat)) {
       recordLog({ msgDbId: msgId, chatKey, chatName: chat.name, action: 'skip', reason: '发送前人工已回复，放弃' });
       log('INFO', (chat.name || chat.jid) + ' 发送前人工已回复，放弃');
       return { sent: false, skipped: true };
@@ -855,8 +1061,10 @@ function findStockImages() {
       const ph = ids.map(() => '?').join(',');
       rows = crm.prepare(`SELECT image FROM products WHERE id IN (${ph}) AND COALESCE(image,'')<>''`).all(...ids);
     } else {
-      const sql = `SELECT image FROM products WHERE COALESCE(image,'')<>'' ORDER BY updated_at DESC` + (stockLimit > 0 ? ' LIMIT ?' : '');
-      rows = stockLimit > 0 ? crm.prepare(sql).all(stockLimit) : crm.prepare(sql).all();
+      // 精选发送：已标 positioning（高端款/高流通款）的优先，未标的按最近更新兜底；上限默认 5 张
+      const limit = stockLimit > 0 ? stockLimit : 5;
+      rows = crm.prepare(`SELECT image FROM products WHERE COALESCE(image,'')<>''
+        ORDER BY CASE WHEN positioning IN ('高端款','高流通款') THEN 0 ELSE 1 END, updated_at DESC LIMIT ?`).all(limit);
     }
     for (const r of rows) {
       const img = String(r.image || '');
@@ -914,8 +1122,30 @@ async function followupTick() {
       try { await processFollowup(q, fcfg); }
       catch (e) { log('ERROR', '跟进会话异常 ' + q.chat_key + '：' + (e && e.message)); }
     }
+    await reviewReminders();
   } finally {
     inFollowup = false;
+  }
+}
+
+/** 转人工 review 超 24 小时未处理（无人工新消息）→ 重复强弹窗提醒一次/天，不自动给客户发消息 */
+async function reviewReminders() {
+  const rows = state.prepare("SELECT chat_key, evidence, updated_at FROM qualification WHERE status='review'").all();
+  for (const q of rows) {
+    if (!running) break;
+    const upd = logic.parseTs(q.updated_at || '');
+    if (upd === null || Date.now() - upd < 24 * 3600000) continue;
+    const reminded = logic.parseTs(metaGet('review_reminded:' + q.chat_key, ''));
+    if (reminded !== null && Date.now() - reminded < 24 * 3600000) continue;
+    const parts = String(q.chat_key).split(':');
+    const chat = getChat(Number(parts[0]), parts.slice(1).join(':'));
+    if (!chat || logic.isPinned(chat)) continue;
+    if (humanTookOver(chat, q.chat_key)) continue; // 人工已接手，不再提醒
+    metaSet('review_reminded:' + q.chat_key, nowStr());
+    await notifyGeneric(chat, q.chat_key, 'review_reminder',
+      '转人工客户超 24 小时未处理：' + (chat.name || chat.phone || chat.jid),
+      '该客户已转人工超过 24 小时且未见人工回复，请尽快跟进。依据：' + String(q.evidence || '').slice(0, 200));
+    log('WARN', 'review 超时提醒 ' + (chat.name || chat.jid));
   }
 }
 
@@ -970,7 +1200,12 @@ async function processFollowup(q, fcfg) {
   }, fcfg);
   if (!due.due) return;
   if (due.kind === 'closing' && priorInvitation) return;
-  // 与回复共用同一套冷却和每天限额
+  // 与回复共用同一套冷却和每天限额；跟进最多占当日额度 30%，给新询盘留保底
+  const followupCap = Math.floor((Number(cfg.dailyLimit) || 0) * (Number(fcfg.dailyQuotaShare) || 0.3));
+  if (followupCap > 0 && followupSentToday() >= followupCap) {
+    log('INFO', '跟进跳过 ' + (chat.name || jid) + '：今日跟进已达额度占比上限 ' + followupCap);
+    return;
+  }
   const quotaHit = logic.quotaExceeded(sentToday(), cfg.dailyLimit) ||
     (!chatSentToday(chatKey) && Number(cfg.dailyUniqueCustomers) > 0 && sentCustomersToday() >= Number(cfg.dailyUniqueCustomers));
   const decision = logic.chooseDecision({
@@ -1007,6 +1242,11 @@ async function processFollowup(q, fcfg) {
     log('ERROR', '跟进内容生成失败 ' + (chat.name || jid) + '：' + gen.error);
     return;
   }
+  const violation = logic.outputViolation(gen.text);
+  if (violation && angle !== 'closing') {
+    recordLog({ msgDbId: lastCustomer.id, chatKey, chatName: chat.name, action: 'hold', reason: '跟进输出过滤拦截（' + violation + '），转人工', draft: gen.text });
+    return;
+  }
   const tag = angle === 'closing' ? FACEBOOK_CLOSING_TAG : 'followup:' + angle;
   const delivered = await deliver(chat, chatKey, lastCustomer.id, [{ type: 'text', text: gen.text }], gen.text, tag, { skipHumanCheck: true });
   if (delivered && delivered.sent) {
@@ -1022,10 +1262,14 @@ async function processFollowup(q, fcfg) {
 }
 
 /* ---------------- 主循环 ---------------- */
+const chatLocks = new Set();
 async function tick() {
   if (inTick) return;
   inTick = true;
   try {
+    // 心跳：每轮写时间戳+开关状态，首页/巡查据此告警（超 5 分钟无心跳=Worker 停了）
+    metaSet('heartbeat_at', nowStr());
+    metaSet('heartbeat_enabled', cfg.enabled ? '1' : '0');
     const maxRow = crm.prepare('SELECT MAX(id) AS maxid FROM wa_messages').get();
     const maxId = maxRow ? Number(maxRow.maxid) : 0;
     if (!maxId) return;
@@ -1039,42 +1283,87 @@ async function tick() {
       }
       cursor = 0;
     }
-    if (maxId <= cursor) return;
 
-    // 按会话聚合：每个会话只取本轮最新的那条客户文本消息的 id
-    const rows = crm.prepare(`
-      SELECT account_id, chat_jid, MAX(id) AS last_customer_id
-      FROM wa_messages m
-      WHERE id > ? AND id <= ? AND from_me=0 AND kind='text' AND COALESCE(text,'')<>''
-      GROUP BY account_id, chat_jid
-      ORDER BY last_customer_id ASC
-    `).all(cursor, maxId);
-
-    const textOf = crm.prepare('SELECT text FROM wa_messages WHERE id=?');
-    // 游标只推进到连续处理成功的最后一条（H1）：某条因 AI 判定失败/发送失败没处理完，
-    // 游标停在它之前，下次重跑；成功处理的消息才越过，不会一次网络抖动就永久丢回复。
-    // 失败即停下本轮（不继续处理后面的会话），避免游标越过失败项造成重复发送。
-    let advancedTo = cursor;
-    for (const item of rows) {
-      if (!running) break;
-      const t = textOf.get(item.last_customer_id);
-      item.text = t ? String(t.text || '') : '';
-      let ok = false;
-      try { ok = await processChat(item); }
-      catch (e) { log('ERROR', '处理会话异常 ' + item.chat_jid + '：' + (e && e.message)); ok = false; }
-      if (!ok) {
-        log('WARN', '会话 ' + item.chat_jid + ' 未处理完（id=' + item.last_customer_id + '），游标停在 ' + advancedTo + '，下次重跑');
-        break;
-      }
-      advancedTo = item.last_customer_id;
+    const items = [];
+    // 1) 延迟队列到期项（冷却/额度/失败退避/AI 熔断），与新消息同等处理
+    const due = state.prepare('SELECT * FROM pending_queue WHERE not_before<=? ORDER BY not_before ASC LIMIT 50').all(nowStr());
+    for (const d of due) {
+      state.prepare('DELETE FROM pending_queue WHERE id=?').run(d.id);
+      items.push({ account_id: d.account_id, chat_jid: d.chat_jid, last_customer_id: d.msg_db_id, kind: d.kind || 'text', attempts: d.attempts || 0, fromQueue: true });
     }
+    // 2) 新消息：按会话聚合取最新一条客户消息（含语音/图片等非文字，不再无视）
+    if (maxId > cursor) {
+      const rows = crm.prepare(`
+        SELECT account_id, chat_jid, MAX(id) AS last_customer_id
+        FROM wa_messages m
+        WHERE id > ? AND id <= ? AND from_me=0
+        GROUP BY account_id, chat_jid
+        ORDER BY last_customer_id ASC
+      `).all(cursor, maxId);
+      const seen = new Set(items.map(i => i.account_id + ':' + i.chat_jid));
+      for (const r of rows) {
+        if (seen.has(r.account_id + ':' + r.chat_jid)) continue; // 队列里已有该会话，避免重复处理
+        items.push(r);
+      }
+    }
+    if (!items.length) { if (maxId > cursor) metaSet('cursor', maxId); writeDailySummary(); return; }
 
-    metaSet('cursor', advancedTo);
+    const msgOf = crm.prepare('SELECT text, kind FROM wa_messages WHERE id=?');
+    for (const item of items) {
+      const t = msgOf.get(item.last_customer_id);
+      item.text = t ? String(t.text || '') : '';
+      if (!item.kind) item.kind = t ? String(t.kind || 'text') : 'text';
+    }
+    // 4 并发 + 单会话锁；失败进退避/死信，游标照常推进，一条坏消息不再堵全队
+    let idx = 0;
+    async function poolWorker() {
+      while (running && idx < items.length) {
+        const item = items[idx++];
+        const chatKey = item.account_id + ':' + item.chat_jid;
+        if (chatLocks.has(chatKey)) { queuePending(item, '同会话处理中，延迟', Date.now() + 60000); continue; }
+        chatLocks.add(chatKey);
+        try {
+          const ok = await processChat(item);
+          if (!ok) {
+            const chat = getChat(item.account_id, item.chat_jid);
+            await handleFailure(item, chat, '处理未完成（发送或判定失败）');
+          }
+        } catch (e) {
+          log('ERROR', '处理会话异常 ' + item.chat_jid + '：' + (e && e.message));
+          try { await handleFailure(item, getChat(item.account_id, item.chat_jid), e && e.message); } catch (e2) {}
+        } finally { chatLocks.delete(chatKey); }
+      }
+    }
+    await Promise.all([poolWorker(), poolWorker(), poolWorker(), poolWorker()]);
+    if (maxId > cursor) metaSet('cursor', maxId);
+    writeDailySummary();
   } catch (e) {
     log('ERROR', '轮询异常：' + (e && e.stack || e));
   } finally {
     inTick = false;
   }
+}
+
+/** 每日汇总落 state.db meta，供首页/巡查直接读：判定分布/追问/转人工/失败/队列/死信 */
+function writeDailySummary() {
+  try {
+    const day = todayStr();
+    const actions = {};
+    for (const r of state.prepare("SELECT action, COUNT(*) n FROM sent_log WHERE substr(at,1,10)=? GROUP BY action").all(day)) actions[r.action] = Number(r.n);
+    const qual = {};
+    for (const r of state.prepare("SELECT status, precision, COUNT(*) n FROM qualification WHERE substr(COALESCE(updated_at,''),1,10)=? GROUP BY status, precision").all(day)) {
+      qual[r.status + '/' + (r.precision || 'unknown')] = Number(r.n);
+    }
+    const summary = {
+      date: day, at: nowStr(), actions, qualification: qual,
+      asks: Number((state.prepare("SELECT COUNT(*) n FROM sent_log WHERE action='sent' AND reason LIKE '%qualify_ask%' AND substr(at,1,10)=?").get(day) || {}).n) || 0,
+      followups: followupSentToday(),
+      pendingQueue: Number((state.prepare('SELECT COUNT(*) n FROM pending_queue').get() || {}).n) || 0,
+      deadLetters: Number((state.prepare("SELECT COUNT(*) n FROM dead_letter WHERE substr(at,1,10)=?").get(day) || {}).n) || 0,
+      heartbeatAt: metaGet('heartbeat_at', ''),
+    };
+    metaSet('daily_summary:' + day, JSON.stringify(summary));
+  } catch (e) { log('WARN', '每日汇总写入失败：' + (e && e.message)); }
 }
 
 async function main() {

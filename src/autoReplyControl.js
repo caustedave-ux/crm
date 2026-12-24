@@ -39,14 +39,34 @@ function materialCount() {
     };
   } catch (e) { return { images: 0, pdfs: 0 }; }
 }
+function heartbeat() {
+  // worker 每轮把心跳写进 state.db meta；超 5 分钟无心跳视为 Worker 停了
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(path.join(DIR, 'state.db'), { readOnly: true });
+    db.exec('PRAGMA busy_timeout=1000');
+    const row = db.prepare("SELECT value FROM meta WHERE key='heartbeat_at'").get();
+    db.close();
+    const at = row ? String(row.value || '') : '';
+    const t = Date.parse(at.replace(' ', 'T'));
+    const ageMin = Number.isFinite(t) ? Math.floor((Date.now() - t) / 60000) : null;
+    return { at, ageMin, stale: ageMin === null || ageMin > 5 };
+  } catch (e) { return { at: '', ageMin: null, stale: true }; }
+}
 function status() {
   let config = {};
   try { config = readConfig(); } catch (e) {}
   const pid = workerPid();
   const materials = materialCount();
+  const hb = heartbeat();
   return {
     enabled: !!config.enabled,
     running: !!pid,
+    heartbeatAt: hb.at,
+    heartbeatAgeMin: hb.ageMin,
+    heartbeatStale: hb.stale,
+    // 开关开着但 Worker 没跑/心跳过期 = 异常，首页强提示
+    alert: !!config.enabled && (!pid || hb.stale),
     pid,
     sessionCookieConfigured: !!(config.sessionCookie && String(config.sessionCookie).trim()),
     qualifyEnabled: !!(config.qualify && config.qualify.enabled),
