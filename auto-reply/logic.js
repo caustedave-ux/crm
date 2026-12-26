@@ -7,6 +7,7 @@ const FACEBOOK_URL = 'https://www.facebook.com/caustechina/';
 const FACEBOOK_INVITATIONS = {
   en: 'Feel free to follow our Facebook page for new door hardware designs.',
   zh: '欢迎关注我们的 Facebook 主页，看看最新的门锁五金款式。',
+  pt: 'Siga nossa página no Facebook para conhecer as novidades em ferragens para portas.',
   fr: 'Suivez notre page Facebook pour découvrir nos nouveautés en quincaillerie de porte.',
   ar: 'يمكنك متابعة صفحتنا على فيسبوك للاطلاع على أحدث تصاميم مستلزمات الأبواب.',
   es: 'Puedes seguirnos en Facebook para ver nuestros nuevos diseños de herrajes para puertas.',
@@ -37,18 +38,30 @@ function phoneNumberRegion(chat) {
   return number?.country && number.isValid() ? regionNames.of(number.country) + ' (+' + number.countryCallingCode + ')' : '';
 }
 
+const QUANTITY_Q_RE = /\b(?:how many|what quantity|combien|cu[aá]nt[oa]s?|what volume)\b|(?:多少[件套箱个]|采购量|كم عدد)/i;
+const SHIPPING_Q_RE = /\b(?:shipping agent|freight forwarder|warehouse in china|china warehouse|agent in china|transitaire|entrepôt en chine)\b|(?:货代|中国仓库|仓库地址|货代地址)/i;
+const QUANTITY_GIVEN_RE = /\b\d[\d,]*\s*(?:sets?|pcs?|pieces?|cartons?|ctns?|boxes?|units?|pairs?)\b|\d+\s*[套箱件个对]/i;
+
 const questionTopics = [
   /\b(?:smart locks?|mechanical locks?|digital locks?|electronic locks?|what (?:type|kind) of (?:door )?locks?|quel type de serrure)\b|(?:智能锁|机械锁|哪种锁|什么类型的锁|أقفال ذكية|أقفال ميكانيكية)/i,
   /\b(?:which city|what city|city are you|city should|city for delivery|quelle ville|dans quelle ville|qu[eé] ciudad)\b|(?:哪个城市|哪座城市|几线城市|أي مدينة|أيّ مدينة)/i,
-  /\b(?:how many|what quantity|combien|cu[aá]nt[oa]s?|what volume)\b|(?:多少[件套箱个]|采购量|كم عدد)/i,
+  QUANTITY_Q_RE,
   /\b(?:imported from china|import from china|import experience|importer de chine|importado de china)\b|(?:中国进口经验|从中国进口过|从中国采购过)/i,
 ];
 
-function hasBlockedQuestion(text, previousQuestions) {
+function hasBlockedQuestion(text, previousQuestions, opts) {
   const questions = String(text || '').match(/[^.!?\n。！？؟]+[?？؟]/g) || [];
-  const earlierQuestions = previousQuestions.flatMap(previous => previous.match(/[^.!?\n。！？؟]+[?？؟]/g) || []);
+  // 硬拦截：单条回复严禁出现两个及以上问句（一次只问一个问题）
+  if (questions.length >= 2) return true;
+  const o = opts || {};
+  const hasQty = !!o.quantityGiven || (o.customerText ? QUANTITY_GIVEN_RE.test(String(o.customerText)) : false);
+  const earlierQuestions = (previousQuestions || []).flatMap(previous => previous.match(/[^.!?\n。！？؟]+[?？؟]/g) || []);
   return questions.some(question => {
     if (/\b(?:what country|which country|what is your country|country are you|quel pays|qu[eé] pa[ií]s)\b|(?:哪个国家|哪国|أي بلد|أي دولة)/i.test(question)) return true;
+    // 客户已报数量时禁止再反问采购量（如已说 10000 sets 仍问 how many sets）
+    if (hasQty && QUANTITY_Q_RE.test(question)) return true;
+    // 客户未提及物流/发货阶段时禁止主动问货代或中国仓库
+    if (o.allowShippingQuestion === false && SHIPPING_Q_RE.test(question)) return true;
     const normalized = question.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     return earlierQuestions.some(previous => {
       const earlier = previous.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -65,9 +78,9 @@ function trimRepeatedGreeting(text, hasOutgoing) {
   return body === clean ? clean : body.replace(/^\p{Ll}/u, letter => letter.toUpperCase());
 }
 
-/** 置顶判断：与 CRM 页面口径一致——pinned_at 非空即视为置顶 */
+/** 置顶判断：CRM 内置顶（pinned_at）或 WhatsApp 客户端内置顶（wa_pinned_at）均视为置顶 */
 function isPinned(row) {
-  return String((row && row.pinned_at) || '').trim() !== '';
+  return String((row && row.pinned_at) || '').trim() !== '' || String((row && row.wa_pinned_at) || '').trim() !== '';
 }
 
 /** 会话最后一条消息是否为我方发出（人工已回 → 机器人不再插嘴） */
@@ -77,11 +90,11 @@ function humanReplied(lastMsg) {
 
 /** 敏感词命中：返回命中的词数组，未命中返回空数组 */
 function isSensitive(text, words) {
-  const s = String(text || '');
+  const s = String(text || '').toLowerCase();
   const hit = [];
   for (const w of (words || [])) {
     const k = String(w || '').trim();
-    if (k && s.includes(k)) hit.push(k);
+    if (k && s.includes(k.toLowerCase())) hit.push(k);
   }
   return hit;
 }
@@ -243,9 +256,10 @@ function normalizeConfidence(raw) {
 
 const RISK_ALIASES = [
   ['complaint', /投诉|质量争议|质量不符|质量差|货不对板|描述不符|破损|缺陷|少发|错发|complain|complaint|quality\s*issue|defect|damaged|wrong\s*(item|product)|not\s*as\s*described|short\s*shipment/],
-  ['refund', /退款|退货|返款|refund|return|chargeback/],
+  ['refund', /退款|退货|返款|refund|\breturns?\s+(?:(?:the|this|these|my|our|your|a|an|some|all|of)\s+)*(?:it|them|items?|goods|orders?|products?|locks?|handles?|money|payment|package|policy|damaged|defective|shipment)\b|chargeback/],
   ['lawyer', /律师|诉讼|法律|lawyer|legal action|lawsuit/],
   ['payment_dispute', /付款争议|拒付|payment\s*dispute/],
+  ['identity_risk', /identity_risk|impersonation|fraud|scam|冒名|诈骗|身份矛盾/],
   ['abuse', /辱骂|骚扰|威胁|abuse|harass|threat/],
   ['job_seeker', /求职|找工作|招聘|job\s*seek|resume|cv/],
   ['competitor', /同行|竞争对手|competitor/],
@@ -266,7 +280,7 @@ function normalizeRiskFlags(raw) {
 }
 
 function hasBlockingRisk(flags) {
-  return normalizeRiskFlags(flags).some(x => ['complaint','refund','lawyer','payment_dispute','abuse'].includes(x));
+  return normalizeRiskFlags(flags).some(x => ['complaint','refund','lawyer','payment_dispute','abuse','identity_risk'].includes(x));
 }
 
 function strongSignalCount(signals) {
@@ -278,7 +292,8 @@ function strongSignalCount(signals) {
     (['explicit', 'inferred'].includes(String(s.importExperience || '')) ? 1 : 0);
 }
 
-const HARD_STOP_RE = /投诉|退款|退货|返款|律师|诉讼|拒付|辱骂|威胁|质量不符|质量差|货不对板|描述不符|破损|缺陷|少发|错发|complain|complaint|refund|return|chargeback|lawyer|lawsuit|payment\s*dispute|abuse|threat|defect|damaged|wrong\s*(item|product)|not\s*as\s*described|short\s*shipment/i;
+const PAYMENT_SECURITY_RE = /(?:(?:how|is|are|what|where|who)[\s\S]{0,60}(?:safe|secure|guarantee|protected|platform|b2b)[\s\S]{0,50}(?:payment|pay|transfer|money|deposit)|(?:payment|pay|transfer|deposit)[\s\S]{0,60}(?:safe|secure|guarantee|protected|platform|b2b|担保|安全吗|保障)|(?:pay\s+me\s+(?:in\s+)?(?:naira|cash)|personal\s+account|third[\s-]?party\s+account|付款凭证|收款账户))/i;
+const HARD_STOP_RE = /投诉|退款|退货|返款|律师|诉讼|拒付|辱骂|威胁|质量不符|质量差|货不对板|描述不符|破损|缺陷|少发|错发|complain|complaint|refund|\breturns?\s+(?:(?:the|this|these|my|our|your|a|an|some|all|of)\s+)*(?:it|them|items?|goods|orders?|products?|locks?|handles?|money|payment|package|policy|damaged|defective|shipment)\b|chargeback|lawyer|lawsuit|payment\s*dispute|abuse|threat|defect|damaged|wrong\s*(item|product)|not\s*as\s*described|short\s*shipment/i;
 
 /** 客户目的归一化：catalog 画册 / quote 报价 / stock 现货图 / other 其他 */
 function normalizePurpose(raw) {
@@ -301,13 +316,12 @@ function decideQualification(verdict, current, cfg, opts) {
   const confidence = normalizeConfidence(verdict.confidence);
   const riskFlags = normalizeRiskFlags(verdict.riskFlags);
   const signals = verdict.signals || {};
-  // 老客户直发必须交叉核对：只有会话已绑定客户（chat.customer_id 非空）才算老客户，
-  // 光靠 AI 的 signals.existingCustomer 一次误判不能让未绑定新客户跳过“要目录先问后发”。
-  // 未传 opts 时沿用旧口径（只看 AI 信号），worker 调用时必须显式传 customerBound。
-  const customerBound = !opts || opts.customerBound !== false;
+  if (opts?.customerBound) {
+    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, reason: '已绑定客户，仅人工处理' };
+  }
   const rounds = Number((current && current.ask_rounds) || 0);
   const maxRounds = Number((cfg && cfg.maxQualifyRounds) || 6);
-  const minHigh = Number((cfg && cfg.minHighConfidence) || 0.78);
+  const minHigh = Number((cfg && cfg.minHighConfidence) || 0.82);
   const minLow = Number((cfg && cfg.minLowConfidence) || 0.85);
 
   // 投诉、退款、律师、付款争议等风险必须人工处理，绝不自动发素材
@@ -331,39 +345,19 @@ function decideQualification(verdict, current, cfg, opts) {
     }
     return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, reason: 'AI 判低精准但缺少明确排除证据或置信度不足，转人工' };
   }
-  // 老客户要目录/报价/现货：不走三个问题，直接给资料（unknown 也直接给，不追问；low 已在上面处理）
-  // 必须已绑定客户才算老客户直发，未绑定会话即使 AI 说是老客户也仍走追问
-  if (signals.existingCustomer && customerBound && ['catalog', 'quote', 'stock'].includes(purpose)) {
-    return { action: 'send_material', status: 'qualified', precision, purpose, confidence, riskFlags, reason: '老客户，直接发素材' };
+  // 无论目的为何，客户要样品或视频看厂都必须强制转人工并弹强提醒
+  if (signals.wantsSampleOrTour) {
+    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, notify: true, reason: '客户要样品或视频看厂，转人工' };
   }
-  // 确认精准 → 直接发素材（但要目录的新客户例外，见下）
+  // 确认精准（high）→ 按目的分发素材（含已判定 high 的客户发送 CATALOGUE）
   if (precision === 'high') {
-    // 要目录的新客户：绝不直接发全套目录。先看是否该转人工，否则追问（一次一问）
+    return { action: 'send_material', status: 'qualified', precision, purpose, confidence, riskFlags, reason: '高置信度，按目的分发素材' };
+  }
+  // 信息不足 → 追问，但不超过上限（未判 high 绝不直接发目录）
+  if (rounds < maxRounds) {
     if (purpose === 'catalog') {
       const handoff = catalogHandoffReason(signals, rounds);
       if (handoff) {
-        return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, notify: true, reason: handoff };
-      }
-      if (rounds < maxRounds) {
-        return { action: 'ask', status: 'pending', precision, purpose, confidence, riskFlags, ask_rounds: rounds + 1, reason: '要目录的新客户不直接发全套，追问第 ' + (rounds + 1) + ' 轮' };
-      }
-      // 追问到上限才转人工：只有真给过具体需求（至少 2 个强信号，如产品已具体 + 目的国/数量/贸易条款）
-      // 才弹强通知；否则理由如实写“仍未给具体需求”，不弹通知
-      const dugUpSpecific = strongSignalCount(signals) >= 2;
-      return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags,
-        notify: dugUpSpecific ? true : undefined,
-        reason: dugUpSpecific
-          ? '追问 ' + maxRounds + ' 轮，客户已给具体需求，转人工给适配报价｜已挖到：' + summarizeDugUp(verdict)
-          : '追问 ' + maxRounds + ' 轮仍未给具体需求，转人工｜已挖到：' + summarizeDugUp(verdict) };
-    }
-    return { action: 'send_material', status: 'qualified', precision, purpose, confidence, riskFlags, reason: '高置信度，按目的分发素材' };
-  }
-  // 信息不足 → 追问，但不超过上限（要目录的新客户同样不直接发全套）
-  if (rounds < maxRounds) {
-    if (purpose === 'catalog' && !(signals.existingCustomer && customerBound)) {
-      const handoff = catalogHandoffReason(signals, rounds);
-      if (handoff) {
-        // 与 high 分支同款 hold：给出具体需求（报采购量/要样品）都要带 notify
         return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, notify: true, reason: handoff };
       }
     }
@@ -392,9 +386,65 @@ function parseVerdict(text) {
   } catch (e) { return null; }
 }
 
+
+// Match the exact automated greeting only during the initial response window.
+const welcome = 'Welcome to CAUSTE hardware You can tell me: - Product model/picture you need - Specifications We offer competitive factory price & OEM service. Glad to receive your message.If you need catalog, price list or sample,please follow https://www.facebook.com/caustechina';
+function isWelcome(msg, incoming) {
+  if (!humanReplied(msg) || msg.kind!=='text' || !incoming) return false;
+  const start=parseTs(incoming.ts), end=parseTs(msg.ts);
+  return start!==null && end!==null && end>=start && end-start<=120000 &&
+    String(msg.text||'').replace(/\u200b/g,'').replace(/\s+/g,' ').trim()===welcome;
+}
+
+const URL_TOKEN_RE = /(?:https?:\/\/[^\s<>()[\]"'，。！？；、]+|www\.[^\s<>()[\]"'，。！？；、]+|wa\.me\/[^\s<>()[\]"'，。！？；、]+|(?:\b[\w-]+\.)+(?:com|net|org|vip|cn|io|co|me)(?:\/[^\s<>()[\]"'，。！？；、]*)?)/gi;
+const PRICE_TOKEN_RE = /(?:(?:[$€£¥₹]|(?:USD|CNY|RMB|EUR|GBP|AED|SAR|DHS|MAD|BRL|US\$|د\.إ)\s*)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:USD|CNY|RMB|EUR|GBP|AED|SAR|DHS|MAD|BRL|dollars?|euros?|元|美元|دولار|[$€£¥₹])|(?:price|cost|prix|precio|preço|单价|价格|السعر)\s*(?:is|of|est|es|为|是|[:=])?\s*(\d+(?:\.\d+)?))/gi;
+const PHONE_TOKEN_RE = /(?:\+\s*\d[\d\s().-]{6,}\d|\(0?\d{1,4}\)[\s.-]*\d[\d\s.-]{5,}\d|\b\d[\d\s.-]{7,}\d\b)/g;
+
+function normalizeUrlToken(u) {
+  return String(u || '').trim().toLowerCase()
+    .replace(/[.,;:!?)'"\]。，；！？]+$/, '')
+    .replace(/^https?:\/\//, '')
+    .replace(/\/+$/, '');
+}
+
+function extractAllowedContext(businessContext) {
+  const s = String(businessContext || '').normalize('NFKC');
+  const allowedUrls = [...new Set((s.match(URL_TOKEN_RE) || []).map(normalizeUrlToken).filter(Boolean))];
+  const allowedPrices = [];
+  for (const m of s.matchAll(/参考价:(?:[A-Z]{2,4})?\s*(\d+(?:\.\d+)?)/gi)) {
+    const n = Number(m[1]);
+    if (Number.isFinite(n) && n > 0) allowedPrices.push(n);
+  }
+  return { allowedUrls, allowedPrices: [...new Set(allowedPrices)] };
+}
+
+function unsafeDraft(text, opts) {
+  const s = String(text || '').normalize('NFKC');
+  const allowedUrlSet = new Set(((opts && opts.allowedUrls) || []).map(normalizeUrlToken).filter(Boolean));
+  const urls = s.match(URL_TOKEN_RE) || [];
+  for (const u of urls) {
+    if (!allowedUrlSet.has(normalizeUrlToken(u))) return '含外部链接';
+  }
+  const phones = s.match(PHONE_TOKEN_RE) || [];
+  for (const p of phones) {
+    const digits = p.replace(/\D/g, '');
+    if (digits.length < 8) continue;
+    // 纯 8 位无分隔符的数字通常是 HS 编码（如 83014000）或型号，不误判为手机号
+    if (digits.length === 8 && !/[+()\s.-]/.test(p)) continue;
+    return '含疑似联系电话';
+  }
+  const allowedPriceSet = new Set(((opts && opts.allowedPrices) || []).map(Number).filter(n => Number.isFinite(n) && n > 0));
+  for (const m of s.matchAll(PRICE_TOKEN_RE)) {
+    const num = Number(m[1] || m[2] || m[3]);
+    if (!allowedPriceSet.has(num)) return '含疑似价格';
+  }
+  return '';
+}
+function stockCap(n) { return Math.min(5, Math.max(1, Math.floor(Number(n) || 5))); }
 module.exports = {
+  isWelcome, unsafeDraft, extractAllowedContext, stockCap,
   facebookInvitation, shouldCloseOffTopic,
-  phoneNumberRegion, hasBlockedQuestion, trimRepeatedGreeting,
+  phoneNumberRegion, hasBlockedQuestion, trimRepeatedGreeting, PAYMENT_SECURITY_RE,
   isPinned, humanReplied, isSensitive, isCoolingDown, quotaExceeded, chooseDecision,
   normalizePrecision, normalizePurpose, normalizeConfidence, normalizeRiskFlags, hasBlockingRisk, strongSignalCount, HARD_STOP_RE, decideQualification, isQualified, parseVerdict,
   parseTs, silenceHours, isRefusal, followupDue, catalogHandoffReason, summarizeDugUp,

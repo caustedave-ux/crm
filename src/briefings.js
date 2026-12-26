@@ -238,7 +238,6 @@ function parseAiJson(text) {
 }
 async function callDeepSeek(customer, products, articles, language) {
   const api = require('./aiProvider');
-  if (!api.status().ok) throw new Error('未配置 AI Key，请先到系统设置 → AI 接入 填写豆包或 DeepSeek');
   const languageName = LANGUAGES[language] || LANGUAGES.en;
   const productText = products.length ? products.map(p => [p.product_name_en || p.product_name, p.model].filter(Boolean).join(' / ')).join('; ') : '暂无报价产品记录';
   const articleText = articles.map((a, i) => ['[' + (i + 1) + '] ' + a.title, '来源：' + a.source,
@@ -369,16 +368,23 @@ async function sendBriefing(userId, id, options) {
   const stamp = nowStr();
   run(`UPDATE briefings SET status='sent',sent_at=?,channel='whatsapp',error='',updated_at=? WHERE id=? AND user_id=?`, stamp, stamp, b.id, uid);
   let action = null;
-  if (b.tier_action_id) action = get('SELECT * FROM tier_actions WHERE id=? AND user_id=?', b.tier_action_id, uid);
+  if (b.tier_action_id) action = get(`SELECT * FROM tier_actions WHERE id=? AND user_id=? AND customer_id=?
+    AND action_type='monthly_brief' AND period_key=?`, b.tier_action_id, uid, b.customer_id, b.period_key);
   if (!action) action = attachTierAction(uid, b.customer_id, b.period_key, b.id);
   if (action) {
     run(`UPDATE tier_actions SET status='completed',completed_at=COALESCE(completed_at,?) WHERE id=? AND user_id=?`, stamp, action.id, uid);
-    if (action.activity_id) {
-      const a = get('SELECT * FROM activities WHERE id=? AND user_id=?', action.activity_id, uid);
+    const marker = '【B类行业简报 · ' + b.period_key + '】';
+    const extra = marker + '\n' + b.subject + '\n简报记录：/briefings/' + b.id;
+    if (!action.activity_id) {
+      const history = run(`INSERT INTO activities(customer_id,user_id,type,subject,content,contact_person,
+        activity_date,created_at,created_by,archived,completed_at,outcome)
+        VALUES(?,?,'WhatsApp',?,?,?,?,?,'客户分层自动化',1,?,'行业简报已通过 WhatsApp 发送')`,
+        b.customer_id,uid,'B类客户月度行业简报 · ' + b.period_key.slice(6),extra,b.contact_person || '',stamp,stamp,stamp);
+      run('UPDATE tier_actions SET activity_id=? WHERE id=? AND user_id=?',history.lastInsertRowid,action.id,uid);
+    } else {
+      const a = get('SELECT * FROM activities WHERE id=? AND user_id=? AND customer_id=?', action.activity_id, uid,b.customer_id);
       if (a) {
-        const marker = '【B类行业简报 · ' + b.period_key + '】';
         const oldContent = String(a.content || '');
-        const extra = marker + '\n' + b.subject + '\n简报记录：/briefings/' + b.id;
         if (!oldContent.includes(marker)) {
           run(`UPDATE activities SET content=?,archived=1,completed_at=?,outcome=? WHERE id=? AND user_id=?`,
             oldContent + (oldContent ? '\n\n' : '') + extra, stamp, '行业简报已通过 WhatsApp 发送', a.id, uid);

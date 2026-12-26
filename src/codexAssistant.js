@@ -2,7 +2,9 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { spawn } = require('child_process');
+const TOML = require('@iarna/toml');
 
 const MAX_QUESTION_LENGTH = 4000;
 const MAX_CONTEXT_LENGTH = 160000;
@@ -15,10 +17,61 @@ function cliCommand() {
   if (configured) return { command: configured, prefixArgs: [], shell: process.platform === 'win32' && /\.cmd$/i.test(configured) };
 
   if (process.platform === 'win32') {
+    const appBins = path.join(process.env.LOCALAPPDATA || '', 'OpenAI', 'Codex', 'bin');
+    try {
+      const binaries = fs.readdirSync(appBins).map(name => path.join(appBins, name, 'codex.exe'))
+        .filter(file => fs.existsSync(file))
+        .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+      if (binaries.length) return { command: binaries[0], prefixArgs: [], shell: false };
+    } catch {}
     const npmCli = path.join(process.env.APPDATA || '', 'npm', 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    // 直接启动原生进程，超时终止时不留下 npm 包装器的子进程。
+    const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+    const native = path.resolve(npmCli, '../../node_modules/@openai', 'codex-win32-' + process.arch,
+      'vendor', arch + '-pc-windows-msvc', 'bin', 'codex.exe');
+    if (fs.existsSync(native)) return { command: native, prefixArgs: [], shell: false };
     if (fs.existsSync(npmCli)) return { command: process.execPath, prefixArgs: [npmCli], shell: false };
   }
   return { command: 'codex', prefixArgs: [], shell: false };
+}
+
+function activeCodexConfig() {
+  const configPath = process.env.CC_SWITCH_CODEX_CONFIG
+    || path.join(os.homedir(), '.codex', 'config.toml');
+  const config = TOML.parse(fs.readFileSync(configPath, 'utf8'));
+  const providerId = String(config.model_provider || '').trim();
+  const provider = config.model_providers && config.model_providers[providerId];
+  if (!providerId || !provider || !provider.base_url || !provider.wire_api) {
+    throw new Error('未找到 CC Switch 当前 Codex 服务商配置');
+  }
+  return {
+    providerId,
+    model: String(config.model || '').trim(),
+    reasoningEffort: String(config.model_reasoning_effort || '').trim(),
+    provider,
+  };
+}
+
+function configStatus() {
+  try {
+    const current = activeCodexConfig();
+    return { ready: true, provider: String(current.provider.name || current.providerId).slice(0, 80), model: current.model.slice(0, 100) };
+  } catch {
+    return { ready: false, provider: '', model: '' };
+  }
+}
+
+function writeIsolatedConfig(workDir, snapshot) {
+  const current = snapshot || activeCodexConfig();
+  const config = {
+    disable_response_storage: true,
+    model_provider: current.providerId,
+    model_providers: { [current.providerId]: { ...current.provider } },
+  };
+  if (current.model) config.model = current.model;
+  if (current.reasoningEffort) config.model_reasoning_effort = current.reasoningEffort;
+  fs.writeFileSync(path.join(workDir, 'config.toml'), TOML.stringify(config), { mode: 0o600 });
+  return current;
 }
 
 function buildPrompt(question, context) {
@@ -47,11 +100,22 @@ function runCodex(prompt, options) {
   fs.mkdirSync(tempRoot, { recursive: true });
   const workDir = fs.mkdtempSync(path.join(tempRoot, 'crm-codex-'));
   const outputFile = path.join(workDir, 'answer.txt');
+  const schemaFile = path.join(workDir, 'schema.json');
+  try {
+    writeIsolatedConfig(workDir, opts.configSnapshot);
+  } catch (err) {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    throw err;
+  }
+  if (opts.schema) fs.writeFileSync(schemaFile, JSON.stringify(opts.schema));
   const args = [
     '--ask-for-approval', 'never',
     ...(model ? ['--model', model] : []),
     'exec',
-    '--ignore-user-config',
+    ...(opts.schema ? ['--output-schema', schemaFile] : []),
+    '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'multi_agent',
+    '--disable', 'apps', '--disable', 'plugins', '--disable', 'shell_snapshot',
+    '--disable', 'web_search_indexed_default',
     '--ephemeral',
     '--skip-git-repo-check',
     '--sandbox', 'read-only',
@@ -82,7 +146,7 @@ function runCodex(prompt, options) {
         shell: cli.shell,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: Object.assign({}, process.env, { NO_COLOR: '1' }),
+        env: Object.assign({}, process.env, { NO_COLOR: '1', TEMP: tempRoot, TMP: tempRoot, CODEX_HOME: workDir }),
       });
     } catch (e) {
       finish(new Error('无法启动 Codex CLI：' + e.message));
@@ -104,8 +168,18 @@ function runCodex(prompt, options) {
     child.on('close', code => {
       if (code !== 0) {
         const rawError = (stderr || stdout).trim();
+        if (opts.schema) {
+          // CLI 的诊断输出可能回显整段客户资料。
+          const reason = /401|403|unauthorized|invalid[_ -]?api[_ -]?key|missing bearer/i.test(rawError)
+            ? 'CC Switch 服务商授权失败'
+            : /usage limit|quota|rate limit|429/i.test(rawError) ? 'CC Switch 服务商额度或速率限制'
+              : /no such model|model.*(?:not found|unavailable)/i.test(rawError) ? '当前服务商不支持所选模型'
+                : '调用失败';
+          finish(new Error('Codex ' + reason));
+          return;
+        }
         if (/401|invalid[_ -]?api[_ -]?key|authentication fails?/i.test(rawError)) {
-          finish(new Error('Codex 登录凭证无效。请在运行 CRM 的 Windows 账号中执行 codex login --device-auth，并完成 ChatGPT 登录；也可以配置有效的 OpenAI API Key。'));
+          finish(new Error('Codex 当前服务商授权失败，请检查 CC Switch 中选定的服务商和额度。'));
           return;
         }
         const detail = rawError.slice(-1200);
@@ -113,7 +187,7 @@ function runCodex(prompt, options) {
         return;
       }
       try {
-        const answer = fs.readFileSync(outputFile, 'utf8').trim() || stdout.trim();
+        const answer = fs.readFileSync(outputFile, 'utf8').trim() || (opts.schema ? '' : stdout.trim());
         finish(null, answer || '（无回复）');
       } catch (e) {
         finish(new Error('无法读取 Codex 回复：' + e.message));
@@ -139,6 +213,8 @@ async function ask(question, context, options) {
 }
 
 module.exports = {
+  activeCodexConfig,
+  configStatus,
   ask,
   buildPrompt,
   runCodex,

@@ -7,9 +7,15 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { run, get, all, getSetting, setSetting } = require('./db');
+const { spawn } = require('child_process');
+const readline = require('readline');
+const { run, get, all, transaction, getSetting, setSetting } = require('./db');
 const { nowStr, todayStr, addDays } = require('./util');
 const { normalizePhone, importMessages } = require('./waImport');
+const aiProvider = require('./aiProvider');
+const { LOCATION_ERROR, shopAddress, verifiedCompanyAddress, companyLocationPrompt, renderCompanyLocation } = require('./waCompanyLocation');
+const { BLOCKED_ERROR, contactJid, contactPhone } = require('./waBlocklist');
+const { isCustomerBound, BOUND_REASON } = require('./waCustomerBinding');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 // 允许用环境变量指向别处：跑测试/演练时不要动真实登录态
@@ -279,23 +285,24 @@ function lookupWebVersion(B, url, refresh = false) {
   return lookup.promise;
 }
 
-/** 测一下代理能不能出网（不碰 WhatsApp，只测连通性）。 */
+// 仅验证与 Baileys 相同的 WebSocket 升级，不发登录请求或申请二维码。
 async function testProxy() {
-  const agent = buildAgent();
   const started = Date.now();
   try {
-    const https = require('https');
-    const opts = { method: 'HEAD', timeout: 8000 };
-    if (agent) opts.agent = agent;
-    const status = await new Promise((resolve, reject) => {
-      const req = https.request('https://web.whatsapp.com/', opts, (res) => { res.resume(); resolve(res.statusCode); });
-      req.on('timeout', () => { req.destroy(new Error('超时')); });
-      req.on('error', reject);
-      req.end();
+    const WebSocket = require('ws');
+    const agent = buildAgent();
+    await new Promise((resolve, reject) => {
+      const ws = new WebSocket('wss://web.whatsapp.com/ws/chat', {
+        origin: 'https://web.whatsapp.com', agent: agent || undefined, handshakeTimeout: 10000,
+      });
+      const deadline = setTimeout(() => { reject(new Error('连接超时')); ws.terminate(); }, 12000);
+      ws.once('open', () => { clearTimeout(deadline); resolve(); ws.terminate(); });
+      ws.on('error', e => { clearTimeout(deadline); reject(e); });
+      ws.once('close', () => { clearTimeout(deadline); reject(new Error('连接提前关闭')); });
     });
-    return { ok: true, status, ms: Date.now() - started, via: agent ? proxyUrl() : '直连' };
+    return { ok: true, ms: Date.now() - started };
   } catch (e) {
-    return { ok: false, error: e.message, ms: Date.now() - started, via: agent ? proxyUrl() : '直连' };
+    return { ok: false, error: e.message, ms: Date.now() - started };
   }
 }
 
@@ -364,12 +371,139 @@ function chatPhone(jid) {
   return raw.split(':')[0];
 }
 
+function chatJids(chat, userId) {
+  const phone = contactPhone(chat.jid, chat.phone);
+  if (!phone || chat.is_group) return [chat.jid];
+  return [...new Set([chat.jid, ...all(`SELECT c.jid FROM wa_chats c
+    WHERE c.account_id=? AND COALESCE(c.is_group,0)=0 AND (c.phone=? OR c.jid=?) AND ${visibleChatsSql()}`,
+  chat.account_id, phone, phone + '@s.whatsapp.net', userId, userId).map(row => row.jid).filter(contactJid)])];
+}
+
+function chatMessageArgs(chat, userId) {
+  const jids = chatJids(chat, userId);
+  return { scope: `account_id=? AND chat_jid IN (${jids.map(() => '?').join(',')})`, params: [chat.account_id, ...jids] };
+}
+
+function customerLanguage(chat, userId) {
+  if (chat.is_group) return '';
+  const { scope, params } = chatMessageArgs(chat, userId);
+  const rows = all(`SELECT kind, text, media_name, transcription FROM wa_messages
+    WHERE ${scope} AND from_me=0 AND kind IN ('text','image','video','document','audio')
+    ORDER BY ts DESC, id DESC LIMIT 24`, ...params);
+  return require('./waCompose').infer(rows);
+}
+
+function isBlockedContact(accountId, jid, phone = '', alternate = '') {
+  const primary = contactJid(jid);
+  if (!primary) return false;
+  const other = contactJid(alternate);
+  const number = contactPhone(primary, phone) || contactPhone(other) ||
+    contactPhone(primary, get('SELECT phone FROM wa_chats WHERE account_id=? AND jid=?', accountId, jid)?.phone);
+  return !!get("SELECT 1 FROM wa_blocklist WHERE account_id=? AND (jid IN (?,?) OR (phone<>'' AND phone=?))",
+    accountId, primary, other, number);
+}
+
+function isBlockedChat(chat) {
+  return !chat.is_group && isBlockedContact(chat.account_id, chat.jid, chat.phone);
+}
+
+function saveBlockedContact(accountId, jid, phone) {
+  run("INSERT INTO wa_blocklist(account_id,jid,phone) VALUES(?,?,?) ON CONFLICT(account_id,jid) DO UPDATE SET phone=COALESCE(NULLIF(excluded.phone,''),wa_blocklist.phone)",
+    accountId, jid, phone);
+}
+
+async function blockedContactPhone(accountId, sock, jid) {
+  const row = get("SELECT phone FROM wa_chats WHERE account_id=? AND jid=? AND phone<>''", accountId, jid);
+  const phone = contactPhone(jid, row?.phone);
+  if (phone || !jid.endsWith('@lid')) return phone;
+  const pn = await sock.signalRepository.lidMapping.getPNForLID(jid);
+  return contactPhone(pn);
+}
+
+function queueBlocklist(session, action) {
+  const next = (session.blocklistQueue || Promise.resolve()).then(action);
+  session.blocklistQueue = next.catch(() => {});
+  return next;
+}
+
+function refreshBlocklist(session, accountId, alive) {
+  const sock = session.sock;
+  return queueBlocklist(session, async () => {
+    if (!alive() || session.status !== 'online') return;
+    const jids = [...new Set((await sock.fetchBlocklist()).map(contactJid).filter(Boolean))];
+    const entries = await Promise.all(jids.map(async jid => [jid, await blockedContactPhone(accountId, sock, jid)]));
+    if (!alive() || session.status !== 'online') return;
+    transaction(() => {
+      const previous = new Map(all('SELECT jid,phone FROM wa_blocklist WHERE account_id=?', accountId).map(row => [row.jid, row.phone]));
+      run('DELETE FROM wa_blocklist WHERE account_id=?', accountId);
+      for (const [jid, phone] of entries) saveBlockedContact(accountId, jid, phone || previous.get(jid) || '');
+    });
+  });
+}
+
+async function setContactBlocked(userId, jid, phone, block) {
+  const uid = Number(userId);
+  const session = sessions.get(uid);
+  const account = get('SELECT id FROM wa_accounts WHERE user_id=?', uid);
+  const contact = contactJid(jid);
+  if (!contact) return { ok: false, error: '仅支持拉黑 WhatsApp 单聊联系人' };
+  if (!account || session?.status !== 'online') return { ok: false, error: '请先连接 WhatsApp，再修改黑名单' };
+  const sock = session.sock;
+  const alive = () => sessions.get(uid) === session && session.status === 'online';
+  try {
+    return await queueBlocklist(session, async () => {
+      if (!alive()) return { ok: false, error: 'WhatsApp 连接已中断，请重新连接后再试' };
+      const ownJids = [contactJid(sock.user?.id), contactJid(sock.user?.lid)];
+      const number = contactPhone(contact, phone) || await blockedContactPhone(account.id, sock, contact);
+      const pn = number ? number + '@s.whatsapp.net' : '';
+      if (ownJids.includes(contact) || (pn && ownJids.includes(pn))) {
+        return { ok: false, error: '无法拉黑当前登录的 WhatsApp 账号' };
+      }
+      const mapping = sock.signalRepository.lidMapping;
+      const lid = contact.endsWith('@lid') ? contact : contactJid(await mapping.getLIDForPN(contact));
+      if (!lid) return { ok: false, error: 'WhatsApp 暂时无法识别此联系人，请在手机 WhatsApp 中操作' };
+      if (ownJids.includes(lid)) return { ok: false, error: '无法拉黑当前登录的 WhatsApp 账号' };
+      if (block && pn && !(await mapping.getPNForLID(lid))) {
+        await mapping.storeLIDPNMappings([{ lid, pn }]);
+      }
+      if (block && !pn) return { ok: false, error: 'WhatsApp 暂时无法识别此联系人的号码，请在手机 WhatsApp 中拉黑' };
+      if (!alive()) return { ok: false, error: 'WhatsApp 连接已中断，请重新连接后再试' };
+      await sock.updateBlockStatus(lid, block ? 'block' : 'unblock');
+      if (sessions.get(uid) === session) {
+        transaction(() => {
+          run("DELETE FROM wa_blocklist WHERE account_id=? AND (jid IN (?,?) OR (phone<>'' AND phone=?))",
+            account.id, contact, lid, number);
+          if (block) saveBlockedContact(account.id, lid, number);
+        });
+      }
+      return { ok: true };
+    });
+  } catch (e) {
+    waErr('WhatsApp 黑名单同步失败，账号 ' + uid + '：', e.output?.statusCode || e.code || e.name);
+    return { ok: false, error: 'WhatsApp 未确认黑名单操作，请检查连接后重试' };
+  }
+}
+
+function waPinnedValue(pinned) {
+  if (pinned === undefined) return undefined;
+  if (pinned === null || pinned === false || pinned === 0) return '';
+  if (typeof pinned === 'object' && pinned !== null && typeof pinned.toNumber === 'function') {
+    const num = pinned.toNumber();
+    return num > 0 ? nowStr() : '';
+  }
+  const n = Number(pinned);
+  if (Number.isFinite(n)) return n > 0 ? nowStr() : '';
+  return pinned ? nowStr() : '';
+}
+
 function upsertChat(accountId, jid, patch) {
   const p = patch || {};
   const t = nowStr();
   const isGroup = !!(p.isGroup || String(jid).endsWith('@g.us'));
   const isLid = String(jid).endsWith('@lid');
   const phone = isGroup || isLid ? (p.phone || '') : (p.phone || chatPhone(jid));
+  const hasWaPinned = p.waPinned !== undefined;
+  const waPinnedVal = hasWaPinned ? String(p.waPinned || '') : '';
   const ad = p.ad && p.ad.has ? p.ad : null;
   const present = ad ? 1 : 0;
   const adSourceId = ad ? String(ad.sourceId || '') : '';
@@ -385,6 +519,7 @@ function upsertChat(accountId, jid, patch) {
   const exists = get('SELECT id FROM wa_chats WHERE account_id=? AND jid=?', accountId, jid);
   if (exists) {
     run(`UPDATE wa_chats SET name=CASE WHEN ?<>'' THEN ? ELSE name END, phone=CASE WHEN ?<>'' THEN ? ELSE phone END,
+         wa_pinned_at=CASE WHEN ?=1 THEN ? ELSE wa_pinned_at END,
          last_msg_text=CASE WHEN ? IS NULL THEN last_msg_text WHEN last_msg_at IS NULL OR ?>=last_msg_at THEN ? ELSE last_msg_text END,
          last_msg_at=CASE WHEN ? IS NULL THEN last_msg_at WHEN last_msg_at IS NULL OR ?>=last_msg_at THEN ? ELSE last_msg_at END,
          ad_source_id=CASE WHEN COALESCE(ad_source_id,'')='' AND ?=1 THEN ? ELSE ad_source_id END,
@@ -401,6 +536,7 @@ function upsertChat(accountId, jid, patch) {
          ad_last_seen_at=CASE WHEN ?=1 THEN ? ELSE ad_last_seen_at END,
          updated_at=? WHERE id=?`,
       p.name || '', p.name || '', phone, phone,
+      hasWaPinned ? 1 : 0, waPinnedVal,
       p.lastMsgAt || null, p.lastMsgAt || null, p.lastMsgText || '',
       p.lastMsgAt || null, p.lastMsgAt || null, p.lastMsgAt || null,
       present, adSourceId, present, adSourceType, present, adSourceUrl, present, adTitle,
@@ -408,19 +544,23 @@ function upsertChat(accountId, jid, patch) {
       present, adRef, present, adData, present, t, present, t, t, exists.id);
     return exists.id;
   }
-  const r = run(`INSERT INTO wa_chats(account_id,jid,phone,name,is_group,last_msg_at,last_msg_text,unread,
+  const r = run(`INSERT INTO wa_chats(account_id,jid,phone,name,is_group,wa_pinned_at,last_msg_at,last_msg_text,unread,
       ad_source_id,ad_source_type,ad_source_url,ad_title,ad_body,ad_media_type,ad_thumbnail_url,ad_ctwa_clid,ad_ref,ad_data,ad_first_seen_at,ad_last_seen_at,created_at,updated_at)
-    VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    accountId, jid, phone, p.name || '', isGroup ? 1 : 0, p.lastMsgAt || null, p.lastMsgText || null,
+    VALUES(?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    accountId, jid, phone, p.name || '', isGroup ? 1 : 0, waPinnedVal, p.lastMsgAt || null, p.lastMsgText || null,
     adSourceId, adSourceType, adSourceUrl, adTitle, adBody, adMediaType, adThumbnailUrl, adCtwaClid, adRef, adData,
     ad ? t : null, ad ? t : null, t, t);
   return Number(r.lastInsertRowid);
 }
 function unwrap(mc) {
   if (!mc) return null;
+  const normalizeContent = baileys?.normalizeMessageContent;
+  if (normalizeContent) return normalizeContent(mc);
   if (mc.ephemeralMessage) return unwrap(mc.ephemeralMessage.message);
   if (mc.viewOnceMessage) return unwrap(mc.viewOnceMessage.message);
   if (mc.viewOnceMessageV2) return unwrap(mc.viewOnceMessageV2.message);
+  if (mc.viewOnceMessageV2Extension) return unwrap(mc.viewOnceMessageV2Extension.message);
+  if (mc.associatedChildMessage) return unwrap(mc.associatedChildMessage.message);
   if (mc.documentWithCaptionMessage) return unwrap(mc.documentWithCaptionMessage.message);
   if (mc.editedMessage) return unwrap(mc.editedMessage.message);
   return mc;
@@ -439,10 +579,23 @@ function extract(msg) {
   else if (mc.stickerMessage) { kind = 'sticker'; }
   else if (mc.locationMessage) { kind = 'location'; text = mc.locationMessage.name || ''; }
   else if (mc.contactMessage) { kind = 'contact'; text = mc.contactMessage.displayName || ''; }
+  else if (mc.contactsArrayMessage) { kind = 'contact'; text = mc.contactsArrayMessage.displayName || ''; }
+  else if (mc.liveLocationMessage) { kind = 'location'; text = mc.liveLocationMessage.caption || '[实时位置]'; }
+  else if (mc.ptvMessage) { kind = 'video'; text = '[即时视频]'; }
+  else if (mc.pollCreationMessage || mc.pollCreationMessageV2 || mc.pollCreationMessageV3) {
+    kind = 'poll';
+    text = (mc.pollCreationMessage || mc.pollCreationMessageV2 || mc.pollCreationMessageV3).name || '';
+  } else if (mc.buttonsResponseMessage || mc.listResponseMessage || mc.templateButtonReplyMessage || mc.interactiveResponseMessage) {
+    kind = 'interactive';
+    text = mc.buttonsResponseMessage?.selectedDisplayText || mc.listResponseMessage?.title ||
+      mc.templateButtonReplyMessage?.selectedDisplayText || mc.interactiveResponseMessage?.body?.text || '';
+  } else if (baileys?.extractMessageContent) {
+    text = baileys.extractMessageContent(mc)?.conversation || '';
+  }
   return { text: String(text || '').trim(), kind };
 }
 
-const KIND_LABEL = { image: '[图片]', video: '[视频]', audio: '[语音]', document: '[文件]', sticker: '[贴纸]', location: '[位置]', contact: '[名片]' };
+const KIND_LABEL = { image: '[图片]', video: '[视频]', audio: '[语音]', document: '[文件]', sticker: '[贴纸]', location: '[位置]', contact: '[名片]', poll: '[投票]', interactive: '[互动回复]' };
 
 function contextInfoOf(message) {
   const mc = unwrap(message) || {};
@@ -466,6 +619,7 @@ function adInfoOf(message) {
   const ref = pick(ad.ref, 1000);
   const has = !!(sourceId || sourceType || sourceUrl || title || body || ctwaClid || ref);
   if (!has) return { has: false };
+  const thumbnail = ad.thumbnail instanceof Uint8Array ? ad.thumbnail : null;
   const payload = {
     externalAdReply: {
       title, body, mediaType: pick(ad.mediaType, 50), thumbnailUrl: pick(ad.thumbnailUrl, 1500),
@@ -485,8 +639,24 @@ function adInfoOf(message) {
   return {
     has: true, sourceId, sourceType, sourceUrl, title, body,
     mediaType: pick(ad.mediaType, 50), thumbnailUrl: pick(ad.thumbnailUrl, 1500),
-    ctwaClid, ref, data: JSON.stringify(payload).slice(0, 12000),
+    thumbnail, ctwaClid, ref, data: JSON.stringify(payload).slice(0, 12000),
   };
+}
+
+function saveAdThumbnail(accountId, thumbnail) {
+  if (!thumbnail?.length || thumbnail.length > 2 * 1024 * 1024) return '';
+  const buffer = Buffer.from(thumbnail);
+  let mime = '';
+  if (buffer.subarray(0, 3).toString('hex') === 'ffd8ff') mime = 'image/jpeg';
+  if (buffer.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') mime = 'image/png';
+  if (buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') mime = 'image/webp';
+  if (!mime) return '';
+  try {
+    return saveMediaBuffer(accountId, buffer, { kind: 'image', mime });
+  } catch (e) {
+    waErr('保存广告图片失败：', e.code || e.name);
+    return '';
+  }
 }
 
 function quotedMeta(msg) {
@@ -615,6 +785,7 @@ function storeMessage(accountId, msg, opts) {
     for (const cand of [msg.key.remoteJidAlt, msg.key.senderPn, msg.key.participantPn]) {
       if (cand && String(cand).endsWith('@s.whatsapp.net')) { pn = chatPhone(cand); break; }
     }
+    if (!fromMe && opts?.live && isBlockedContact(accountId, jid, pn, msg.key.remoteJidAlt)) return null;
     const { text, kind } = extract(msg);
     const ad = !fromMe ? adInfoOf(msg.message) : { has: false };
     const body = text || KIND_LABEL[kind] || (ad.has ? '客户点击了 WhatsApp 广告' : '');
@@ -628,8 +799,15 @@ function storeMessage(accountId, msg, opts) {
     const senderJid = msg.key.participant || msg.participant || '';
     const quoted = quotedMeta(msg);
     const receiptMeta = fromMe ? receiptMetaFromMessage(msg) : { status: 0, deliveredAt: '', readAt: '' };
-    const exists = get('SELECT id FROM wa_messages WHERE account_id=? AND msg_id=?', accountId, msg.key.id);
+    const exists = get('SELECT id, ad_thumbnail_path FROM wa_messages WHERE account_id=? AND msg_id=?', accountId, msg.key.id);
+    const original = fromMe && opts?.original && text === opts.sentText ? opts.original : '';
+    const adThumbnailPath = exists?.ad_thumbnail_path || saveAdThumbnail(accountId, ad.thumbnail);
     if (exists) {
+      if (original) run('UPDATE wa_messages SET translated=? WHERE id=? AND from_me=1 AND text=?', original, exists.id, text);
+      if (opts && opts.autoReply) run('UPDATE wa_messages SET is_auto_reply=1 WHERE id=? AND from_me=1', exists.id);
+      if (pn && jid.endsWith('@lid')) {
+        run("UPDATE wa_chats SET phone=? WHERE account_id=? AND jid=? AND COALESCE(phone,'')=''", pn, accountId, jid);
+      }
       if (fromMe && receiptMeta.status > 0) {
         const receiptAt = receiptMeta.status >= 4 ? receiptMeta.readAt : receiptMeta.deliveredAt;
         updateMessageReceipt(accountId, msg.key.id, receiptMeta.status, receiptAt, false);
@@ -642,24 +820,26 @@ function storeMessage(accountId, msg, opts) {
           ad_body=CASE WHEN COALESCE(ad_body,'')='' THEN ? ELSE ad_body END,
           ad_media_type=CASE WHEN COALESCE(ad_media_type,'')='' THEN ? ELSE ad_media_type END,
           ad_thumbnail_url=CASE WHEN COALESCE(ad_thumbnail_url,'')='' THEN ? ELSE ad_thumbnail_url END,
+          ad_thumbnail_path=CASE WHEN COALESCE(ad_thumbnail_path,'')='' THEN ? ELSE ad_thumbnail_path END,
           ad_ctwa_clid=CASE WHEN COALESCE(ad_ctwa_clid,'')='' THEN ? ELSE ad_ctwa_clid END,
           ad_ref=CASE WHEN COALESCE(ad_ref,'')='' THEN ? ELSE ad_ref END,
           ad_data=CASE WHEN COALESCE(ad_data,'')='' THEN ? ELSE ad_data END WHERE id=?`,
           ad.sourceId || '', ad.sourceType || '', ad.sourceUrl || '', ad.title || '', ad.body || '',
-          ad.mediaType || '', ad.thumbnailUrl || '', ad.ctwaClid || '', ad.ref || '', ad.data || '', exists.id);
+          ad.mediaType || '', ad.thumbnailUrl || '', adThumbnailPath, ad.ctwaClid || '', ad.ref || '', ad.data || '', exists.id);
         const chatId = upsertChat(accountId, jid, { ad });
         const chat = get('SELECT * FROM wa_chats WHERE id=?', chatId);
         if (chat && chat.customer_id) copyAdAttributionToCustomer(chat.customer_id, chat);
       }
       return exists.id;
     }
+    const isAutoReply = (fromMe && opts && opts.autoReply) ? 1 : 0;
     const r = run(`INSERT INTO wa_messages(account_id,chat_jid,msg_id,from_me,kind,text,translated,media_path,media_name,media_mime,
         sender_name,sender_jid,quoted_msg_id,quoted_preview,ad_source_id,ad_source_type,ad_source_url,ad_title,ad_body,
-        ad_media_type,ad_thumbnail_url,ad_ctwa_clid,ad_ref,ad_data,ts,created_at)
-      VALUES(?,?,?,?,?,?,'','','','',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      accountId, jid, msg.key.id, fromMe ? 1 : 0, kind, body, senderName, senderJid, quoted.id, quoted.preview,
+        ad_media_type,ad_thumbnail_url,ad_thumbnail_path,ad_ctwa_clid,ad_ref,ad_data,is_auto_reply,ts,created_at)
+      VALUES(?,?,?,?,?,?,?,'','','',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      accountId, jid, msg.key.id, fromMe ? 1 : 0, kind, body, original, senderName, senderJid, quoted.id, quoted.preview,
       ad.sourceId || '', ad.sourceType || '', ad.sourceUrl || '', ad.title || '', ad.body || '', ad.mediaType || '',
-      ad.thumbnailUrl || '', ad.ctwaClid || '', ad.ref || '', ad.data || '', ts, nowStr());
+      ad.thumbnailUrl || '', adThumbnailPath, ad.ctwaClid || '', ad.ref || '', ad.data || '', isAutoReply, ts, nowStr());
     if (fromMe) {
       const receiptAt = receiptMeta.status >= 4 ? receiptMeta.readAt : receiptMeta.deliveredAt;
       updateMessageReceipt(accountId, msg.key.id, Math.max(1, receiptMeta.status),
@@ -674,18 +854,20 @@ function storeMessage(accountId, msg, opts) {
       ad,
     });
     // 本地未读只统计实时收到的消息；历史同步和本人发出的消息不能制造红点。
-    if (fromMe) {
+    if (fromMe && opts?.live) {
       run('UPDATE wa_chats SET unread=0, updated_at=? WHERE id=?', nowStr(), chatId);
-    } else if (opts && opts.markUnread) {
-      run('UPDATE wa_chats SET unread=COALESCE(unread,0)+1, last_inbound_at=?, updated_at=? WHERE id=?',
+    } else if (!fromMe && opts?.markUnread) {
+      run("UPDATE wa_chats SET unread=COALESCE(unread,0)+1, last_inbound_at=MAX(COALESCE(last_inbound_at,''),?), updated_at=? WHERE id=?",
         ts, nowStr(), chatId);
-    } else if (opts && opts.live) {
-      run('UPDATE wa_chats SET last_inbound_at=?, updated_at=? WHERE id=?', ts, nowStr(), chatId);
+    } else if (!fromMe && opts?.live) {
+      run("UPDATE wa_chats SET last_inbound_at=MAX(COALESCE(last_inbound_at,''),?), updated_at=? WHERE id=?", ts, nowStr(), chatId);
     }
     const chat = get('SELECT * FROM wa_chats WHERE account_id=? AND jid=?', accountId, jid);
     if (chat && chat.customer_id) copyAdAttributionToCustomer(chat.customer_id, chat);
     if (chat && !chat.customer_id && !chat.is_group) autoBindChat(chat);
-    if (opts && opts.live) setTimeout(() => { try { syncChatFollowup(chatId); } catch (e) {} }, 120);
+    if (chat?.customer_id && !chat.is_group && (chat.sync_followup || fromMe)) {
+      queueFollowup(chatId);
+    }
     // 会话消息只按需翻译；实时收消息时不调用翻译服务，避免无谓的外部请求。
     return Number(r.lastInsertRowid);
   } catch (e) {
@@ -732,7 +914,7 @@ function autoBindChat(chat) {
     const phone = normalizePhone(chat.phone);
     if (!phone) return;
     // 客户隔离：私有客户只能由所属业务员匹配；公共池客户按共享规则允许匹配。
-    const customers = all(`SELECT id, whatsapp, user_id, COALESCE(in_pool,0) AS in_pool
+    const customers = all(`SELECT id, whatsapp, phone, contact_phone, user_id, COALESCE(in_pool,0) AS in_pool
       FROM customers
       WHERE user_id=? OR COALESCE(in_pool,0)=1
       ORDER BY CASE WHEN user_id=? THEN 0 ELSE 1 END, id`, account.user_id, account.user_id);
@@ -747,6 +929,10 @@ function autoBindChat(chat) {
       candidates = contactRows
         .filter(c => normalizePhone(c.mobile) === phone)
         .map(c => c.id);
+    }
+    if (!candidates.length && phone.length >= 8) {
+      candidates = customers.filter(c => !c.in_pool && !normalizePhone(c.whatsapp) &&
+        [c.phone,c.contact_phone].some(n => normalizePhone(n) === phone)).map(c => c.id);
     }
     if (!candidates.length && phone.length >= 9) {
       const tail = phone.slice(-9);
@@ -769,6 +955,8 @@ function autoBindChat(chat) {
     const unique = [...new Set(candidates)];
     if (unique.length === 1) {
       run('UPDATE wa_chats SET customer_id=?, updated_at=? WHERE id=?', unique[0], nowStr(), chat.id);
+      chat.customer_id = unique[0];
+      if (!chat.is_group) queueFollowup(chat.id);
       copyAdAttributionToCustomer(unique[0], get('SELECT * FROM wa_chats WHERE id=?', chat.id));
     }
   } catch (e) {}
@@ -779,6 +967,19 @@ function markChatRead(chatId) {
   const id = Number(chatId) || 0;
   if (!id) return 0;
   return Number(run('UPDATE wa_chats SET unread=0, updated_at=? WHERE id=?', nowStr(), id).changes || 0);
+}
+
+// 每个会话仅排队一次，历史补发和手机端发送也走相同的同步规则。
+const syncQueue = new Map();
+function queueFollowup(chatId) {
+  if (syncQueue.has(chatId)) return;
+  const task = setTimeout(() => {
+    syncQueue.delete(chatId);
+    try { syncChatFollowup(chatId, false, { reconcileIfDisabled:true }); }
+    catch (err) { waErr('会话 #' + chatId + ' 同步跟进失败：', err.message); }
+  }, 120);
+  task.unref();
+  syncQueue.set(chatId, task);
 }
 
 const WA_SYNC_SOURCE = '内置会话自动同步';
@@ -803,6 +1004,8 @@ function scheduleWhatsAppFollowup(customerId, contactPerson, user, days) {
   const existing = get(`SELECT id, next_follow_date, contact_person FROM activities
     WHERE customer_id=? AND user_id=? AND type='WhatsApp' AND archived=0
       AND subject IN ('WhatsApp 会话跟进','WhatsApp 新客户首次跟进')
+      AND COALESCE(outcome,'')=''
+      AND (subject='WhatsApp 新客户首次跟进' OR (content LIKE 'WhatsApp 当天有聊天，系统自动安排第 %' AND next_follow_notes LIKE 'WhatsApp 聊天自动跟进%'))
     ORDER BY id DESC LIMIT 1`, cid, uid);
   const createdAt = nowStr();
   const followDate = addDays(todayStr(), offset);
@@ -848,17 +1051,16 @@ function ensureTodayWhatsAppFollowups() {
       )
     ORDER BY wc.customer_id, wc.id`, day);
   const done = new Set();
-  let count = 0;
   for (const chat of chats) {
     const key = Number(chat.customer_id) + ':' + Number(chat.user_id);
-    if (done.has(key)) continue;
     const user = get('SELECT * FROM users WHERE id=?', chat.user_id);
     if (!user) continue;
     // 走完整同步：如果今天已有计划跟进，会直接把聊天覆盖进那条记录；
     // 没有当天计划时，才生成独立的“WhatsApp 会话跟进”。
     const r = syncChatFollowup(chat.id, true);
-    if (r.ok) { done.add(key); count++; }
+    if (r.ok) done.add(key);
   }
+  const count = done.size;
   setSetting(markerKey, day);
   return { ok: true, skipped: false, count, day, followDate: addDays(day, 3) };
 }
@@ -894,13 +1096,18 @@ function findTodayFollowupMerge(chat, userId, day) {
   if (importRow && importRow.activity_id) {
     const mapped = get('SELECT * FROM activities WHERE id=? AND customer_id=? AND user_id=?',
       importRow.activity_id, chat.customer_id, userId);
-    if (mapped && !Number(mapped.archived) && (importRow.source === WA_MERGED_SOURCE || String(mapped.content || '').indexOf('【原跟进记录】') >= 0)) {
+    if (mapped && (mapped.archived || get('SELECT 1 FROM tier_actions WHERE activity_id=?',mapped.id))) return null;
+    if (mapped && (importRow.source === WA_MERGED_SOURCE || String(mapped.content || '').includes('【原跟进记录】'))) {
+      if (mapped.next_follow_date !== addDays(day,3) || mapped.next_follow_notes !== 'WhatsApp 当天已沟通，3 天后继续跟进') return null;
       return { target: mapped, previousGeneratedId: null, originalText: mergedOriginalText(mapped.content) };
     }
   }
   const target = get(`SELECT a.* FROM activities a
     WHERE a.customer_id=? AND a.user_id=? AND a.archived=0
       AND NOT EXISTS (SELECT 1 FROM wa_imports wi WHERE wi.activity_id=a.id)
+      AND NOT EXISTS (SELECT 1 FROM tier_actions ta WHERE ta.activity_id=a.id)
+      AND a.type NOT IN ('报价','样品','会议','拜访','展会','询盘')
+      AND COALESCE(a.subject,'') NOT IN ('下次跟进','WhatsApp 会话跟进','WhatsApp 新客户首次跟进')
       AND (
         a.next_follow_date=?
         OR ((a.next_follow_date IS NULL OR a.next_follow_date='') AND substr(COALESCE(a.activity_date,''),1,10)=?)
@@ -915,7 +1122,7 @@ function findTodayFollowupMerge(chat, userId, day) {
 }
 
 /** 把已绑定会话按天同步到客户跟进；wa_imports 保证重复同步只改写、不重复。 */
-function syncChatFollowup(chatId, force) {
+function syncChatFollowup(chatId, force, options = {}) {
   const id = Number(chatId) || 0;
   if (!id) return { ok: false, error: '会话不存在' };
   const chat = get(`SELECT c.*, a.user_id AS account_user_id, cu.user_id AS customer_user_id,
@@ -925,9 +1132,15 @@ function syncChatFollowup(chatId, force) {
     LEFT JOIN customers cu ON cu.id=c.customer_id
     WHERE c.id=?`, id);
   if (!chat || !chat.customer_id || chat.is_group) return { ok: false, error: '请先绑定客户' };
-  if (!Number(chat.sync_followup) && !force) return { ok: false, error: '这个会话未开启自动同步' };
   if (!chat.customer_user_id || Number(chat.customer_user_id) !== Number(chat.account_user_id)) {
     return { ok: false, error: '会话账号与客户归属不一致，已阻止写入' };
+  }
+  if (!Number(chat.sync_followup) && !force) {
+    if (options.reconcileIfDisabled && !options.historyOnly) {
+      require('./followupRules').reconcile(chat.account_user_id,chat.customer_id);
+      return { ok:true, skipped:true };
+    }
+    return { ok: false, error: '这个会话未开启自动同步' };
   }
   const user = get('SELECT * FROM users WHERE id=?', chat.account_user_id);
   if (!user) return { ok: false, error: '找不到会话所属账号' };
@@ -949,11 +1162,11 @@ function syncChatFollowup(chatId, force) {
     };
   }).filter(m => m.date && m.text);
   const day = todayStr();
-  const hasTodayMessages = messages.some(m => m.date === day);
+  const hasTodayMessages = !options.historyOnly && messages.some(m => m.date === day);
   const mergeInfo = hasTodayMessages ? findTodayFollowupMerge(chat, user.id, day) : null;
   const result = importMessages({
     customerId: chat.customer_id,
-    messages,
+    messages: options.days ? messages.filter(m => options.days.has(m.date)) : messages,
     chatKey: 'chat-' + chat.id,
     user,
     source: mergeInfo ? WA_MERGED_SOURCE : WA_SYNC_SOURCE,
@@ -986,6 +1199,7 @@ function syncChatFollowup(chatId, force) {
       result.nextFollowDate = scheduled.followDate;
     }
   }
+  if (result?.ok && !options.historyOnly) require('./followupRules').reconcile(user.id, chat.customer_id);
   return result;
 }
 
@@ -993,6 +1207,7 @@ function mediaMeta(msg) {
   const mc = unwrap(msg && msg.message) || {};
   if (mc.imageMessage) return { kind: 'image', mime: mc.imageMessage.mimetype || 'image/jpeg', fileName: '' };
   if (mc.videoMessage) return { kind: 'video', mime: mc.videoMessage.mimetype || 'video/mp4', fileName: '' };
+  if (mc.ptvMessage) return { kind: 'video', mime: mc.ptvMessage.mimetype || 'video/mp4', fileName: '' };
   if (mc.audioMessage) return { kind: 'audio', mime: mc.audioMessage.mimetype || 'audio/ogg', fileName: '' };
   if (mc.documentMessage) return { kind: 'document', mime: mc.documentMessage.mimetype || 'application/octet-stream', fileName: mc.documentMessage.fileName || '' };
   if (mc.stickerMessage) return { kind: 'sticker', mime: mc.stickerMessage.mimetype || 'image/webp', fileName: '' };
@@ -1099,7 +1314,7 @@ function saveMediaBuffer(accountId, buffer, meta) {
 
 const mediaDownloadsInFlight = new Set();
 
-async function downloadIncomingMedia(sock, accountId, msg, messageId) {
+async function downloadIncomingMedia(sock, accountId, msg, messageId, transcribeAudio) {
   const meta = mediaMeta(msg);
   if (!meta || !messageId || mediaDownloadsInFlight.has(messageId)) return '';
   mediaDownloadsInFlight.add(messageId);
@@ -1120,6 +1335,7 @@ async function downloadIncomingMedia(sock, accountId, msg, messageId) {
     if (!mediaPath) return '';
     run('UPDATE wa_messages SET media_path=?, media_name=?, media_mime=? WHERE id=?',
       mediaPath, String(meta.fileName || ''), String(meta.mime || ''), messageId);
+    if (transcribeAudio && meta.kind === 'audio') enqueueVoiceTranscription(messageId);
     const chat = get('SELECT id FROM wa_chats WHERE account_id=? AND jid=?', accountId, msg.key.remoteJid);
     if (chat) syncChatFollowup(chat.id);
     return mediaPath;
@@ -1132,23 +1348,142 @@ async function downloadIncomingMedia(sock, accountId, msg, messageId) {
   }
 }
 
-/* ---------------- 翻译 ----------------
-   谷歌翻译网页版使用的免费端点：不需要 API Key、不产生账单。
-   属于非官方接口，可能限流或变更；失败时明确报错，不把失败结果写成译文。 */
+// 本地 faster-whisper 常驻进程，模型只加载一次，避免每条语音重复占用数百 MB 内存。
+const VOICE_PYTHON = process.env.CRM_WA_PYTHON || 'D:\\Codex\\venvs\\wa-voice\\Scripts\\python.exe';
+const VOICE_WORKER_SCRIPT = path.join(__dirname, '..', 'tools', 'wa-voice-transcriber.py');
+const voiceQueue = [];
+const voiceQueuedIds = new Set();
+let voiceWorker = null;
+let voiceWorkerPending = null;
+let voiceQueueRunning = false;
 
-// 旧 AI 翻译的拒答识别，保留给历史测试/兼容；谷歌机翻不会返回这类文本。
+function updateVoiceStatus(messageId, status, error) {
+  run(`UPDATE wa_messages SET transcription_status=?, transcription_error=?,
+    transcription_revision=COALESCE(transcription_revision,0)+1 WHERE id=? AND kind='audio'`,
+  status, String(error || '').slice(0, 500), Number(messageId));
+}
+
+function callVoiceWorker(mediaPath) {
+  return new Promise((resolve, reject) => {
+    if (!voiceWorker) {
+      if (!fs.existsSync(VOICE_PYTHON) || !fs.existsSync(VOICE_WORKER_SCRIPT)) {
+        return reject(new Error('本地语音识别组件未安装'));
+      }
+      voiceWorker = spawn(VOICE_PYTHON, [VOICE_WORKER_SCRIPT], {
+        cwd: path.join(__dirname, '..'),
+        windowsHide: true,
+        env: {
+          ...process.env,
+          HF_HOME: process.env.HF_HOME || 'D:\\Codex\\cache\\huggingface',
+          HF_HUB_CACHE: process.env.HF_HUB_CACHE || 'D:\\Codex\\cache\\huggingface\\hub',
+          HF_HUB_DISABLE_XET: '1',
+          CRM_WA_MODEL: process.env.CRM_WA_MODEL || 'D:\\Codex\\cache\\faster-whisper-small',
+          HF_HUB_DISABLE_SYMLINKS_WARNING: '1',
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const worker = voiceWorker;
+      const lines = readline.createInterface({ input: worker.stdout });
+      lines.on('line', line => {
+        let result;
+        try { result = JSON.parse(line); } catch (e) { return; }
+        if (!voiceWorkerPending) return;
+        const pending = voiceWorkerPending;
+        voiceWorkerPending = null;
+        if (result.ok) pending.resolve(result);
+        else pending.reject(new Error(result.error || '语音识别失败'));
+      });
+      worker.stderr.on('data', chunk => waLog('语音识别：' + String(chunk).trim().slice(-500)));
+      worker.on('error', error => {
+        if (voiceWorker === worker) voiceWorker = null;
+        if (voiceWorkerPending) {
+          const pending = voiceWorkerPending;
+          voiceWorkerPending = null;
+          pending.reject(error);
+        }
+      });
+      worker.on('exit', code => {
+        if (voiceWorker === worker) voiceWorker = null;
+        if (voiceWorkerPending) {
+          const pending = voiceWorkerPending;
+          voiceWorkerPending = null;
+          pending.reject(new Error('本地语音识别进程已退出（' + code + '）'));
+        }
+      });
+    }
+    if (voiceWorkerPending) return reject(new Error('语音识别队列状态异常'));
+    voiceWorkerPending = { resolve, reject };
+    voiceWorker.stdin.write(JSON.stringify({ path: mediaPath }) + '\n', error => {
+      if (error && voiceWorkerPending) {
+        const pending = voiceWorkerPending;
+        voiceWorkerPending = null;
+        pending.reject(error);
+      }
+    });
+  });
+}
+
+async function processVoiceQueue() {
+  if (voiceQueueRunning) return;
+  voiceQueueRunning = true;
+  try {
+    while (voiceQueue.length) {
+      const messageId = voiceQueue.shift();
+      const row = get("SELECT id,kind,media_path,transcription FROM wa_messages WHERE id=?", messageId);
+      if (!row || row.kind !== 'audio' || !row.media_path) {
+        voiceQueuedIds.delete(messageId);
+        continue;
+      }
+      updateVoiceStatus(messageId, 'processing', '');
+      try {
+        let transcript = String(row.transcription || '').trim();
+        if (!transcript) {
+          const mediaPath = path.resolve(path.join(__dirname, '..'), String(row.media_path).replace(/^\/?/, ''));
+          const mediaRoot = path.resolve(MEDIA_DIR);
+          if (!mediaPath.startsWith(mediaRoot + path.sep) || !fs.existsSync(mediaPath)) {
+            throw new Error('语音文件不存在或路径无效');
+          }
+          const result = await callVoiceWorker(mediaPath);
+          transcript = String(result.text || '').trim();
+          if (!transcript) throw new Error('没有识别到清晰语音');
+          run('UPDATE wa_messages SET transcription=? WHERE id=?', transcript, messageId);
+        }
+        const translated = await callTranslate(transcript, 'zh-CN');
+        if (!translated.ok) throw new Error('已识别原文，中文翻译失败：' + translated.error);
+        run("UPDATE wa_messages SET translated=?, transcription_status='done', transcription_error='', transcription_revision=COALESCE(transcription_revision,0)+1 WHERE id=?",
+          translated.text, messageId);
+      } catch (error) {
+        updateVoiceStatus(messageId, 'failed', error.message || '语音识别失败');
+        waErr('语音识别失败，消息 ' + messageId + '：', error.message || error);
+      } finally {
+        voiceQueuedIds.delete(messageId);
+      }
+    }
+  } finally {
+    voiceQueueRunning = false;
+  }
+}
+
+function enqueueVoiceTranscription(messageId) {
+  const id = Number(messageId) || 0;
+  if (!id || voiceQueuedIds.has(id)) return { ok: true, status: 'queued' };
+  const row = get("SELECT id,kind,media_path,transcription_status FROM wa_messages WHERE id=?", id);
+  if (!row || row.kind !== 'audio' || !row.media_path) return { ok: false, error: '语音文件尚未保存' };
+  if (row.transcription_status === 'done') return { ok: true, status: 'done' };
+  voiceQueuedIds.add(id);
+  voiceQueue.push(id);
+  updateVoiceStatus(id, 'queued', '');
+  processVoiceQueue().catch(error => waErr('语音识别队列异常：', error.message));
+  return { ok: true, status: 'queued' };
+}
+
+// Google 免费翻译和本机离线翻译共用同一入口。兼容旧记录中的拒答。
 function isTranslationRefusal(text) {
   const s = String(text || '').trim();
   return !s || /(?:我)?无法(?:识别|翻译|判断)(?:这段|该)?(?:文本|内容|语言|语种|含义)|请(?:你)?提供.{0,12}(?:需要翻译|翻译的|待翻译)|不能确定.{0,10}(?:语种|语言|含义)|未提供.{0,10}(?:文本|内容)/.test(s);
 }
 
-const GOOGLE_TRANSLATE_ENDPOINTS = [
-  { base: 'https://translate.googleapis.com/translate_a/single', client: 'gtx' },
-  { base: 'https://translate.google.com/translate_a/single', client: 'gtx' },
-  { base: 'https://translate.google.com/translate_a/single', client: 'at' },
-];
-const GOOGLE_TARGETS = { 'zh-CN': 'zh-CN', en: 'en', fr: 'fr', ar: 'ar', es: 'es', ru: 'ru' };
-let googleTranslateCache = new Map();   // 同一段文本短期重复翻译直接复用，减轻限流
+const { createTranslator } = require('./waTranslation');
 
 /** 谷歌返回 [[["译文","原文",...],...],...]，按段拼回原文顺序。 */
 function parseGoogleTranslation(payload) {
@@ -1156,21 +1491,22 @@ function parseGoogleTranslation(payload) {
   return payload[0].map(seg => (Array.isArray(seg) ? String(seg[0] || '') : '')).join('').trim();
 }
 
-async function googleTranslateOnce(text, tl, endpoint) {
-  const url = new URL(endpoint.base);
-  url.searchParams.set('client', endpoint.client);
-  url.searchParams.set('sl', 'auto');
+async function googleTranslateOnce(text, tl, source) {
+  const url = new URL('https://translate.googleapis.com/translate_a/single');
+  url.searchParams.set('client', 'gtx');
+  url.searchParams.set('sl', source === 'en' ? 'en' : source === 'zh' ? 'zh-CN' : 'auto');
   url.searchParams.set('tl', tl);
   url.searchParams.set('dt', 't');
   url.searchParams.set('q', text);
   const options = {
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(3500),
     headers: { 'User-Agent': 'Mozilla/5.0 (compatible; HQ-CRM/1.0)' },
   };
   const dispatcher = buildFetchDispatcher();   // 复用 WhatsApp 的出网代理（Node fetch 不读系统代理）
   if (dispatcher) options.dispatcher = dispatcher;
   const resp = await fetch(url.toString(), options);
   if (!resp.ok) {
+    resp.body?.cancel().catch(() => {});
     const err = new Error(resp.status === 429 ? '请求过于频繁' : 'HTTP ' + resp.status);
     err.status = resp.status;
     throw err;
@@ -1180,63 +1516,28 @@ async function googleTranslateOnce(text, tl, endpoint) {
   return out;
 }
 
-async function callTranslate(text, targetCode) {
-  const source = String(text || '').trim().slice(0, 4000);
-  if (!source) return { ok: false, error: '没有可翻译的文本' };
-  const tl = GOOGLE_TARGETS[targetCode] || GOOGLE_TARGETS['zh-CN'];
-  const cacheKey = tl + '\n' + source;
-  if (googleTranslateCache.has(cacheKey)) return { ok: true, text: googleTranslateCache.get(cacheKey) };
-
-  let lastError = null;
-  for (let round = 0; round < 2; round++) {
-    for (const endpoint of GOOGLE_TRANSLATE_ENDPOINTS) {
-      try {
-        const out = await googleTranslateOnce(source, tl, endpoint);
-        googleTranslateCache.set(cacheKey, out);
-        if (googleTranslateCache.size > 200) googleTranslateCache.delete(googleTranslateCache.keys().next().value);
-        return { ok: true, text: out };
-      } catch (e) { lastError = e; }
-    }
-    if (round === 0) await new Promise(resolve => setTimeout(resolve, 350));
-  }
-  const reason = lastError && lastError.status === 429 ? '谷歌翻译限流，请稍后再试' : '谷歌翻译失败，请检查网络或代理';
-  return { ok: false, error: lastError && lastError.message ? reason + '（' + lastError.message + '）' : reason };
-}
+const callTranslate = createTranslator(googleTranslateOnce);
 
 /** 把一天的 WhatsApp 对话压成 1-2 句中文要点（存库，不覆盖原文）。 */
 async function summarizeChat(text) {
-  const key = getSetting('ai_api_key');
-  if (!key) return { ok: false, error: '未配置 DeepSeek API Key（系统设置 → AI 助理）' };
-  const model = getSetting('ai_model') || 'deepseek-chat';
   const system = [
     '你是外贸业务助理。下面是一天里业务员和某个客户的 WhatsApp 聊天记录。',
     '请用简体中文写 1-2 句要点，必须覆盖：①客户想要什么/关心什么 ②我方答复了什么 ③还有什么没定下来或待办。',
     '只写事实，数字、型号、价格、交期要保留原值；查不到就写"未提及"。不要加"要点："之类的前缀，不要分段。',
   ].join('');
-  const resp = await fetch('https://api.deepseek.com/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-    body: JSON.stringify({
-      model,
-      messages: [{ role: 'system', content: system }, { role: 'user', content: String(text).slice(0, 12000) }],
-      temperature: 0.2, stream: false,
-    }),
-    signal: AbortSignal.timeout(60000),
-  });
-  if (!resp.ok) {
-    let msg = '摘要接口返回 ' + resp.status;
-    try { const j = await resp.json(); if (j && j.error && j.error.message) msg = j.error.message; } catch (e) {}
-    return { ok: false, error: msg };
+  try {
+    const summary = await aiProvider.chat({
+      system, user: String(text).slice(0, 12000), temperature: 0.2, timeoutMs: 60000,
+    });
+    const result = summary.replace(/^要点[:：]\s*/, '');
+    return result ? { ok: true, text: result } : { ok: false, error: 'AI 未返回摘要，请重试' };
+  } catch (e) {
+    return { ok: false, error: e.message };
   }
-  const data = await resp.json();
-  const out = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
-  return { ok: !!out, text: String(out || '').trim().replace(/^要点[:：]\s*/, '') };
 }
 
 /** 生成可编辑的销售回复草稿；只返回文本，不自动发送。 */
 async function draftReply(userId, chatId) {
-  const key = getSetting('ai_api_key');
-  if (!key) return { ok: false, error: '未配置 DeepSeek API Key（系统设置 → AI 助理）' };
   const chat = get(`SELECT c.*, cu.company_name, cu.country, cu.status, cu.contact_person
     FROM wa_chats c
     JOIN wa_accounts a ON a.id=c.account_id
@@ -1247,33 +1548,25 @@ async function draftReply(userId, chatId) {
   if (!rows.length) return { ok: false, error: '这个会话还没有消息' };
   const transcript = rows.map(m => (Number(m.from_me) ? '我方' : '客户') + '：' + String(m.text || '').slice(0, 1200)).join('\n').slice(-12000);
   const customer = [chat.company_name, chat.country, chat.status, chat.contact_person].filter(Boolean).join(' / ') || (chat.name || chat.phone || '未绑定客户');
-  const model = getSetting('ai_model') || 'deepseek-chat';
+  const shop = shopAddress(getSetting);
+  const address = verifiedCompanyAddress(getSetting('company.address'));
   const system = [
     '你是专业的外贸销售助理，正在帮业务员起草一条 WhatsApp 回复。',
     '自动判断客户使用的语言，并用同一种语言回复；客户使用英语、法语、阿拉伯语或斯瓦希里语时不要改成中文。',
     '回复要自然、简洁、偏销售推进：确认客户需求，主动追问型号/图片、规格、数量、目标价、收货国家和运输方式中仍缺失的信息。',
     '不得虚构价格、库存、交期、认证或折扣。需要工厂核算时明确说明稍后给正式报价。',
+    companyLocationPrompt(address, shop),
     '这是客户可读的消息，不要写分析、标题、Markdown 或“回复如下”。只输出可以直接发送的一段消息。',
   ].join('\n');
   const userPrompt = '客户档案：' + customer + '\n最近对话：\n' + transcript;
-  const resp = await fetch('https://api.deepseek.com/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-    body: JSON.stringify({
-      model,
-      messages: [{ role: 'system', content: system }, { role: 'user', content: userPrompt }],
-      temperature: 0.35, stream: false,
-    }),
-    signal: AbortSignal.timeout(60000),
-  });
-  if (!resp.ok) {
-    let msg = 'AI 接口返回 ' + resp.status;
-    try { const j = await resp.json(); if (j && j.error && j.error.message) msg = j.error.message; } catch (e) {}
-    return { ok: false, error: msg };
+  try {
+    const draft = await aiProvider.chat({ system, user: userPrompt, temperature: 0.35, timeoutMs: 60000 });
+    const text = renderCompanyLocation(draft, address, undefined, shop);
+    if (text === null) return { ok: false, error: LOCATION_ERROR, locationBlocked: true };
+    return text ? { ok: true, text } : { ok: false, error: 'AI 未返回草稿，请重试' };
+  } catch (e) {
+    return { ok: false, error: e.message };
   }
-  const data = await resp.json();
-  const out = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
-  return { ok: !!out, text: String(out || '').trim() };
 }
 
 
@@ -1281,12 +1574,53 @@ async function translateMessage(messageId, force) {
   const m = get('SELECT * FROM wa_messages WHERE id=?', messageId);
   if (!m) return { ok: false, error: '消息不存在' };
   if (m.translated && !force) return { ok: true, text: m.translated };
-  const history = all(`SELECT from_me,text FROM wa_messages WHERE account_id=? AND chat_jid=? AND id<? AND kind='text'
-    AND COALESCE(text,'')<>'' ORDER BY id DESC LIMIT 6`, m.account_id, m.chat_jid, m.id).reverse();
-  const context = history.map(x => (Number(x.from_me) ? '我方：' : '客户：') + String(x.text || '').slice(0, 500)).join('\n');
-  const r = await callTranslate(m.text, 'zh-CN', { context });
-  if (r.ok) run('UPDATE wa_messages SET translated=? WHERE id=?', r.text, messageId);
+  let r;
+  if (!force && isChatText(m) && m.text) {
+    // 只复用同一 WhatsApp 账号的中文译文，收发方向不影响目标语言。
+    const prior = get(`SELECT translated FROM wa_messages WHERE account_id=?
+      AND kind IN ('text','image','video','document') AND text=? AND translated<>'' AND translated<>text
+      ORDER BY id DESC LIMIT 1`,
+      m.account_id, m.text);
+    if (prior && !isTranslationRefusal(prior.translated) && /\p{Script=Han}/u.test(prior.translated)) {
+      r = { ok: true, text: prior.translated, provider: 'history' };
+    }
+  }
+  if (!r) r = await callTranslate(m.text, 'zh-CN');
+  if (r.ok) run('UPDATE wa_messages SET translated=? WHERE id=? AND text=?', r.text, messageId, m.text);
   return r;
+}
+
+function isChatText(message) {
+  if (message.kind === 'text') return true;
+  if (!['image', 'video', 'document'].includes(message.kind)) return false;
+  const caption = String(message.text || '').trim();
+  if (!caption || caption === KIND_LABEL[message.kind]) return false;
+  // 文件未落盘时 text 可能只是文件名，等拿到 media_name 再区分附言。
+  return message.kind !== 'document' || (!!message.media_name && caption !== message.media_name.trim());
+}
+
+function needsChatTranslation(message) {
+  if (!isChatText(message) || message.translated) return false;
+  const text = String(message.text || '').replace(/https?:\/\/\S+|\b\S+@\S+\.\S+/gi, '');
+  const letters = text.match(/\p{L}/gu) || [];
+  const han = text.match(/\p{Script=Han}/gu) || [];
+  return letters.length > 0 && (han.length < letters.length / 2 || /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text));
+}
+
+const pendingChatTranslations = new Map();
+
+function translateChatMessage(message) {
+  if (pendingChatTranslations.has(message.id)) return pendingChatTranslations.get(message.id);
+  if (!needsChatTranslation(message)) {
+    const saved = String(message.translated || '');
+    return Promise.resolve({ ok: true, text: saved.trim() === String(message.text || '').trim() ? '' : saved });
+  }
+  const job = translateMessage(message.id, false).then(result => {
+    if (result.ok && result.text.trim() === message.text.trim()) return { ok: true, text: '' };
+    return result;
+  }).finally(() => pendingChatTranslations.delete(message.id));
+  pendingChatTranslations.set(message.id, job);
+  return job;
 }
 
 /* ---------------- 连接 ---------------- */
@@ -1344,13 +1678,16 @@ async function connect(userId, opts) {
   // 同一账号同时只允许一个 socket：重复点击只复用，不新建（否则互相踢下线，二维码/配对码永远出不来）
   const B = lib();
   const connectionProxy = proxyUrl();
-  const version = await lookupWebVersion(B, connectionProxy);
+  const lastGood = String(getSetting('wa_last_web_version_' + acc.id) || '');
+  const checkedVersion = /^2\.3000\.\d{7,10}$/.test(lastGood) ? lastGood.split('.').map(Number) : null;
+  const version = hasSession && opts?.useLastVersion && checkedVersion
+    ? checkedVersion : await lookupWebVersion(B, connectionProxy);
   const cur = sessions.get(uid);
   if (cur && cur.sock && !force) {
     const freshQr = cur.qr && Date.now() - (cur.qrAt || 0) < 25000;
     if (cur.status === 'online') return { ok: true, reused: true };
     if (cur.status === 'qr' && freshQr) return { ok: true, reused: true };
-    if (cur.status === 'connecting' && Date.now() - (cur.startedAt || 0) < 15000) return { ok: true, reused: true };
+    if (cur.status === 'connecting' && Date.now() - (cur.startedAt || 0) < 60000) return { ok: true, reused: true };
   }
   // 配对码还在有效期内且号码没变：复用，别把刚发的码作废
   const samePhone = !!phone && (cur && (cur.pairPhone === phone || cur.phone === phone));
@@ -1425,7 +1762,17 @@ async function connect(userId, opts) {
   const browserProfile = B.Browsers ? B.Browsers.macOS('Chrome') : ['CRM', 'Chrome', '1.0'];
   const isExistingLogin = !!state.creds.registered;
   waLog('设备身份：' + JSON.stringify(browserProfile) + '，Web 版本：' + (version ? version.join('.') : 'Baileys 内置'));
-  const sock = B.default({
+  // Baileys 在构造 socket 时读取 routingInfo 生成握手头。只跳过这一次的
+  // 路由提示，保持 creds 对象、设备密钥和多文件存储不变。
+  const cachedRoute = state.creds.routingInfo;
+  const freshRoute = !!(isExistingLogin && opts?.freshRoute && cachedRoute);
+  if (freshRoute) {
+    waLog('恢复登录时尝试重新分配服务器路由，保留本机登录态');
+    state.creds.routingInfo = undefined;
+  }
+  let sock;
+  try {
+    sock = B.default({
     auth: state,
     ...(version ? { version } : {}),
     printQRInTerminal: false,
@@ -1434,22 +1781,38 @@ async function connect(userId, opts) {
     // 用环境变量 CRM_WA_FULL_HISTORY=1 打开，用来把最近几个月的聊天拉下来。
     syncFullHistory: process.env.CRM_WA_FULL_HISTORY === '1',
     markOnlineOnConnect: false,
-    // 二维码有效期：默认 60 秒，扫得慢一点就 408「QR refs attempts ended」直接关连接，
-    // 表现为"码还在但连不上了"。放宽到 3 分钟。
-    qrTimeout: 180000,
+    // 使用 Baileys 的首码 60 秒、后续 20 秒轮换，避免 90 秒看门狗打断正常扫码。
     generateHighQualityLinkPreview: false,
     ...(agent ? { agent, fetchAgent: agent } : {}),
     // 不要给 getMessage 塞一个"永远返回空消息"的假实现：
     // 解密失败时 Baileys 会调它回捞原文，返回空对象会让它以为消息真的是空的，
     // 既不入库也不会发重试请求。删掉后由 Baileys 自己发 retry receipt，手机会补发真实内容。
-  });
-  const s = { sock, qr: '', qrAt: 0, status: 'connecting', error: '', fails: 0, netFails: 0, opened: false, isExistingLogin, pairCode: keepCode, pairCodeAt: keepCodeAt, pairPhone: keepPhone || phone || '', phone: phone || keepPhone || '', startedAt: Date.now(), connectedAt: '', lastMessageEventAt: '', lastInboundAt: '', notifyEvents: 0, appendEvents: 0, messagesStored: 0, decryptFailures: 0, lastDecryptErrorAt: '', lastDecryptError: '', retryTimer: null, watchdog: null };
+    });
+  } finally {
+    if (freshRoute) state.creds.routingInfo = cachedRoute;
+  }
+  const s = { sock, qr: '', qrAt: 0, status: 'connecting', error: '', fails: Number(opts?.reconnectFailures) || 0, netFails: Number(opts?.netFailures) || 0, opened: false, isExistingLogin, pairCode: keepCode, pairCodeAt: keepCodeAt, pairPhone: keepPhone || phone || '', phone: phone || keepPhone || '', startedAt: Date.now(), connectedAt: '', lastMessageEventAt: '', lastInboundAt: '', notifyEvents: 0, appendEvents: 0, messagesStored: 0, decryptFailures: 0, lastDecryptErrorAt: '', lastDecryptError: '', retryTimer: null, watchdog: null };
   sessions.set(uid, s);
   setStatus(uid, 'connecting');
   if (keepCode) { s.status = 'pairing'; waLog('重连并保留配对码：' + keepCode); }
 
   // 旧 socket 的迟到事件一律忽略（避免被顶掉的那条连接把状态改回去）
   const alive = () => sessions.get(uid) === s;
+
+  // Baileys rc14 misses top-level status notifications (WhiskeySockets/Baileys#2858).
+  // Acknowledge them immediately, including offline notifications replayed on reconnect.
+  if (typeof sock.ws?.listenerCount === 'function' && sock.ws.listenerCount('CB:status') === 0
+      && typeof sock.sendNode === 'function' && typeof B.buildAckStanza === 'function') {
+    sock.ws.on('CB:status', async (node) => {
+      if (!alive() || node?.tag !== 'status' || !node.attrs?.id || !node.attrs.from) return;
+      try {
+        await sock.sendNode(B.buildAckStanza(node));
+        if (alive()) s.statusAcks = (s.statusAcks || 0) + 1;
+      } catch (error) {
+        waErr('WhatsApp 状态通知确认失败：', error.code || error.message);
+      }
+    });
+  }
 
   // 看门狗：出了二维码但 90 秒没有新 ref，说明 socket 已经静默卡死
   // （代理偶发断流时不会触发 close 事件，只能靠这个发现）
@@ -1509,12 +1872,18 @@ async function connect(userId, opts) {
       s.connectedAt = nowStr();
       s.countedFail = true; s.netFails = 0;
       setSetting('wa_skip_restore_' + acc.id, '0');
+      if (version) setSetting('wa_last_web_version_' + acc.id, version.join('.'));
       if (s.watchdog) { clearInterval(s.watchdog); s.watchdog = null; }
       resetFail(uid);   // 登录成功，清掉连续失败计数
       const jid = sock.user && sock.user.id ? sock.user.id : '';
       const phoneNum = chatPhone(jid);
+      const previous = get('SELECT jid FROM wa_accounts WHERE id=?', acc.id);
+      if (previous?.jid && jid && contactJid(previous.jid) !== contactJid(jid)) {
+        run('DELETE FROM wa_blocklist WHERE account_id=?', acc.id);
+      }
       run('UPDATE wa_accounts SET status=?, jid=?, phone=?, last_error=?, last_seen=?, updated_at=? WHERE user_id=?',
         'online', jid, phoneNum, '', nowStr(), nowStr(), uid);
+      refreshBlocklist(s, acc.id, alive).catch(e => waErr('读取 WhatsApp 黑名单失败，账号 ' + uid + '：', e.code || e.name));
       waLog('账号已连接：' + (sock.user ? sock.user.name || phoneNum : phoneNum));
       // 连接稳定后再快照登录态（creds.update 是异步写的，等 5 秒）
       setTimeout(() => { if (alive()) backupAuth(acc.id); }, 5000);
@@ -1522,6 +1891,14 @@ async function connect(userId, opts) {
     if (connection === 'close') {
       const code = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output ? lastDisconnect.error.output.statusCode : 0;
       const rawMsg = (lastDisconnect && lastDisconnect.error && lastDisconnect.error.message) || '';
+      const login500 = code === 500 && rawMsg === 'Connection Failure' && !s.opened && s.isExistingLogin;
+      if (login500) {
+        const attrs = lastDisconnect.error.data || {};
+        const details = ['reason','location','class','type','code','retry_after']
+          .filter(k => /^[a-z0-9_.-]{1,32}$/i.test(String(attrs[k] ?? '')))
+          .map(k => k + '=' + attrs[k]).join(' ');
+        waLog('WhatsApp 登录阶段返回 500，耗时 ' + Math.round((Date.now()-s.startedAt)/1000) + ' 秒 ' + details);
+      }
       // 配对进行中时，WhatsApp 会用 401/428/515 主动断开要求客户端重连来完成关联，
       // 这不能被当成「已退出登录」，否则刚发的码立刻作废（手机端表现为「无法关联设备」）。
       const pairingNow = !!s.pairCode && Date.now() - (s.pairCodeAt || 0) < 120000;
@@ -1546,9 +1923,11 @@ async function connect(userId, opts) {
       } else if (pairingNow) {
         hint = '配对码已发出，正在重连等待手机提交（码保持有效）';
       } else if (/QR refs attempts ended/i.test(rawMsg)) {
-        hint = '二维码有效期到了（3 分钟内没扫上），已自动停止。重新点「扫码连接」再试一次。';
+        hint = '本批二维码已过期，已自动停止。准备好手机后再点「扫码连接」。';
       } else if (code === 408 || /timed out|handshake|secure TLS/i.test(rawMsg)) {
         hint = '连不上 WhatsApp 服务器（' + (rawMsg.slice(0, 40) || '握手失败') + '）：检查代理是否稳定，或换一个节点。';
+      } else if (login500) {
+        hint = '已连通 WhatsApp，但服务器未完成设备登录（500）。登录态已保留。';
       } else if (s.opened) {
         hint = '登录态掉线（' + code + '），稍后自动重连。';
       } else if (s.isExistingLogin) {
@@ -1585,7 +1964,8 @@ async function connect(userId, opts) {
         const delay = 2500;
         s.retryTimer = setTimeout(() => {
           if (!alive()) return;
-          connect(uid, { force: true, netRetry: true, versionRetry }).catch(e => waErr('重连失败', e.message));
+          connect(uid, { force: true, netRetry: true, keepCreds: s.opened || s.isExistingLogin,
+            versionRetry, netFailures: s.netFails, reconnectFailures: s.fails }).catch(e => waErr('重连失败', e.message));
         }, delay);
         const msg = '网络握手失败（第 ' + s.netFails + '/6 次），正在自动重试…';
         s.error = msg + (s.netFails >= 5 ? '（多次失败说明代理不稳，建议换个节点）' : '');
@@ -1614,7 +1994,7 @@ async function connect(userId, opts) {
       //      否则码就废了（手机端表现为「无法关联设备」）。重连时带上原码，不重新申请。
       // 其它情况（纯注册阶段失败）绝不自动重试，避免变成刷注册被风控。
       const pairing = !!s.pairCode && Date.now() - (s.pairCodeAt || 0) < 120000;
-      const canRetry = (!loggedOut && s.opened && s.fails <= 3) || (pairing && s.pairFails !== undefined && (s.pairFails = (s.pairFails || 0) + 1) <= 2);
+      const canRetry = (!loggedOut && (s.opened || s.isExistingLogin) && s.fails <= 3) || (pairing && s.pairFails !== undefined && (s.pairFails = (s.pairFails || 0) + 1) <= 2);
       if (!loggedOut && alive() && canRetry) {
         if (s.retryTimer) clearTimeout(s.retryTimer);
         const delay = pairing && !s.opened ? 4000 : RETRY_BACKOFF[Math.min(s.fails - 1, RETRY_BACKOFF.length - 1)];
@@ -1623,7 +2003,10 @@ async function connect(userId, opts) {
         const keepPhone = pairing ? (s.pairPhone || '') : '';
         s.retryTimer = setTimeout(() => {
           if (!alive()) return;
-          connect(uid, { force: true, keepCode, keepCodeAt, keepPhone })
+          connect(uid, { force: true, keepCode, keepCodeAt, keepPhone, keepCreds: s.opened || s.isExistingLogin,
+            freshRoute: login500 && !freshRoute && s.fails === 1,
+            useLastVersion: login500 && s.fails === 2 && !versionRetry,
+            versionRetry, reconnectFailures: s.fails, netFailures: s.netFails })
             .catch(e => waErr('重连失败', e.message));
         }, delay);
         hint += '（' + Math.round(delay / 1000) + ' 秒后自动重连' + (pairing ? '，配对码继续有效' : '') + '）';
@@ -1633,6 +2016,19 @@ async function connect(userId, opts) {
     }
     } catch (e) {
       waErr('connection.update 处理异常：', e && e.message);
+    }
+  });
+
+  sock.ev.on('blocklist.update', () => {
+    if (alive()) refreshBlocklist(s, acc.id, alive).catch(e => waErr('刷新 WhatsApp 黑名单失败，账号 ' + uid + '：', e.code || e.name));
+  });
+  sock.ev.on('lid-mapping.update', ({ lid, pn }) => {
+    if (!alive()) return;
+    const contact = contactJid(lid);
+    const phone = contactPhone(pn);
+    if (contact && phone) {
+      run('UPDATE wa_blocklist SET phone=? WHERE account_id=? AND jid=?', phone, acc.id, contact);
+      run("UPDATE wa_chats SET phone=? WHERE account_id=? AND jid=? AND COALESCE(phone,'')=''", phone, acc.id, contact);
     }
   });
 
@@ -1655,6 +2051,7 @@ async function connect(userId, opts) {
     if (debug) waLog('messages.upsert type=' + eventType + ' 条数=' + evtMessages.length);
     const ciphertextStub = B.proto && B.proto.WebMessageInfo && B.proto.WebMessageInfo.StubType
       ? B.proto.WebMessageInfo.StubType.CIPHERTEXT : 2;
+    const inbound = { saved: 0, blocked: 0, ignored: 0, noContent: 0 };
     for (const msg of evtMessages) {
       const jid = msg.key && msg.key.remoteJid;
       const isStatus = jid === 'status@broadcast';
@@ -1682,8 +2079,16 @@ async function connect(userId, opts) {
           + ' stub=' + (msg.messageStubType || 0)
           + ' keys=' + (msg.message ? Object.keys(msg.message).join('/') : 'null'));
       }
-      if (!msg.message) continue;
+      const customerMessage = !!jid && !isStatus && !(msg.key && msg.key.fromMe) && !ownCopy;
+      if (!msg.message) {
+        if (customerMessage) inbound.noContent++;
+        continue;
+      }
       const live = eventType === 'notify' || eventType === 'append';
+      if (customerMessage && live && isBlockedContact(acc.id, jid, '', remoteJidAlt)) {
+        inbound.blocked++;
+        continue;
+      }
       const messageId = storeMessage(acc.id, msg, {
         debug,
         live,
@@ -1692,14 +2097,20 @@ async function connect(userId, opts) {
       });
       if (messageId && !msg.key.fromMe) {
         s.messagesStored = (s.messagesStored || 0) + 1;
-        s.lastInboundAt = tsOf(msg);
+        const inboundAt = tsOf(msg);
+        if (inboundAt > s.lastInboundAt) s.lastInboundAt = inboundAt;
       }
+      if (customerMessage) inbound[messageId ? 'saved' : 'ignored']++;
       if (live && messageId && mediaMeta(msg)) {
         const saved = get('SELECT media_path FROM wa_messages WHERE id=?', messageId);
         if (saved && !saved.media_path) {
-          downloadIncomingMedia(s.sock, acc.id, msg, messageId).catch(() => {});
+          downloadIncomingMedia(s.sock, acc.id, msg, messageId, !msg.key.fromMe).catch(() => {});
         }
       }
+    }
+    if (Object.values(inbound).some(Boolean)) {
+      waLog('客户消息处理：账号 ' + acc.id + ' ' + eventType + ' 可见=' + inbound.saved
+        + ' 黑名单=' + inbound.blocked + ' 已忽略=' + inbound.ignored + ' 无正文=' + inbound.noContent);
     }
   });
 
@@ -1730,7 +2141,7 @@ async function connect(userId, opts) {
     }
   });
 
-  sock.ev.on('messaging-history.set', ({ chats, contacts, messages }) => {
+  sock.ev.on('messaging-history.set', async ({ chats, contacts, messages }) => {
     if (!alive()) return;
     try {
       const nameOf = new Map();
@@ -1745,14 +2156,22 @@ async function connect(userId, opts) {
       }
       for (const c of chats || []) {
         if (!c.id) continue;
-        upsertChat(acc.id, c.id, { name: c.name || nameOf.get(c.id) || '', isGroup: c.id.endsWith('@g.us') });
+        upsertChat(acc.id, c.id, {
+          name: c.name || nameOf.get(c.id) || '',
+          isGroup: c.id.endsWith('@g.us'),
+          waPinned: waPinnedValue(c.pinned),
+        });
         const chat = get('SELECT * FROM wa_chats WHERE account_id=? AND jid=?', acc.id, c.id);
         if (chat && !chat.customer_id && !chat.is_group) autoBindChat(chat);
       }
       let n = 0;
       let mediaDownloads = 0;
       for (const m of messages || []) {
-        if (n++ > 1500) break;   // 限量：历史太多既占内存也拖慢首屏
+        if (n > 0 && n % 200 === 0) {
+          await new Promise(resolve => setImmediate(resolve));
+          if (!alive()) break;
+        }
+        n++;
         const messageId = storeMessage(acc.id, m);
         if (messageId && mediaMeta(m) && mediaDownloads < 12) {
           const saved = get('SELECT media_path FROM wa_messages WHERE id=?', messageId);
@@ -1794,6 +2213,7 @@ async function connect(userId, opts) {
         name: c.name || '',
         phone: pn,
         isGroup: c.id.endsWith('@g.us'),
+        waPinned: waPinnedValue(c.pinned),
         lastMsgAt: c.conversationTimestamp ? new Date(Number(c.conversationTimestamp) * 1000).toISOString().slice(0, 19).replace('T', ' ') : null,
       });
       if (Number(c.unreadCount) > 0) {
@@ -1856,7 +2276,8 @@ const lastMediaSendAt = new Map(); // uid -> 下一个可用的媒体发送时�
 const MEDIA_SEND_GAP_MIN = 350;
 const MEDIA_SEND_GAP_JITTER = 250;
 const MEDIA_SEND_CONCURRENCY = 3;
-const MEDIA_UPLOAD_TIMEOUT_MS = 15000;
+// 大附件经本地代理上传可能较慢。Baileys 传入 Node HTTPS request 的是 socket 空闲超时。
+const MEDIA_UPLOAD_TIMEOUT_MS = 120000;
 const MEDIA_UPLOAD_RETRY_DELAY_MS = 1000;
 
 function sleep(ms) {
@@ -1873,31 +2294,40 @@ async function waitForMediaSendSlot(uid) {
   if (startAt > now) await sleep(startAt - now);
 }
 
-async function sendText(userId, jid, text, quotedRow) {
+function skipAutoReply(accountId, jid) {
+  const chat = get('SELECT * FROM wa_chats WHERE account_id=? AND jid=?', accountId, jid);
+  return !chat || isCustomerBound(require('./db').db, chat);
+}
+
+async function sendText(userId, jid, text, quotedRow, autoReply = false, original = '') {
   const uid = Number(userId);
   const s = sessions.get(uid);
   if (!s || s.status !== 'online') return { ok: false, error: 'WhatsApp 未连接' };
+  const acc = get('SELECT * FROM wa_accounts WHERE user_id=?', uid);
+  if (!acc) return { ok: false, error: '找不到当前 WhatsApp 账号' };
+  if (isBlockedContact(acc.id, jid)) return { ok: false, error: BLOCKED_ERROR };
+  if (autoReply && skipAutoReply(acc.id, jid)) return { ok: false, error: BOUND_REASON };
   // 人工发送节流：最短 1 秒 + 随机抖动，避免出现"机器连发"的特征
   const gap = 1000 + Math.floor(Math.random() * 400);
   const prev = lastTextSendAt.get(uid) || 0;
   if (Date.now() - prev < gap) return { ok: false, error: '发送太快了，稍等一下再发（防封保护）' };
   lastTextSendAt.set(uid, Date.now());
-  const acc = get('SELECT * FROM wa_accounts WHERE user_id=?', uid);
   try {
     const quoted = quotedRow ? buildQuotedMessage(quotedRow) : null;
     const sent = await s.sock.sendMessage(jid, { text }, quoted ? { quoted } : undefined);
     if (sent && sent.key) {
-      const messageId = storeMessage(acc.id, sent, { live: true });
+      const messageId = storeMessage(acc.id, sent, { live: true, original, sentText: text, autoReply });
       markSentQuote(messageId, quotedRow);
+      if (autoReply) return {ok:true, messageId};
     }
-    return { ok: true };
+    return autoReply ? {ok:false,error:'发送结果未确认'} : { ok: true };
   } catch (e) {
     return { ok: false, error: e.message };
   }
 }
 
 /** 从 CRM 发送图片/文件；仍沿用与人工输入相同的发送节流。 */
-async function sendMedia(userId, jid, file, quotedRow) {
+async function sendMedia(userId, jid, file, quotedRow, autoReply = false) {
   const uid = Number(userId);
   const s = sessions.get(uid);
   if (!s || s.status !== 'online') return { ok: false, error: 'WhatsApp 未连接' };
@@ -1908,6 +2338,7 @@ async function sendMedia(userId, jid, file, quotedRow) {
   if (sessions.get(uid) !== s || s.status !== 'online') return { ok: false, error: 'WhatsApp 连接已中断，请重新连接后再试' };
   const acc = get('SELECT * FROM wa_accounts WHERE user_id=?', uid);
   if (!acc) return { ok: false, error: '找不到当前 WhatsApp 账号' };
+  if (isBlockedContact(acc.id, jid)) return { ok: false, error: BLOCKED_ERROR };
   const fileName = path.basename(String((file && file.filename) || 'attachment').replace(/\\/g, '/')) || 'attachment';
   const mime = String((file && file.contentType) || 'application/octet-stream').toLowerCase();
   const caption = String((file && file.caption) || '').trim();
@@ -1943,16 +2374,20 @@ async function sendMedia(userId, jid, file, quotedRow) {
   }
   let sent;
   try {
+    // 等待媒体发送时客户可能已被绑定。
+    if (autoReply && skipAutoReply(acc.id, jid)) return { ok: false, error: BOUND_REASON };
     sent = await s.sock.sendMessage(jid, payload, options);
   } catch (error) {
-    waErr('WhatsApp 附件' + (uploadFailed ? '上传' : '发送') + '失败，账号 ' + uid + '：', error.code || error.name);
+    const cause = error.cause && (error.cause.code || error.cause.message);
+    waErr('WhatsApp 附件' + (uploadFailed ? '上传' : '发送') + '失败，账号 ' + uid
+      + '，大小 ' + data.length + ' 字节：', error.code || cause || error.message || error.name);
     return uploadFailed
       ? { ok: false, error: '无法上传到 WhatsApp 媒体服务器，请检查 WhatsApp 代理连接后再试' }
       : { ok: false, error: 'WhatsApp 附件发送结果未确认，请先核对会话再重试' };
   }
   if (!sent?.key?.id) return { ok: false, error: 'WhatsApp 附件发送结果未确认，请先核对会话再重试' };
   try {
-    const messageId = storeMessage(acc.id, sent, { live: true });
+    const messageId = storeMessage(acc.id, sent, { live: true, original: file.originalCaption, sentText: caption, autoReply });
     if (messageId) {
       const saved = get('SELECT media_path FROM wa_messages WHERE id=?', messageId);
       const mediaPath = saved?.media_path || saveMediaBuffer(acc.id, data, { kind, mime, fileName });
@@ -1961,6 +2396,7 @@ async function sendMedia(userId, jid, file, quotedRow) {
       }
     }
     markSentQuote(messageId, quotedRow);
+    if (autoReply) return {ok:true, messageId};
   } catch (error) {
     waErr('WhatsApp 附件已发出，本地保存失败，账号 ' + uid + '：', error.code || error.name);
   }
@@ -1992,9 +2428,12 @@ function resumeAll(delayMs) {
   setTimeout(() => {
     if (!hasLib()) return;
     let rows = [];
-    try { rows = all("SELECT * FROM wa_accounts WHERE status IN ('online','connecting')"); } catch (e) { return; }
+    try { rows = all("SELECT * FROM wa_accounts WHERE status IN ('online','connecting') OR (status='offline' AND last_error LIKE '%（500）%' AND last_error LIKE '%登录态已保留%')"); } catch (e) { return; }
     for (const acc of rows) {
-      connect(acc.user_id).catch(e => waErr('自动恢复失败：', e.message));
+      const afterFailure = acc.status === 'offline';
+      if (afterFailure && !fs.existsSync(path.join(authDirOf(acc.id), 'creds.json'))) continue;
+      if (sessions.has(acc.user_id)) continue;
+      connect(acc.user_id, { useLastVersion: afterFailure, keepCreds: afterFailure }).catch(e => waErr('自动恢复失败：', e.message));
     }
   }, delayMs || 5000);
 }
@@ -2024,14 +2463,15 @@ function health() {
   const messagesStored = s ? Number(s.messagesStored || 0) : 0;
   const receiveState = status !== 'online' || !socketOpen ? 'offline'
     : (decryptFailures > 0 && messagesStored === 0 ? 'degraded'
-      : (messagesStored > 0 || dbLastInbound ? 'receiving' : 'waiting'));
+      : (messagesStored > 0 ? 'receiving' : 'waiting'));
   return {
     ok: hasLib(),
     lib: hasLib(),
     status,
     socketOpen,
     receiveState,
-    receiveHealthy: status === 'online' && socketOpen && receiveState !== 'degraded',
+    receiveHealthy: receiveState === 'receiving',
+    statusAcks: s?.statusAcks || 0,
     connectedAt: s ? (s.connectedAt || '') : '',
     lastMessageEventAt: s ? (s.lastMessageEventAt || '') : '',
     lastInboundAt: s ? (s.lastInboundAt || dbLastInbound) : dbLastInbound,
@@ -2055,6 +2495,11 @@ function health() {
 /** 进程退出前：备份登录态 + 断开所有 socket，避免 creds 写一半。 */
 async function shutdown() {
   waLog('收到退出信号，正在保存登录态并断开 WhatsApp…');
+  if (voiceWorker) {
+    try { voiceWorker.stdin.end(); } catch (e) {}
+    try { voiceWorker.kill(); } catch (e) {}
+    voiceWorker = null;
+  }
   for (const [uid, s] of sessions) {
     try {
       const acc = get('SELECT * FROM wa_accounts WHERE user_id=?', uid);
@@ -2078,7 +2523,9 @@ function visibleChatsSql() {
 
 module.exports = {
   ensureAccount, accountView, connect, disconnect, stop, sendText, sendMedia, sendMediaBatch, resumeAll,
-  translateMessage, callTranslate, parseGoogleTranslation, isTranslationRefusal, summarizeChat, draftReply, storeMessage, upsertChat, autoBindChat, adInfoOf, copyAdAttributionToCustomer, buildQuotedMessage, quotePreview,
+  setContactBlocked, isBlockedChat, chatJids, chatMessageArgs, customerLanguage,
+  translateMessage, translateChatMessage, needsChatTranslation, callTranslate, parseGoogleTranslation, isTranslationRefusal, summarizeChat, draftReply, storeMessage, upsertChat, waPinnedValue, autoBindChat, adInfoOf, copyAdAttributionToCustomer, buildQuotedMessage, quotePreview,
+  enqueueVoiceTranscription,
   markChatRead, updateMessageReceipt, scheduleWhatsAppFollowup, ensureTodayWhatsAppFollowups, syncChatFollowup,
   visibleChatsSql, chatPhone, hasLib, sessions, testProxy, proxyUrl, getChatAvatarPath,
   health, shutdown, backupAuth, latestAuthBackup, restoreAuthIfMissing, clearLimits,

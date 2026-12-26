@@ -1,0 +1,8 @@
+{
+  "ctn": "箱", "ctns": "箱", "carton": "箱", "cartons": "箱",
+  "pc": "件", "pcs": "件", "piece": "件", "pieces": "件", "pièce": "件", "pièces": "件",
+  "set": "套", "sets": "套", "pair": "对", "pairs": "对",
+  "box": "盒", "boxes": "盒", "pack": "包", "packs": "包", "pkt": "包", "pkts": "包",
+  "doz": "打", "dozen": "打", "kg": "千克", "kgs": "千克",
+  "cm": "厘米", "mm": "毫米", "cbm": "立方米"
+}

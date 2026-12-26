@@ -313,6 +313,40 @@ eq(pendingHtml.includes('&media_saved=') && pendingHtml.includes('d.media_change
 const routesSource = fs.readFileSync(require('path').join(sourcePath, 'src/routes.js'), 'utf8');
 eq(routesSource.includes('media_changed: !!chat && hasMediaCursor && mediaSaved !== mediaSavedAfter'), true, '轮询接口检测媒体落盘变化');
 
+console.log('\n=== 10a. 语音识别与翻译 ===');
+for (const from_me of [0, 1]) {
+  const needs = (text, kind = 'text', extra = {}) => wa.needsChatTranslation({ from_me, text, kind, ...extra });
+  const direction = from_me ? '发出' : '收到';
+  eq(needs('Please confirm the size.'), true, direction + '的英文正文需要翻译');
+  eq(needs('سلام'), true, direction + '的阿语正文需要翻译');
+  eq(needs('10ctns'), true, direction + '的数量缩写需要翻译');
+  for (const text of ['已发货', '123.50', '👍', 'https://foeve.vip/catalog', 'test@example.org']) {
+    eq(needs(text), false, direction + '的中文或无待翻译文字跳过');
+  }
+  eq(needs('Hello', 'text', { translated: '你好' }), false, direction + '的已有译文不重复翻译');
+  eq(needs('Hello', 'audio'), false, direction + '的语音仍由识别流程处理');
+  eq(needs('Please check', 'image'), true, direction + '的图片附言翻译');
+  eq(needs('New designs', 'video'), true, direction + '的视频附言翻译');
+  eq(needs('Quote.pdf', 'document', { media_name: 'Quote.pdf' }), false, '不翻译文件名');
+  eq(needs('Please check', 'document', { media_name: 'Quote.pdf' }), true, '翻译文件附言');
+}
+const voiceMessageId = wa.storeMessage(acc.id, {
+  key: { remoteJid: quoteJid, id: 'wa-voice-transcription-fixture', fromMe: false },
+  message: { audioMessage: { mimetype: 'audio/ogg', ptt: true } },
+  messageTimestamp: Math.floor(Date.now() / 1000) + 11,
+  pushName: 'Quote Tester',
+});
+run("UPDATE wa_messages SET media_path='/uploads/wa/test-fixture.ogg' WHERE id=?", voiceMessageId);
+const voiceHtml = sessionPage({ query: { chat: String(quoteChat.id) }, user, flash: () => [] });
+eq(voiceHtml.includes('wa-transcribe-btn') && voiceHtml.includes('识别语音'), true, '历史语音提供手动识别入口');
+eq(voiceHtml.includes('transcription_revision'), true, '会话页携带语音处理轮询游标');
+run("UPDATE wa_messages SET transcription='Hello, please send the catalogue.',translated='你好，请把产品目录发给我。',transcription_status='done' WHERE id=?", voiceMessageId);
+const translatedVoiceHtml = sessionPage({ query: { chat: String(quoteChat.id) }, user, flash: () => [] });
+eq(translatedVoiceHtml.includes('识别原文') && translatedVoiceHtml.includes('Hello, please send the catalogue.'), true, '语音卡显示识别原文');
+eq(translatedVoiceHtml.includes('中文翻译') && translatedVoiceHtml.includes('你好，请把产品目录发给我。'), true, '语音卡显示中文译文');
+eq(translatedVoiceHtml.includes('data-transcription-revision='), true, '语音处理状态可被聊天轮询刷新');
+run('DELETE FROM wa_messages WHERE id=?', voiceMessageId);
+
 console.log('\n=== 11. 会话置顶 ===');
 run("UPDATE wa_chats SET pinned_at='' WHERE account_id=?", acc.id);
 run('UPDATE wa_chats SET pinned_at=? WHERE id=?', t, chat.id);
@@ -689,7 +723,7 @@ const adMessage = {
   message: { extendedTextMessage: { text: 'I saw your door lock ad', contextInfo: { externalAdReply: {
     title: 'Heavy Duty Door Lock', body: 'Factory direct wholesale', sourceType: 'ad', sourceId: 'meta-ad-1001',
     sourceUrl: 'https://example.com/door-lock', ctwaClid: 'ctwa-click-abc', ref: 'nigeria_lock_black',
-    mediaType: 'IMAGE', thumbnailUrl: 'https://example.com/ad.jpg', sourceApp: 'facebook',
+    mediaType: 'IMAGE', thumbnailUrl: 'https://scontent.xx.fbcdn.net/ad.jpg', sourceApp: 'facebook',
   } } } },
   messageTimestamp: Math.floor(Date.now() / 1000), pushName: 'Ad Buyer',
 };
@@ -718,6 +752,25 @@ adChat = get('SELECT * FROM wa_chats WHERE account_id=? AND jid=?', acc.id, adJi
 eq(adChat.ad_source_id, 'meta-ad-1001', '同一会话保留第一次广告来源，不被后续广告覆盖');
 adCustomer = get('SELECT * FROM customers WHERE id=?', adCustomerId);
 eq(adCustomer.ad_source_id, 'meta-ad-1001', '客户保留首次广告来源');
+const adSessionHtml = sessionPage({ query: { chat: String(adChat.id) }, user, flash: () => [] });
+eq(adSessionHtml.includes('首次广告') && adSessionHtml.includes('最近广告 · Another Ad · meta-ad-2002'), true, '同一客户的新广告与首次广告分开显示');
+const adBubble = adSessionHtml.split(`id="wa-msg-${adMsgId}"`)[1]?.split('data-wa-msg-id="wa-ad-test-2"')[0] || '';
+eq((adSessionHtml.match(/class="wa-message-ad-source /g) || []).length, 1, '只在首次广告来信显示来源');
+eq(adBubble.includes('<bdi>Heavy Duty Door Lock</bdi>') && adBubble.includes('<bdi>meta-ad-1001</bdi>') &&
+  adBubble.includes('href="https://example.com/door-lock"'), true, '首条广告来信显示标题、链接和广告 ID');
+eq(adBubble.indexOf('wa-message-ad-source') < adBubble.indexOf('I saw your door lock ad'), true, '广告来源位于首条来信正文上方');
+eq(adBubble.includes('src="https://scontent.xx.fbcdn.net/ad.jpg"'), true, '历史消息可显示 Meta 缩略图');
+const adThumbnail = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/WioAAAAASUVORK5CYII=', 'base64');
+adMessage.message.extendedTextMessage.contextInfo.externalAdReply.thumbnail = new Uint8Array(adThumbnail);
+eq(wa.storeMessage(acc.id, adMessage, { live: true }), adMsgId, '补同步内嵌广告图片复用原消息');
+adMessageRow = get('SELECT * FROM wa_messages WHERE id=?', adMsgId);
+const adImageFile = require('path').join(process.env.CRM_WA_MEDIA_DIR || require('path').join(sourcePath, 'uploads', 'wa'), require('path').basename(adMessageRow.ad_thumbnail_path));
+eq(fs.existsSync(adImageFile) && fs.readFileSync(adImageFile).equals(adThumbnail), true, '内嵌广告图片持久保存并去重');
+const savedAdHtml = sessionPage({ query: { chat: String(adChat.id) }, user, flash: () => [] });
+eq(savedAdHtml.includes(`src="${adMessageRow.ad_thumbnail_path}"`) && savedAdHtml.includes('data-fallback="https://scontent.xx.fbcdn.net/ad.jpg"'), true, '首条来信优先显示本地图片');
+eq((savedAdHtml.match(/class="wa-media-img wa-message-ad-image /g) || []).length, 1, '同一会话只在来源消息内展示广告图片');
+eq(adSessionHtml.includes(`&amp;message=${adMsgId}#wa-msg-${adMsgId}" data-wa-chat-history-link>查看来源消息`), true, '会话顶部可跳到首次广告来信');
+eq(sessionPage({ query: { chat: String(chat.id) }, user, flash: () => [] }).includes('class="wa-message-ad-source '), false, '普通会话无广告来源标签');
 
 console.log('\n=== 谷歌免费机翻 ===');
 eq(wa.parseGoogleTranslation([[['您好', 'Hello'], ['谢谢', 'Thanks']]]), '您好谢谢', '多段译文按原顺序拼接');
@@ -762,7 +815,7 @@ eq(wa.isTranslationRefusal('不，兄弟。'), false, '正常短句译文不会�
       eq(uploadCalls.length, 2, '同一次发送仅重试加密文件上传');
       eq(uploadCalls[0].filePath === uploadCalls[1].filePath &&
         uploadCalls[0].options === uploadCalls[1].options, true, '重试沿用同一个加密文件和上传参数');
-      eq(uploadCalls[0].options.timeoutMs, 15000, '附件上传设有超时');
+      eq(uploadCalls[0].options.timeoutMs, 120000, '大附件有两分钟上传空闲超时');
       eq(refreshCalls, 1, '一次失败只刷新一次媒体连接');
       eq(mediaSendCalls, 1, '发送结果未确认时不重发消息');
       eq(unconfirmed.error.includes('发送结果未确认'), true, '发送结果未确认时提示核对会话');
@@ -857,6 +910,270 @@ eq(wa.isTranslationRefusal('不，兄弟。'), false, '正常短句译文不会�
     localServer = app.server;
     const port = localServer.address().port;
     const localUrl = 'http://127.0.0.1:' + port;
+    const samplePhone = '12025550136';
+    const sampleJid = samplePhone + '@s.whatsapp.net';
+    const sampleLid = '9700000000136@lid';
+    const primaryId = wa.upsertChat(acc.id, sampleJid, { name: 'Blocklist Test' });
+    const fixture = (remoteJid, id, message, remoteJidAlt) => ({
+      key: { remoteJid, remoteJidAlt, id, fromMe: false }, message, messageTimestamp: Math.floor(Date.now() / 1000),
+    });
+    const pollId = wa.storeMessage(acc.id, fixture(sampleLid, 'sample-poll', { pollCreationMessage: { name: 'Alias poll fixture' } }, sampleJid));
+    eq(get('SELECT kind FROM wa_messages WHERE id=?', pollId).kind, 'poll', '投票消息保存类型和内容');
+    const wrappedId = wa.storeMessage(acc.id, fixture(sampleLid, 'sample-wrapper', {
+      associatedChildMessage: { message: { conversation: 'Wrapped alias fixture' } },
+    }, sampleJid));
+    eq(get('SELECT text FROM wa_messages WHERE id=?', wrappedId).text, 'Wrapped alias fixture', '解开 WhatsApp 包装并保存消息');
+    const sample = get('SELECT * FROM wa_chats WHERE id=?', primaryId);
+    eq(wa.chatJids(sample, user.id).includes(sampleLid), true, '同号会话显示内部地址的历史');
+    eq(wa.chatJids(sample, otherUser.id).includes(sampleLid), false, '同号匹配不会公开不可见会话');
+    const previousBlockSession = wa.sessions.get(user.id);
+    const actions = [];
+    let rejectBlocklist = false;
+    wa.sessions.set(user.id, { status: 'online', sock: {
+      user: { id: '12025550199:3@s.whatsapp.net' },
+      signalRepository: { lidMapping: {
+        getLIDForPN: async () => sampleLid,
+        getPNForLID: async () => sampleJid,
+      } },
+      updateBlockStatus: async (id, action) => {
+        if (rejectBlocklist) throw new Error('fixture refusal');
+        actions.push(id + ':' + action);
+      },
+    } });
+    const requestFixture = (pathname, body, session = token) => originalFetch(localUrl + pathname, {
+      headers: { Cookie: 'crm_sid=' + session }, redirect: 'manual',
+      ...(body ? { method: 'POST', body: new URLSearchParams(body) } : {}),
+    });
+    const blockPath = '/whatsapp/chat/' + primaryId + '/blocklist';
+    console.log('\n=== 跟进中心按客户汇总与下拉历史 ===');
+    {
+      const name = 'Grouped Followup Fixture';
+      const customer = () => Number(run('INSERT INTO customers(company_name,user_id,created_at,updated_at) VALUES(?,?,?,?)', name, user.id, nowStr(), nowStr()).lastInsertRowid);
+      const cid = customer(), sameName = customer(), logOnly = customer();
+      const create = (id, subject, date, type = '电话', note = '', uid = user.id) => Number(run(
+        'INSERT INTO activities(customer_id,user_id,subject,activity_date,type,next_follow_date,content,created_at) VALUES(?,?,?,?,?,?,?,?)',
+        id, uid, subject, nowStr(), type, date, note, nowStr()).lastInsertRowid);
+      const claim = '从公共客户池领取客户';
+      create(logOnly, claim, null, '其他');
+      create(cid, claim, null, '其他');
+      const otherTask = create(cid, '等待定金', null, '电话', '历史完整正文'.repeat(50) + '<b>结束</b>');
+      create(cid, '另一个账号的历史', null, '电话', '', otherUser.id);
+      create(cid, '今日回访', todayStr());
+      const overdue = create(cid, '先处理逾期', addDays(todayStr(), -2));
+      create(sameName, '同名独立客户', null);
+      const imported = create(cid, 'WhatsApp 每日聊天', null, 'WhatsApp', '模拟会话');
+      run("INSERT INTO wa_imports(customer_id,day,activity_id,summary) VALUES(?,?,?,?)", cid, todayStr(), imported, '聊天摘要示例');
+      const closed = create(cid, '已完成跟进', null);
+      run("UPDATE activities SET archived=1,completed_at=?,outcome='已确认型号' WHERE id=?", nowStr(), closed);
+      const list = (query = {}) => followupsPage({ query: { search: name, ...query }, user, flash: () => [] });
+      const card = id => 'data-fu-card="' + id + '"';
+      const html = list();
+      eq(html.split(card(cid)).length - 1, 1, '同一客户只保留一张主卡');
+      eq(html.includes('另有 2 项待办'), true, '折叠时提醒其他待办数量，不把聊天和领取记录算入');
+      eq(html.includes(card(sameName)) && !html.includes(card(logOnly)) && html.includes('共 2 位客户'), true, '同名客户不混合，单纯领取事件不产生待办');
+      eq(html.includes('data-current="' + overdue + '"') && html.includes('aria-controls="fu-history-' + cid + '"'), true, '优先展示逾期，提供展开按钮');
+      eq(list({ view: 'due' }).includes('共 1 位客户'), true, '今天和逾期重合时只计一位客户');
+      eq(list({ view: 'all' }).includes('共 3 位客户'), true, '全部记录保留领取事件');
+      eq(list({ view: 'completed' }).includes('已确认型号'), true, '已完成视图展示结果');
+      eq(list({ search: '等待定金' }).includes('data-current="' + otherTask + '"'), true, '旧事项仍可检索');
+      const historyPath = '/api/customers/' + cid + '/followups?current=' + overdue;
+      const history = (await (await requestFixture(historyPath)).json()).html;
+      eq((history.match(/data-activity=/g) || []).length, 6, '历史包含所有当前账号的跟进');
+      eq(history.includes('聊天摘要示例') && history.includes('已确认型号') && history.includes(claim)
+        && history.includes('&lt;b&gt;结束&lt;/b&gt;') && !history.includes('另一个账号的历史'), true, '完整正文、摘要、领取和处理结果分账号展示并转义');
+      eq(history.indexOf('已完成跟进') < history.indexOf('等待定金'), true, '时间相同的新记录排在前面');
+      eq((await requestFixture(historyPath, null, auth.createSession(otherUser.id))).status, 404, '其他账号无法访问客户历史');
+      const done = await (await requestFixture('/api/activities/' + overdue + '/complete', { outcome: '仅完成本项' })).json();
+      eq(done.ok && get('SELECT archived FROM activities WHERE id=?', otherTask).archived === 0 && list().includes('今日回访'), true, '完成仅作用于该项，下一项自动接替');
+    }
+    try {
+      const aliasPage = await (await requestFixture('/whatsapp/session?chat=' + primaryId)).text();
+      eq(aliasPage.includes('Alias poll fixture') && aliasPage.includes('Wrapped alias fixture'), true, '从手机号会话能读取内部地址的消息');
+      const poll = await (await requestFixture('/api/wa/poll?chat_id=' + primaryId + '&after=' + pollId)).json();
+      eq(poll.changed && poll.lastId === wrappedId, true, '内部地址的新消息能触发同号会话轮询');
+      const mineId = Number(run(`INSERT INTO wa_messages(account_id,chat_jid,msg_id,from_me,kind,text,ts,receipt_status)
+        VALUES(?,?,?,1,'text',?,?,3)`, acc.id, sampleJid, 'outgoing-translation', '10ctns', nowStr()).lastInsertRowid);
+      const beforeTranslate = await (await requestFixture('/whatsapp/session?chat=' + primaryId)).text();
+      const marker = id => 'data-translate-id="' + id + '"';
+      eq(beforeTranslate.includes(marker(mineId)) && beforeTranslate.includes(marker(wrappedId)), true, '收发两侧同时提供按需翻译');
+      const automatic = { automatic: '1', chat_id: String(primaryId) };
+      const path = '/whatsapp/translate/' + mineId;
+      const previousSend = sentText;
+      eq((await requestFixture(path, automatic, auth.createSession(otherUser.id))).status, 404, '不可翻译其他账号的发件');
+      eq((await (await requestFixture(path, automatic)).json()).text, '10箱', '本人发件翻译为中文');
+      const saved = get('SELECT text,translated,from_me,receipt_status FROM wa_messages WHERE id=?', mineId);
+      eq([saved.text, saved.translated, saved.from_me, saved.receipt_status].join('|'), '10ctns|10箱|1|3', '只保存译文，原文、方向和回执未改变');
+      eq(sentText, previousSend, '翻译不会发送消息');
+      const refreshed = await (await requestFixture('/whatsapp/session?chat=' + primaryId)).text();
+      eq(refreshed.includes('>10ctns</div>') && refreshed.includes('<span>10箱</span>') && !refreshed.includes(marker(mineId)), true, '重新打开会话保留原文和译文');
+      const duplicateId = Number(run(`INSERT INTO wa_messages(account_id,chat_jid,msg_id,from_me,kind,text,ts)
+        VALUES(?,?,?,0,'text',?,?)`, acc.id, sampleJid, 'incoming-translation', '10ctns', nowStr()).lastInsertRowid);
+      eq((await (await requestFixture('/whatsapp/translate/' + duplicateId, automatic)).json()).provider, 'history', '同账号来信可以复用发件的中文译文');
+      const compose = require('../src/waCompose');
+      await compose.ready;
+      for (const [text, code] of [
+        ['Hello, can I get more information?', 'en'], ['Bonjour, je veux 30 cartons.', 'fr'],
+        ['كم السعر؟', 'ar'], ['Hola, cuánto cuesta?', 'es'], ['Сколько стоит?', 'ru'],
+        ['Olá, qual o preço?', 'pt'], ['Habari, bei gani?', 'sw'], ['你好，请报价', 'zh'],
+        ['ممكن السعر', 'ar'], ['I need 10ctns', 'en'], ['मुझे इसकी कीमत बताइए', 'hi'],
+      ]) {
+        eq(compose.infer([{ text: 'Hello', from_me: 1 }, { text: 'OK' }, { text: '100pcs' }, { text }]), code, '识别客户来信 ' + code);
+      }
+      eq(compose.infer([{ text: 'OK' }, { text: 'AB-123' }, { text: '👍' }]), '', '缺少语言线索不猜测');
+      const oldTranslate = wa.callTranslate;
+      const oldBatch = wa.sendMediaBatch;
+      const stubSend = wa.sendText;
+      const outbound = [];
+      const postCompose = (fields, session = token, batch = false) => {
+        const body = new FormData();
+        body.set('chat_id', String(primaryId));
+        for (const [key, value] of Object.entries(fields)) body.set(key, value);
+        if (batch) for (let i = 0; i < 2; i++) body.append('attachment', new Blob(['fixture'], { type: 'image/png' }), i + '.png');
+        return originalFetch(localUrl + (batch ? '/whatsapp/send-batch' : '/whatsapp/send'), {
+          method: 'POST', body, headers: { Cookie: 'crm_sid=' + session, 'X-Requested-With': 'XMLHttpRequest' },
+        });
+      };
+      try {
+        const inboundId = Number(run("INSERT INTO wa_messages(account_id,chat_jid,msg_id,from_me,kind,text,ts) VALUES(?,?,?,0,'text',?,?)",
+          acc.id, sampleLid, 'compose-fr', 'Bonjour, quel est votre prix ?', nowStr()).lastInsertRowid);
+        const rendered = await (await requestFixture('/whatsapp/session?chat=' + primaryId)).text();
+        eq(rendered.includes('value="auto:fr"') && rendered.includes('id="waSendLanguage"'), true, '发送栏显示同号客户语言');
+        eq(rendered.includes('可输入中文或英文') && rendered.includes('原文发送') && !rendered.includes('中文 →'), true, '输入不限中文，显示目标语言和原文选项');
+        const script = [...rendered.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(m => m[1].includes('var sendingChats'));
+        new (require('node:vm').Script)(script[1]);
+        wa.sessions.get(user.id).sock.sendMessage = async (to, msg, opts) => {
+          outbound.push({ to, msg, opts });
+          return { key: { remoteJid: to, id: 'compose-sent', fromMe: true }, message: { conversation: msg.text } };
+        };
+        wa.sendText = originalSendText;
+        wa.callTranslate = async (text, target) => ({ ok: true, text: target === 'fr' ? 'Veuillez confirmer 20 cartons.' : 'Please confirm 20 cartons.' });
+        const draft = { text: '请确认20箱。', send_language: 'auto:fr', quote_id: String(inboundId) };
+        eq((await postCompose(draft, auth.createSession(otherUser.id))).status, 404, '跨账号禁止翻译发送');
+        const sentResponse = await postCompose(draft);
+        if (!sentResponse.ok) throw Error('按当前客户语言发送失败 ' + await sentResponse.text());
+        eq(sentResponse.status, 200, '按当前客户语言发送');
+        eq(outbound[0].to === sampleJid && outbound[0].msg.text === 'Veuillez confirmer 20 cartons.' && !!outbound[0].opts?.quoted, true, '只发送法语且保留引用');
+        eq(JSON.stringify(outbound[0].msg).includes('确认'), false, '外发内容不含中文原稿');
+        eq(get("SELECT translated FROM wa_messages WHERE account_id=? AND msg_id='compose-sent'", acc.id).translated, draft.text, 'CRM 保存准确中文原稿');
+        wa.sendText = async (_uid, _jid, text) => { outbound.push(text); return { ok: true }; };
+        wa.sendMediaBatch = async (_uid, _jid, files) => { outbound.push(files.map(f => f.caption).join('|')); return files.map(() => ({ ok: true })); };
+        await postCompose({ ...draft, send_language: 'en' });
+        await postCompose(draft, token, true);
+        await postCompose({ text: 'Original English.', send_language: 'original' });
+        eq(outbound.slice(1).join(';'), 'Please confirm 20 cartons.;Veuillez confirmer 20 cartons.|;Original English.', '手选语言、批量附件只首条附言、主动选原文');
+        const english = { ...draft, text: 'Please confirm 20 cartons.' };
+        const inputs = [];
+        wa.callTranslate = async (text, target, source) => {
+          inputs.push([source, target].join('-'));
+          return { ok: true, text: target === 'zh-CN' ? '请确认20箱。' : 'Veuillez confirmer 20 cartons.' };
+        };
+        eq((await postCompose(english)).status, 200, '法语会话输入英文直接发送');
+        await postCompose(english, token, true);
+        await postCompose({ ...english, send_language: 'zh' });
+        await postCompose({ ...english, send_language: 'en' });
+        await postCompose({ text: 'Merci beaucoup !' });
+        await postCompose({ text: 'AB-123 https://example.com 👍' });
+        eq(inputs.join('|'), 'en-fr|en-fr|en-zh-CN', '同语种、法语成稿、纯型号及链接不进入翻译');
+        eq(outbound.slice(4).join(';'), 'Veuillez confirmer 20 cartons.;Veuillez confirmer 20 cartons.|;请确认20箱。;Please confirm 20 cartons.;Merci beaucoup !;AB-123 https://example.com 👍', '英文按客户语言发送，引用和附件路径一致');
+        const direct = await compose.prepare(english.text, 'auto:en', () => 'en', () => { throw Error('unexpected'); });
+        eq(direct.text, english.text, '英语客户收到英文原文');
+        const foreign = await compose.prepare(english.text, 'auto:fr', () => 'fr', wa.callTranslate);
+        eq(foreign.translated && !foreign.original, true, '英文草稿不覆盖气泡中的中文译文');
+        wa.callTranslate = async text => ({ ok: true, text });
+        eq((await postCompose(english)).status, 422, '英文未译出时不误发');
+        eq((await postCompose({ ...english, send_language: 'auto:en' })).status, 422, '英文输入同样检查客户语言变化');
+        eq((await postCompose({ ...draft, send_language: 'auto:en' })).status, 422, '自动目标与预览不符时不发送');
+        for (const output of ['', draft.text, 'Veuillez confirmer 21 cartons.', '请确认 20 cartons.', 'Please confirm the order of 20 cartons.']) {
+          wa.callTranslate = async () => ({ ok: true, text: output });
+          eq((await postCompose(draft)).status, 422, '拦截空译文、原文、数量变动、残留中文或明显语种不符');
+        }
+        wa.callTranslate = async () => { throw Error('offline'); };
+        eq((await postCompose(english)).status, 422, '英文翻译失败保留草稿');
+        eq((await postCompose(draft, token, true)).status, 422, '翻译失败不发任何附件');
+        wa.callTranslate = async () => {
+          run("UPDATE wa_messages SET text='Hola, cuánto cuesta?' WHERE id=?", inboundId);
+          return { ok: true, text: 'Veuillez confirmer 20 cartons.' };
+        };
+        eq((await postCompose(draft)).status, 422, '翻译期间客户语言变化则取消');
+        eq(outbound.length, 10, '被拦截的消息均未送达模拟发送端');
+        const emptyId = wa.upsertChat(acc.id, '2348099911007@s.whatsapp.net', { name: 'No language fixture' });
+        const emptyHtml = await (await requestFixture('/whatsapp/session?chat=' + emptyId)).text();
+        eq(emptyHtml.includes('value="auto:en">默认 · 英语</option>'), true, '新会话未识别语言时显示默认英语');
+        const unknown = { chat_id: String(emptyId), text: draft.text, send_language: 'auto:en' };
+        const targets = [];
+        wa.callTranslate = async (_text, target) => {
+          targets.push(target);
+          return { ok:true, text:target === 'fr' ? 'Veuillez confirmer 20 cartons.' : english.text };
+        };
+        eq((await postCompose(unknown)).status, 200, '未知语言时中文译成英语');
+        await postCompose({ ...unknown, text:english.text });
+        await postCompose({ ...unknown, send_language:'auto:' }, token, true);
+        await postCompose({ ...unknown, send_language:'fr' });
+        await postCompose({ ...unknown, send_language:'original' });
+        eq(targets.join('|'), 'en|en|fr', '默认英语、旧页面附件和手动语言，英文不重复翻译');
+        eq(outbound.slice(10).join(';'), [english.text,english.text,english.text+'|','Veuillez confirmer 20 cartons.',draft.text].join(';'), '默认英语和手动原文均符合预览');
+        eq((await compose.prepare(draft.text,'auto',() => '',wa.callTranslate)).text,english.text,'不带预览也默认英语');
+        wa.callTranslate = async () => ({ok:false});
+        eq((await postCompose(unknown)).status,422,'默认英语翻译失败仍保留中文草稿');
+        wa.callTranslate = async () => {
+          run("INSERT INTO wa_messages(account_id,chat_jid,msg_id,from_me,kind,text,ts) VALUES(?,?,?,0,'text',?,?)",
+            acc.id,'2348099911007@s.whatsapp.net','fallback-language-change','Bonjour',nowStr());
+          return {ok:true,text:english.text};
+        };
+        eq((await postCompose(unknown)).status,422,'翻译中识别出法语时停止旧英文发送');
+        eq(outbound.length,15,'失败和语言变化均未误发');
+        for (const output of ['Veuillez confirmer AB-223.', 'Veuillez confirmer AB-123.', 'Veuillez confirmer XY-123. https://example.com']) {
+          const guarded = await compose.prepare('请确认 AB-123 https://example.com', 'fr', () => '', () => ({ ok: true, text: output }));
+          eq(!!guarded.error, true, '型号或链接变化时不发送');
+        }
+        run('UPDATE wa_chats SET customer_id=9998 WHERE id=?', primaryId);
+        wa.sendText = originalSendText;
+        const guardedAutoReply = await postCompose({ text: 'Hello', auto_reply: '1' });
+        eq((await guardedAutoReply.json()).error, require('../src/waCustomerBinding').BOUND_REASON, '已绑定客户仍禁止机器人回复');
+        run('UPDATE wa_chats SET customer_id=NULL WHERE id=?', primaryId);
+      } finally {
+        wa.callTranslate = oldTranslate;
+        wa.sendText = stubSend;
+        wa.sendMediaBatch = oldBatch;
+      }
+      await requestFixture(blockPath, { action: 'block' }, auth.createSession(otherUser.id));
+      eq(actions.length, 0, '拒绝其他 CRM 帐号拉黑本会话');
+      await requestFixture(blockPath, { action: 'block' });
+      eq(actions.join(','), sampleLid + ':block', '使用 Baileys 内部地址拉黑联系人');
+      eq((await originalSendText(user.id, sampleJid, 'Blocked text')).ok, false, '已拉黑联系人阻止向手机号发文字');
+      eq((await wa.sendMedia(user.id, sampleLid, file)).ok, false, '已拉黑联系人阻止向内部地址发附件');
+      const blockedMessage = wa.storeMessage(acc.id, fixture(sampleLid, 'sample-blocked', { conversation: 'Blocked inbound fixture' }), { live: true, markUnread: true });
+      eq(blockedMessage, null, '已拉黑联系人实时消息被拦截');
+      const listHtml = await (await requestFixture('/whatsapp/blocklist')).text();
+      eq(listHtml.includes('Blocklist Test') && listHtml.includes('解除拉黑'), true, '黑名单页显示联系人和解除入口');
+      const blockedPage = await (await requestFixture('/whatsapp/session?chat=' + primaryId)).text();
+      eq(blockedPage.includes('Alias poll fixture') && !blockedPage.includes('id="waSendForm"'), true, '拉黑保留历史并移除发送框');
+      eq((await requestFixture(path, automatic)).status, 409, '黑名单仍然禁止自动翻译');
+      rejectBlocklist = true;
+      await requestFixture('/whatsapp/blocklist/unblock', { jid: sampleLid });
+      eq(wa.isBlockedChat(sample), true, 'WhatsApp 拒绝操作时保留 CRM 黑名单状态');
+      rejectBlocklist = false;
+      await requestFixture('/whatsapp/blocklist/unblock', { jid: sampleLid });
+      eq(wa.isBlockedChat(sample), false, '解除成功后手机号地址和内部地址均恢复');
+    } finally {
+      if (previousBlockSession) wa.sessions.set(user.id, previousBlockSession);
+      else wa.sessions.delete(user.id);
+      run('DELETE FROM wa_blocklist WHERE account_id=? AND jid=?', acc.id, sampleLid);
+      run('DELETE FROM wa_messages WHERE account_id=? AND chat_jid IN (?,?)', acc.id, sampleJid, sampleLid);
+      run('DELETE FROM wa_chats WHERE account_id=? AND jid IN (?,?)', acc.id, sampleJid, sampleLid);
+    }
+    const privateVoiceId = Number(run(`INSERT INTO wa_messages(account_id,chat_jid,msg_id,kind,text,media_path,ts)
+      VALUES(?,?,?,'audio','[语音]','',?)`, acc.id, privateJid, 'wa-private-transcription-fixture', nowStr()).lastInsertRowid);
+    const foreignToken = auth.createSession(otherUser.id);
+    const deniedVoice = await originalFetch(localUrl + '/api/wa/transcribe/' + privateVoiceId, {
+      method: 'POST', headers: { Cookie: 'crm_sid=' + foreignToken },
+    });
+    eq(deniedVoice.status, 404, '语音识别接口拒绝访问他人 WhatsApp 会话');
+    const missingVoice = await originalFetch(localUrl + '/api/wa/transcribe/' + privateVoiceId, {
+      method: 'POST', headers: { Cookie: 'crm_sid=' + token },
+    });
+    eq(missingVoice.status, 400, '语音文件未保存时不启动识别');
+    run('DELETE FROM wa_messages WHERE id=?', privateVoiceId);
     const marketingPath = localUrl + '/whatsapp/site-link';
     const marketingHeaders = { Cookie: 'crm_sid=' + token };
     const submitMarketing = messages => originalFetch(marketingPath + '/settings', {
@@ -969,6 +1286,16 @@ eq(wa.isTranslationRefusal('不，兄弟。'), false, '正常短句译文不会�
     const adMapping = get('SELECT * FROM wa_ad_sources WHERE user_id=? AND source_id=?', user.id, 'meta-ad-1001');
     eq(adMapping.display_name, '尼日利亚门锁广告', '广告名称映射已保存');
     eq(adMapping.campaign_name, 'Nigeria Locks', '广告系列名称已保存');
+    const adHistoryHtml = sessionPage({ query: { chat: String(adChat.id), message: String(adMsgId) }, user, flash: () => [] });
+    eq(adHistoryHtml.includes(`data-history-id="${adMsgId}"`) && adHistoryHtml.includes('<bdi>尼日利亚门锁广告</bdi>'), true, '跳转到来源消息后显示自定义广告名称');
+
+    // WhatsApp 客户端置顶同步到 wa_pinned_at（不影响 CRM 手动 pinned_at）
+    const pinCid = wa.upsertChat(acc.id, '2348011122233@s.whatsapp.net', { name: 'WA Pinned Client', waPinned: wa.waPinnedValue(1733580000) });
+    eq(Boolean(get('SELECT wa_pinned_at FROM wa_chats WHERE id=?', pinCid).wa_pinned_at), true, 'WhatsApp 端置顶写入 wa_pinned_at');
+    wa.upsertChat(acc.id, '2348011122233@s.whatsapp.net', { name: 'WA Pinned Client', waPinned: wa.waPinnedValue(undefined) });
+    eq(Boolean(get('SELECT wa_pinned_at FROM wa_chats WHERE id=?', pinCid).wa_pinned_at), true, '普通消息更新不误清 wa_pinned_at');
+    wa.upsertChat(acc.id, '2348011122233@s.whatsapp.net', { name: 'WA Pinned Client', waPinned: wa.waPinnedValue(null) });
+    eq(get('SELECT wa_pinned_at FROM wa_chats WHERE id=?', pinCid).wa_pinned_at, '', 'WhatsApp 端取消置顶清空 wa_pinned_at');
   } catch (e) {
     bad++;
     console.log('  ✗ 跟进 WhatsApp 接口测试异常：' + e.message);

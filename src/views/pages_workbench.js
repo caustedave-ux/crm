@@ -1,7 +1,7 @@
 'use strict';
 // ============ AI 外贸工作台（复刻「超级外贸员」视觉）============
 const { esc } = require('../util');
-const { page } = require('./layout');
+const { page, APP_NAME } = require('./layout');
 const { getSetting, all } = require('../db');
 
 const SKILLS = [
@@ -65,7 +65,7 @@ function homePage(ctx) {
   <div class="wb-wrap workbench-2">
     ${wbStatCards}
     <div class="wb-hero">
-      <span class="wb-badge"><i class="bi bi-stars"></i> 外贸AI客服工作台 2.0 · 你的 AI 外贸团队</span>
+      <span class="wb-badge"><i class="bi bi-stars"></i> ${esc(APP_NAME)} · 你的 AI 外贸团队</span>
       <div class="wb-title">立刻帮我 <em>开发海外客户</em></div>
       <div class="wb-sub">从开发客户到订单成交，你只管提需求，剩下的交给 AI</div>
     </div>

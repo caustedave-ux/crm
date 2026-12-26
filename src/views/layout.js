@@ -2,7 +2,7 @@
 // ============ 页面布局（HQ CRM UI：顶部栏 + 侧栏） ============
 const { esc } = require('../util');
 const { get } = require('../db');
-const APP_VERSION = require('../../package.json').version;
+const { productName: APP_NAME, version: APP_VERSION } = require('../../package.json');
 
 // 2.0 导航：按图片架构（外贸AI客服工作台 2.0）。原有路由仍可直接访问，
 // 只是不再全部列在侧栏；库存/供应商/物流/单据模板等入口保留在
@@ -10,6 +10,8 @@ const APP_VERSION = require('../../package.json').version;
 const NAV = [
   { href: '/dashboard', key: 'dashboard', icon: 'bi-house', label: '工作台', section: '工作台' },
   { href: '/whatsapp/session', key: 'wa', icon: 'bi-whatsapp', label: 'WhatsApp' },
+  { href: '/ad-inbox', key: 'ad-inbox', icon: 'bi-megaphone', label: '广告询盘' },
+  { href: '/ad-performance', key: 'ads', icon: 'bi-graph-up-arrow', label: '广告效果' },
   { href: '/products', key: 'products', icon: 'bi-box-seam', label: '产品信息', section: '产品' },
   { href: '/customers', key: 'customers', icon: 'bi-person', label: '客户管理', section: '客户与沟通' },
   { href: '/inquiries', key: 'inquiries', icon: 'bi-inbox', label: '询盘管理' },
@@ -46,7 +48,9 @@ function page(opts) {
     poolCount = (get('SELECT COUNT(*) c FROM customers WHERE COALESCE(in_pool,0)=1').c) || 0;
     inquiryCount = (get(`SELECT COUNT(*) c FROM website_inquiries i JOIN customers c ON c.id=i.customer_id
       WHERE COALESCE(c.in_pool,0)=1`).c) || 0;
-    followDue = (get("SELECT COUNT(*) c FROM activities WHERE user_id=? AND archived=0 AND next_follow_date IS NOT NULL AND next_follow_date<>'' AND next_follow_date<=?", user ? user.id : 0, todayStr).c) || 0;
+    followDue = get(`SELECT COUNT(DISTINCT a.customer_id) c FROM activities a JOIN customers c ON c.id=a.customer_id
+      WHERE a.user_id=? AND (c.user_id=a.user_id OR COALESCE(c.in_pool,0)=1)
+      AND a.archived=0 AND a.next_follow_date<>'' AND a.next_follow_date<=?`, user ? user.id : 0, todayStr).c;
     lgsDue = (get("SELECT COUNT(*) c FROM logistics_shipments WHERE user_id=? AND status NOT IN ('已签收','已取消') AND next_check_at IS NOT NULL AND next_check_at<>'' AND substr(next_check_at,1,10)<=?", user ? user.id : 0, todayStr).c) || 0;
     waUnread = (get(`SELECT COALESCE(SUM(c.unread),0) c FROM wa_chats c WHERE
       c.account_id IN (SELECT id FROM wa_accounts WHERE user_id=?)
@@ -77,7 +81,7 @@ function page(opts) {
   const roleText = user && user.role === 'admin' ? '系统管理员' : '业务员';
   const userName = user && user.display_name ? user.display_name : '用户';
   const userInitial = String(userName).trim().slice(0, 1).toUpperCase() || 'U';
-  // 强弹窗通知未读数：客户给出具体需求转人工（notifications 表）
+  // WhatsApp 待人工处理，包括具体需求和自动回复失败
   let notifUnread = 0, notifLatestLink = '/whatsapp/session';
   try {
     notifUnread = (get('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND is_read=0', user ? user.id : 0).c) || 0;
@@ -88,8 +92,8 @@ function page(opts) {
   } catch (e) {}
   const notifyCount = lowStock + warnFollow + poolCount + inquiryCount + followDue + waUnread + notifUnread;
   const notifyItems = [
-    { href: notifLatestLink, icon: 'bi-bell-fill', label: '客户给出具体需求', count: notifUnread },
-    { href: '/followups', icon: 'bi-calendar2-check', label: '今日 / 逾期跟进', count: followDue },
+    { href: notifLatestLink, icon: 'bi-bell-fill', label: 'WhatsApp 待人工处理', count: notifUnread },
+    { href: '/followups?view=due', icon: 'bi-calendar2-check', label: '今日 / 逾期跟进', count: followDue },
     { href: '/inquiries', icon: 'bi-globe2', label: '独立站询盘（待领取）', count: inquiryCount },
     { href: '/whatsapp/session?filter=unread', icon: 'bi-whatsapp', label: 'WhatsApp 未读', count: waUnread },
     { href: '/customers?status=', icon: 'bi-exclamation-triangle', label: '客户超期预警', count: warnFollow },
@@ -106,18 +110,19 @@ function page(opts) {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>${esc(title)} - 外贸AI客服工作台 2.0</title>
+<title>${esc(title)} - ${esc(APP_NAME)}</title>
 <link rel="stylesheet" href="/static/vendor/bootstrap/css/bootstrap.min.css">
 <link rel="stylesheet" href="/static/vendor/bootstrap-icons/bootstrap-icons.min.css">
 <link rel="stylesheet" href="/static/css/style.css">
+${opts.productCatalog ? `<link rel="stylesheet" href="/static/css/products.css?v=${esc(APP_VERSION)}">` : ''}
 </head>
 <body class="${bodyClass}">
 <div class="app-shell">
   <header class="topbar">
-    <a class="topbar-brand" href="/dashboard" title="外贸AI客服工作台 2.0">
-      <img class="topbar-logo" src="/static/img/logo-mark.svg" alt="外贸AI客服工作台 2.0">
+    <a class="topbar-brand" href="/dashboard" title="${esc(APP_NAME)}">
+      <img class="topbar-logo" src="/static/img/logo-mark.svg" alt="">
       <span class="topbar-brand-copy">
-        <span class="topbar-product">外贸AI客服工作台 2.0 <span class="pro-pill">V${esc(APP_VERSION)}</span></span>
+        <span class="topbar-product">${esc(APP_NAME)} <span class="pro-pill">V${esc(APP_VERSION)}</span></span>
         <span class="topbar-context">WhatsApp · AI客服 · CRM · 报价 · 订单 · 知识库</span>
       </span>
     </a>
@@ -152,7 +157,9 @@ function page(opts) {
   </header>
 
   <aside class="sidebar">
+    ${opts.productCatalog ? '<button type="button" class="btn d-lg-none pc-menu" data-bs-toggle="collapse" data-bs-target="#pc-navigation" aria-controls="pc-navigation" aria-expanded="false"><i class="bi bi-list"></i> 菜单</button><div class="collapse" id="pc-navigation">' : ''}
     <nav class="nav flex-column sidebar-nav">${navHtml}</nav>
+    ${opts.productCatalog ? '</div>' : ''}
     <div class="sidebar-foot"><span class="sidebar-status"><span class="sidebar-status-dot"></span>局域网在线</span><span>V${esc(APP_VERSION)}</span></div>
   </aside>
 
@@ -228,7 +235,8 @@ function page(opts) {
     var bell = document.createElement('i');
     bell.className = 'bi bi-bell-fill';
     var headText = document.createElement('span');
-    headText.textContent = '客户给出具体需求';
+    var failed = n.type === 'ai_reply_failed';
+    headText.textContent = n.type === 'bot_health' ? '机器人运行提醒' : n.type === 'bot_review' ? '待人工确认' : failed ? '自动回复失败' : '客户给出具体需求';
     var time = document.createElement('span');
     time.className = 'notify-toast-time';
     time.textContent = String(n.created_at || '').slice(0, 16);
@@ -237,7 +245,15 @@ function page(opts) {
     head.appendChild(time);
     var title = document.createElement('div');
     title.className = 'notify-toast-title';
-    title.textContent = n.title || '';
+    var caption = n.title || '';
+    if (failed) {
+      // 兼容已写入的旧通知，纯标点昵称改用会话编号。
+      var customer = caption.replace(/^AI 判定失败，请人工回复：/, '').trim();
+      var match = /[?&]chat=([0-9]+)/.exec(n.link || '');
+      if (!/[\\p{L}\\p{N}]/u.test(customer)) customer = match ? 'WhatsApp 会话 #' + match[1] : '';
+      caption = customer ? customer + ' · 需要人工回复' : '需要人工回复';
+    }
+    title.textContent = caption;
     var body = document.createElement('div');
     body.className = 'notify-toast-body';
     body.textContent = n.body || '';
@@ -246,7 +262,7 @@ function page(opts) {
     var go = document.createElement('a');
     go.className = 'btn btn-sm notify-toast-go';
     go.href = n.link || '/whatsapp/session';
-    go.textContent = '去跟进';
+    go.textContent = n.type === 'bot_health' ? '查看状态' : failed ? '去回复' : '去跟进';
     // 点“去跟进”也标已读（L2），否则下个页面又弹出来
     go.addEventListener('click', function () { markRead(n.id); });
     var ok = document.createElement('button');
@@ -301,7 +317,7 @@ function loginPage(opts) {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>登录 - HQ CRM</title>
+<title>登录 - ${esc(APP_NAME)}</title>
 <link rel="stylesheet" href="/static/vendor/bootstrap/css/bootstrap.min.css">
 <link rel="stylesheet" href="/static/vendor/bootstrap-icons/bootstrap-icons.min.css">
 <link rel="stylesheet" href="/static/css/style.css">
@@ -311,8 +327,8 @@ function loginPage(opts) {
   <div class="login-card">
     <div class="p-4 p-md-5">
       <div class="text-center mb-4">
-        <div class="login-logo"><img src="/static/img/logo-mark.svg" alt="HQ CRM"></div>
-        <div class="login-title mt-3">外贸AI客服工作台 2.0</div>
+        <div class="login-logo"><img src="/static/img/logo-mark.svg" alt=""></div>
+        <div class="login-title mt-3">${esc(APP_NAME)}</div>
         <div class="login-sub">WhatsApp · AI客服 · CRM · 报价 · 订单 · 知识库 · 局域网共享版 V${esc(APP_VERSION)}</div>
       </div>
       ${flashHtml}
@@ -341,7 +357,7 @@ function loginPage(opts) {
 </html>`;
 }
 
-module.exports = { page, loginPage, NAV, APP_VERSION };
+module.exports = { page, loginPage, NAV, APP_NAME, APP_VERSION };
 
 
 

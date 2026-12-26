@@ -1,6 +1,7 @@
 'use strict';
 // ============ HQ CRM 启动入口（局域网共享版） ============
 const os = require('os');
+const { productName } = require('./package.json');
 const { createApp } = require('./src/web');
 const { registerRoutes } = require('./src/routes');
 const { seedBase, backupNow, run: dbRun } = require('./src/db');
@@ -113,10 +114,11 @@ function lanIPs() {
 
 app.server.listen(PORT, HOST, () => {
   waSiteLink.start();
+  require('./src/replyMonitor').start();
   const ips = lanIPs();
   console.log('');
   console.log('====================================================');
-  console.log('   HQ CRM 系统已启动（局域网共享版）');
+  console.log('   ' + productName + '已启动（局域网共享版）');
   console.log('====================================================');
   console.log('  本机访问:  http://127.0.0.1:' + PORT);
   for (const ip of ips) console.log('  局域网访问: http://' + ip.address + ':' + PORT + '   （网卡：' + ip.name + '）');

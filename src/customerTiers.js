@@ -3,6 +3,8 @@
 const { db, run, get, all } = require('./db');
 const { todayStr, nowStr, addDays } = require('./util');
 
+const followupRules = require('./followupRules');
+
 const VALID_TIERS = ['A', 'B', 'C', 'D'];
 const TIER_META = {
   A: { label: 'A类大客户', short: 'A类', action: '每周固定沟通', note: '每周至少联系一次，即使只是打招呼。' },
@@ -261,14 +263,32 @@ function autoActionForTier(tier) {
   return null;
 }
 
-function actionDueDate(type) {
+function weeklyDueDate() {
   const today = todayStr();
-  if (type === 'weekly_contact') {
-    const friday = addDays(todayStr(startOfWeek(new Date())), 4);
-    return friday < today ? today : friday;
+  const friday = addDays(todayStr(startOfWeek(new Date())), 4);
+  return friday < today ? today : friday;
+}
+
+// 在分层事务内执行。旧版把同一个月度任务同时排到了简报页和跟进中心。
+// 先解除关联，避免下次刷新把已归档的提醒当成已发送。原文和导入台账均保留。
+function separateBriefings(uid) {
+  const month = autoActionForTier('B').period;
+  const stamp = nowStr();
+  const legacy = all(`SELECT ta.id, a.id AS activity_id, ta.period_key FROM tier_actions ta
+    JOIN activities a ON a.id=ta.activity_id AND a.user_id=ta.user_id AND a.customer_id=ta.customer_id
+    WHERE ta.user_id=? AND ta.action_type='monthly_brief' AND ta.status='pending'
+      AND a.archived=0 AND a.created_by='客户分层自动化'`,uid);
+  for (const row of legacy) {
+    const note = followupRules.MERGED + row.period_key.slice(6) + ' 月度提醒已归档，简报由行业简报页面管理。';
+    run(`UPDATE activities SET archived=1,completed_at=?,
+      outcome=CASE WHEN COALESCE(outcome,'')='' THEN ? ELSE outcome || char(10) || ? END
+      WHERE id=? AND user_id=? AND archived=0`,stamp,note,note,row.activity_id,uid);
+    run('UPDATE tier_actions SET activity_id=NULL WHERE id=? AND user_id=?',row.id,uid);
   }
-  const monthEnd = today.slice(0, 8) + '25';
-  return monthEnd < today ? today : monthEnd;
+  // 换月后不累积上月提醒。保留原稿、已发送状态及历史记录。
+  run(`UPDATE tier_actions SET status='cancelled',completed_at=?
+    WHERE user_id=? AND action_type='monthly_brief' AND status='pending'
+      AND activity_id IS NULL AND period_key<?`,stamp,uid,month);
 }
 
 function ensureTierActions(userId) {
@@ -282,6 +302,7 @@ function ensureTierActions(userId) {
 
   db.exec('BEGIN IMMEDIATE');
   try {
+    separateBriefings(uid);
     const pending = all(`SELECT ta.*, a.archived
       FROM tier_actions ta LEFT JOIN activities a ON a.id=ta.activity_id
       WHERE ta.user_id=? AND ta.status='pending'`, uid);
@@ -308,21 +329,20 @@ function ensureTierActions(userId) {
       if (exists) continue;
       const actionId = Number(run(`INSERT INTO tier_actions(customer_id,user_id,tier,action_type,period_key,status,created_at)
         VALUES(?,?,?,?,?,'pending',?)`, customer.id, uid, customer.customer_tier, spec.type, spec.period, stamp).lastInsertRowid);
-      const isA = spec.type === 'weekly_contact';
+      created++;
+      // B 类在行业简报页管理，发送成功后才产生客户沟通记录。
+      if (spec.type === 'monthly_brief') continue;
       const contact = get(`SELECT name FROM contacts WHERE customer_id=? ORDER BY COALESCE(is_primary,0) DESC, id ASC LIMIT 1`, customer.id);
-      const subject = isA ? 'A类客户周度沟通' : 'B类客户月度行业简报';
-      const briefing = isA
-        ? '本周固定联系客户，即使只是打招呼，也要确认订单、交期、库存或近期需求。'
-        : '结合客户国家（' + (customer.country || '未填写') + '）和行业（' + (customer.industry || '未填写') + '）准备定制化行业简报，发送前人工审核。';
+      const subject = 'A类客户周度沟通';
+      const briefing = '本周固定联系客户，即使只是打招呼，也要确认订单、交期、库存或近期需求。';
       const activity = run(`INSERT INTO activities(customer_id,type,subject,content,contact_person,activity_date,
           next_follow_date,next_follow_notes,images,created_by,user_id,created_at,priority,outcome,archived)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
         customer.id, '其他', subject, briefing, customer.contact_person || (contact && contact.name) || '',
-        stamp, actionDueDate(spec.type), TIER_META[customer.customer_tier].note, '[]', '客户分层自动化', uid, stamp,
-        isA ? '高' : '中', '');
+        stamp, weeklyDueDate(), TIER_META.A.note, '[]', '客户分层自动化', uid, stamp, '高', '');
       run('UPDATE tier_actions SET activity_id=? WHERE id=?', Number(activity.lastInsertRowid), actionId);
-      created++;
     }
+    followupRules.reconcile(uid);
     db.exec('COMMIT');
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch (e2) {}
@@ -363,6 +383,6 @@ function logCampaign(userId, message, total, sent, failed, details) {
 module.exports = {
   VALID_TIERS, TIER_META, RULES, CURRENCY_TO_CNY,
   parseDate, daysSince, scoreCustomer, determineTier, calculateForUser,
-  refreshTiers, tierRows, tierSummary, ensureTierActions, setTierOverride,
+  refreshTiers, tierRows, tierSummary, ensureTierActions, setTierOverride, separateBriefings,
   campaignRecipients, logCampaign,
 };

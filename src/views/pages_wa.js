@@ -5,7 +5,10 @@ const { page } = require('./layout');
 const { card, pageHead, badge } = require('./ui');
 const { all, get, getSetting, run, DOC_TYPE_MAP } = require('../db');
 const wa = require('../wa');
+const waCompose = require('../waCompose');
+const { contactJid, blockedChatSql } = require('../waBlocklist');
 const waSiteLink = require('../waSiteLink');
+const { adSql } = require('../adInbox');
 const autoReplyControl = require('../autoReplyControl');
 const { chatNumber } = require('../waCustomerVerification');
 
@@ -145,10 +148,10 @@ function accountCard(ctx, back) {
     <script>setTimeout(function(){ location.reload(); }, 12000);</script>`;
   } else if (v.status === 'qr' && v.qr) {
     body += `<div class="mt-3 text-center"><img src="${v.qr}" alt="WhatsApp 二维码" style="width:260px;height:260px;image-rendering:pixelated;background:#fff;padding:8px;border-radius:12px;border:1px solid #e3e9f0">
-      <div class="small text-muted mt-2">手机 WhatsApp → 设置 → 已关联的设备 → 关联设备 → 扫码<br>二维码约 20 秒轮换一次，本页 4 秒自动刷新（扫到过期码会提示"无法关联设备"）</div></div>
+      <div class="small text-muted mt-2">手机 WhatsApp → 设置 → 已关联的设备 → 关联设备 → 扫码<br>请扫描当前二维码，页面每 4 秒自动刷新。</div></div>
       <script>setTimeout(function(){ location.reload(); }, 4000);</script>`;
   } else if (v.status === 'qr' || v.status === 'connecting' || v.status === 'pairing') {
-    body += `<div class="mt-3 text-center text-muted small"><div class="spinner-border spinner-border-sm me-2"></div>正在和 WhatsApp 建立连接…（超过 20 秒还停在这里，说明代理没通或服务器在限流）</div>
+    body += `<div class="mt-3 text-center text-muted small"><div class="spinner-border spinner-border-sm me-2"></div>正在等待 WhatsApp 完成连接和设备登录，请勿重复点击。</div>
       <script>setTimeout(function(){ location.reload(); }, 4000);</script>`;
   }
   if (receiveBroken) {
@@ -206,8 +209,8 @@ function autoReplyBar(ctx, back) {
   const autoReplyButton = autoReplyOn ? '关闭自动回复' : (autoReply.enabled ? '重新启动 Worker' : '开启自动回复');
   const autoReplyNext = autoReplyOn ? '0' : '1';
   const autoReplyStockNote = autoReply.stockPreferPdf && autoReply.stockPdfs > 0
-    ? `现货 PDF ${autoReply.stockPdfs} 个，默认全部发送`
-    : `现货图 ${autoReply.stockImages} 张，默认 ${autoReply.stockSendAll ? '全部发送' : '限量发送'}`;
+    ? `现货 PDF ${autoReply.stockPdfs} 个，每次最多 ${autoReply.stockCap} 个`
+    : `现货图 ${autoReply.stockImages} 张，每次最多 ${autoReply.stockCap} 张`;
   let autoReplyActionHtml = '<span class="small text-muted">仅管理员可操作</span>';
   if (ctx.user.role === 'admin') {
     const confirmAttr = autoReplyNext === '1' ? ' onsubmit="return confirm(\'开启后系统会按资格判定自动给客户发消息和素材。确认开启？\')"' : '';
@@ -220,7 +223,7 @@ function autoReplyBar(ctx, back) {
   return `<div class="wa-auto-reply-bar">
     <div class="wa-auto-reply-main">
       <div class="wa-auto-reply-title"><i class="bi bi-robot"></i><b>自动回复总开关</b><span class="badge text-bg-${autoReplyBadge}">${autoReplyLabel}</span></div>
-      <div class="wa-auto-reply-note">已置顶客户永不自动回复；发送前还会再次检查置顶和人工回复。${autoReplyStockNote}。</div>
+      <div class="wa-auto-reply-note">已绑定客户和已置顶会话仅由人工回复，含同账号同号关联会话及 WhatsApp 端置顶。机器人不会主动跟进或发送素材。${autoReplyStockNote}。</div>
     </div>
     ${autoReplyActionHtml}
   </div>`;
@@ -421,7 +424,30 @@ function msgPreview(m) {
   return p.length > 160 ? p.slice(0, 160) + '…' : p;
 }
 
-function msgHtml(m, chat, byWaId) {
+function adImageUrl(value) {
+  const url = URL.parse(String(value || ''));
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+  return /(?:^|\.)(?:fbcdn\.net|cdninstagram\.com)$/.test(url.hostname) ? url.href : '';
+}
+
+function messageAdSourceHtml(ad) {
+  if (!ad) return '';
+  const name = ad.display_name || ad.ad_title || ad.ad_source_id || ad.ad_ref || '未命名广告';
+  const href = /^https?:\/\//i.test(ad.ad_source_url || '') ? ad.ad_source_url : '';
+  const title = `<bdi>${esc(name)}</bdi>`;
+  const remote = adImageUrl(ad.ad_thumbnail_url);
+  const original = adImageUrl(ad.ad_original_image_url);
+  const local = /^\/uploads\/wa\/wa-\d+-sha256-[a-f0-9]{64}\.(jpg|png|webp)$/.test(ad.ad_thumbnail_path || '') ? ad.ad_thumbnail_path : '';
+  const [image, fallback] = [...new Set([local, remote, original].filter(Boolean))];
+  return `<div class="wa-message-ad-source small mb-2 pb-2 border-bottom">
+    ${image ? `<img class="wa-media-img wa-message-ad-image d-block mb-2" src="${esc(image)}" alt="广告图片" loading="lazy" decoding="async" referrerpolicy="no-referrer"${fallback ? ` data-fallback="${esc(fallback)}"` : ''} onerror="if(this.dataset.fallback){this.src=this.dataset.fallback;this.removeAttribute('data-fallback');}else{this.remove();}">` : ''}
+    <span class="fw-semibold"><i class="bi bi-megaphone me-1" aria-hidden="true"></i>广告来源</span>
+    ${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${title}</a>` : title}
+    ${ad.ad_source_id && ad.ad_source_id !== name ? `<span class="text-muted">ID <bdi>${esc(ad.ad_source_id)}</bdi></span>` : ''}
+  </div>`;
+}
+
+function msgHtml(m, chat, byWaId, translate, adSource) {
   const mine = Number(m.from_me) === 1;
   const pinned = String(m.pinned_at || '').trim() !== '';
   const audioTs = m.ts ? new Date(String(m.ts).replace(' ', 'T')).getTime() : 0;
@@ -433,10 +459,19 @@ function msgHtml(m, chat, byWaId) {
     media = `<video class="wa-media-video mb-2" controls preload="metadata" src="${esc(m.media_path)}"></video>`;
   } else if (m.media_path && m.kind === 'audio') {
     const audioUrl = messageMediaUrl(m);
+    const transcriptionStatus = String(m.transcription_status || '');
+    const transcriptionAction = transcriptionStatus === 'done' ? ''
+      : `<button type="button" class="btn btn-sm btn-outline-success wa-transcribe-btn" data-message-id="${Number(m.id)}" data-chat-id="${Number(chat.id)}"${transcriptionStatus === 'queued' || transcriptionStatus === 'processing' ? ' disabled' : ''}>${transcriptionStatus === 'queued' || transcriptionStatus === 'processing' ? '识别处理中…' : transcriptionStatus === 'failed' ? '重试识别' : '识别语音'}</button>`;
+    const transcriptionState = transcriptionStatus === 'queued' || transcriptionStatus === 'processing'
+      ? '<div class="wa-voice-state text-muted">正在识别并翻译…</div>'
+      : transcriptionStatus === 'failed' ? `<div class="wa-voice-state text-danger">${esc(m.transcription_error || '识别或翻译失败')}</div>` : '';
     media = `<div class="wa-voice-card">
       <div class="wa-voice-head"><span><i class="bi bi-mic-fill me-1"></i>语音消息</span><span>可播放 / 下载</span></div>
       <audio class="wa-voice-audio" controls preload="metadata" src="${esc(audioUrl)}">您的浏览器不支持语音播放。</audio>
-      <div class="wa-voice-foot"><a href="${esc(audioUrl)}" target="_blank" rel="noopener"><i class="bi bi-download me-1"></i>下载语音</a></div>
+      ${m.transcription ? `<div class="wa-voice-transcript"><b>识别原文</b><div>${esc(m.transcription)}</div></div>` : ''}
+      ${m.translated ? `<div class="wa-voice-transcript"><b>中文翻译</b><div>${esc(m.translated)}</div></div>` : ''}
+      ${transcriptionState}
+      <div class="wa-voice-foot">${transcriptionAction}<a href="${esc(audioUrl)}" target="_blank" rel="noopener"><i class="bi bi-download me-1"></i>下载语音</a></div>
     </div>`;
   } else if (m.media_path && m.kind === 'document') {
     media = `<a class="wa-file-card mb-2" href="${esc(m.media_path)}" target="_blank" rel="noopener"><i class="bi bi-file-earmark-arrow-down"></i><span>${esc(m.media_name || m.text || '下载文件')}</span></a>`;
@@ -449,24 +484,29 @@ function msgHtml(m, chat, byWaId) {
   } else if (!m.media_path && (m.kind === 'video' || m.kind === 'document')) {
     media = '<div class="wa-media-missing mb-2" role="status"><i class="bi bi-arrow-repeat"></i><span>附件正在保存，完成后会自动显示</span></div>';
   }
-  const text = m.kind === 'document' && m.media_path ? '' : linkifyMessage(m.text);
+  const fileOnly = m.kind === 'document' && m.media_path &&
+    (!m.media_name || m.text === m.media_name || m.text === '[文件]');
+  const text = fileOnly ? '' : linkifyMessage(m.text);
   const quoteText = m.media_name || m.text || QUOTE_KIND_LABEL[m.kind] || '[消息]';
   const quoteSender = mine ? '你' : (m.sender_name || '客户');
+  const translated = m.kind !== 'audio' && m.translated && m.translated.trim() !== String(m.text || '').trim() ? m.translated : '';
+  const autoTranslate = translate && wa.needsChatTranslation(m);
   return `<div id="wa-msg-${Number(m.id)}" data-wa-msg-id="${esc(m.msg_id)}" tabindex="-1" class="wa-message-row d-flex ${mine ? 'justify-content-end' : 'justify-content-start'} mb-2">
     <div class="wa-message ${mine ? 'wa-message-mine' : 'wa-message-theirs'}">
       ${chat && chat.is_group && !mine && m.sender_name ? `<div class="wa-message-sender">${esc(m.sender_name)}</div>` : ''}
+      ${messageAdSourceHtml(adSource)}
       ${quotedCardHtml(m, byWaId)}
       ${media}
       ${text ? `<div class="wa-message-text">${text}</div>` : ''}
-      ${m.translated ? `<div class="small mt-1 ${mine ? 'text-white-50' : 'text-muted'}"><i class="bi bi-translate me-1"></i>${esc(m.translated)}</div>` : ''}
+      ${translated || autoTranslate ? `<div lang="zh-CN" class="wa-message-translation small mt-1${mine ? '' : ' text-muted'}"${autoTranslate ? ` data-translate-id="${Number(m.id)}" hidden` : ''}>
+        <i class="bi bi-translate me-1" aria-hidden="true"></i><span>${esc(translated)}</span>
+        ${autoTranslate ? '<button type="button" class="btn btn-link btn-sm p-0 ms-1 wa-translate-retry" hidden>重试</button>' : ''}</div>` : ''}
       <div class="small ${mine ? 'text-white-50' : 'text-muted'} mt-1 d-flex gap-2 align-items-center flex-wrap">
         <span>${esc(String(m.ts || '').slice(5, 16))}</span>
+        ${mine ? (Number(m.is_auto_reply) === 1 ? '<span class="badge bg-info text-dark" title="自动回复机器人发送">AI</span>' : '<span class="badge bg-light text-dark border" title="人工或手机端发送">人工</span>') : ''}
         ${messageReceiptHtml(m)}
         <button type="button" class="btn btn-link btn-sm p-0 wa-quote-btn" data-quote-id="${Number(m.id)}" data-quote-kind="${esc(m.kind || 'text')}" data-quote-sender="${esc(quoteSender)}" data-quote-text="${esc(quoteText)}">引用</button>
         <button type="button" class="btn btn-link btn-sm p-0 wa-pin-btn${pinned ? ' is-pinned' : ''}" data-pin-msg-id="${Number(m.id)}" data-pin="${pinned ? '0' : '1'}" title="${pinned ? '取消置顶' : '置顶这条消息'}"><i class="bi bi-pin-angle${pinned ? '-fill' : ''}"></i>${pinned ? '已置顶' : '置顶'}</button>
-        ${!mine && !m.translated && m.kind === 'text' && m.text ? `<form method="post" action="/whatsapp/translate/${m.id}" class="d-inline wa-translate-form" data-chat-id="${Number(chat.id)}">
-          <input type="hidden" name="chat_id" value="${Number(chat.id)}">
-          <button class="btn btn-link btn-sm p-0">翻译</button></form>` : ''}
       </div>
     </div>
   </div>`;
@@ -475,6 +515,7 @@ function msgHtml(m, chat, byWaId) {
 const HISTORY_PAGE_SIZE = 30;
 const CHAT_PAGE_SIZE = 100;
 const CHAT_IS_PINNED = "TRIM(COALESCE(c.pinned_at,'')) <> ''";
+const CHAT_NOT_BLOCKED = `NOT (${blockedChatSql()})`;
 const CHAT_FILTERS = {
   all: `NOT (${CHAT_IS_PINNED})`,
   unread: 'c.unread > 0',
@@ -483,8 +524,9 @@ const CHAT_FILTERS = {
   pinned: CHAT_IS_PINNED,
 };
 
-function searchMessageHistory(userId, filter, keyword, offset, todayRange, chatId) {
-  const scope = chatId ? 'c.id=?' : CHAT_FILTERS[filter];
+function searchMessageHistory(userId, filter, keyword, offset, todayRange, chat) {
+  const jids = chat ? wa.chatJids(chat, userId) : [];
+  const scope = chat ? `c.account_id=? AND c.jid IN (${jids.map(() => '?').join(',')})` : `(${CHAT_FILTERS[filter]}) AND ${CHAT_NOT_BLOCKED}`;
   const pattern = '%' + keyword.replace(/[/%_]/g, '/$&') + '%';
   const dateFilter = todayRange ? 'AND m.from_me=0 AND m.ts>=? AND m.ts<?' : '';
   const textFilter = keyword ? "AND (m.text LIKE ? ESCAPE '/' OR m.translated LIKE ? ESCAPE '/' OR m.media_name LIKE ? ESCAPE '/')" : '';
@@ -496,7 +538,7 @@ function searchMessageHistory(userId, filter, keyword, offset, todayRange, chatI
     WHERE ${wa.visibleChatsSql()} AND ${scope}
       ${dateFilter} ${textFilter}
     ORDER BY m.ts DESC, m.id DESC LIMIT ? OFFSET ?`,
-  userId, userId, userId, ...(chatId ? [chatId] : []), ...(todayRange || []),
+  userId, userId, userId, ...(chat ? [chat.account_id, ...jids] : []), ...(todayRange || []),
   ...(keyword ? [pattern, pattern, pattern] : []),
   HISTORY_PAGE_SIZE + 1, offset);
 }
@@ -641,6 +683,21 @@ function siteLinkPage(ctx, draft = {}) {
   return page({ title: '信息营销', active: 'wa', user: ctx.user, content, flash: ctx.flash() });
 }
 
+function springCampaignPage(ctx, data) {
+  const active=data.campaign?.status==='active';
+  const stateLabel=active?'后台发送中':data.campaign?.status==='completed'?'发送完成':data.campaign?.status==='review'?'发送完成，含待核对':'尚未启动';
+  const stats='<div class="row g-2 mb-3">'+
+    [['符合条件',data.eligibleCount],['已发送',data.sent],['排队中',data.queued],['排除置顶',data.excludedPinned]].map(([label,n])=>'<div class="col-6 col-xl-3"><div class="border rounded-3 p-3 h-100"><div class="small text-muted">'+label+'</div><div class="h3 mb-0">'+(Number(n)||0)+'</div></div></div>').join('')+
+    '</div>';
+  const exclusions='<div class="small text-muted">排除置顶 '+(Number(data.excludedPinned)||0)+' · 群聊 '+(Number(data.excludedGroup)||0)+' · 已绑定 '+(Number(data.excludedBound)||0)+' · 黑名单 '+(Number(data.excludedBlocked)||0)+' · 旧营销发送结果未确认 '+(Number(data.excludedUnconfirmed)||0)+' · 其他 '+(Number(data.otherExcluded)||0)+'</div>';
+  const form=active||data.campaign?'<span class="badge text-bg-success">名单已锁定</span>':'<form method="post" action="/whatsapp/spring-campaign/start" onsubmit="return confirm(\'开始春节通知活动？将按每天最多 50 个会话进入现有 Worker 队列，不能自动撤回已发送消息。\')"><button class="btn btn-primary">锁定名单并启动</button></form>';
+  const body='<div class="d-flex justify-content-between gap-3 align-items-start flex-wrap"><div><h5 class="mb-1">春节假期通知</h5><p class="mb-2">对象是近 30 天有客户消息、未绑定的个人会话。置顶、群聊、黑名单、禁止联系及旧活动发送结果未确认的会话不会加入。</p><div class="small">状态：<b>'+stateLabel+'</b> · 每天最多 50 个会话 · 5 个版本按顺序轮换 · 每个会话只发送一版</div></div>'+form+'</div>'+stats+exclusions+
+    '<div class="alert alert-light border mt-3 mb-0">语言按每个会话最近的客户消息识别，选择英语、法语、阿拉伯语或葡萄牙语对应版本；无法可靠识别或为其他语言时使用英语。发送仍受每日 300 批、200 个客户和跟进 30% 配额限制，并按 30 秒间隔逐条处理。</div>'+
+    (data.review?'<div class="alert alert-warning mt-3 mb-0">有 '+data.review+' 条发送结果不确定，已禁止自动重试，请人工核对 WhatsApp 会话。</div>':'');
+  const content=pageHead('春节通知活动','近 30 天活跃会话 · 固定文案 · Worker 限额调度','<a class="btn btn-sm btn-outline-secondary" href="/whatsapp/session">返回 WhatsApp</a>')+card({title:'活动执行状态',body});
+  return page({title:'春节通知活动',active:'wa',user:ctx.user,content,flash:ctx.flash()});
+}
+
 function sessionPage(ctx) {
   const q = String(ctx.query.q || '').trim().slice(0, 120);
   const metric = ['messages', 'active'].includes(ctx.query.metric) ? ctx.query.metric : '';
@@ -654,7 +711,7 @@ function sessionPage(ctx) {
   const historyMatches = showHistory ? searchMessageHistory(ctx.user.id, filter, q,
     (historyPage - 1) * HISTORY_PAGE_SIZE, metric === 'messages' ? todayRange : null) : [];
   const requestedMessageId = Number(ctx.query.message || 0);
-  const baseWhere = `(${wa.visibleChatsSql()})`;
+  const baseWhere = `(${wa.visibleChatsSql()}) AND ${CHAT_NOT_BLOCKED}`;
   const stats = get(`SELECT COUNT(*) total,
       COALESCE(SUM(CASE WHEN COALESCE(c.unread,0)>0 THEN c.unread ELSE 0 END),0) unread_msgs,
       COALESCE(SUM(CASE WHEN c.customer_id IS NULL THEN 1 ELSE 0 END),0) unbound,
@@ -701,18 +758,25 @@ function sessionPage(ctx) {
     : null;
   const customers = all('SELECT id, company_name, whatsapp, phone, country, status, email, contact_person, image, in_pool FROM customers WHERE user_id=? ORDER BY company_name', ctx.user.id);
   const v = wa.accountView(ctx.user.id);
+  const blockedActive = !!active && wa.isBlockedChat(active);
+  const detected = active && !blockedActive ? wa.customerLanguage(active, ctx.user.id) : '';
+  const autoTarget = waCompose.autoTarget(detected);
+  const languageOptions = Object.entries(waCompose.languages).filter(([code]) => code !== 'zh')
+    .map(([code, name]) => `<option value="${code}">${name}</option>`).join('');
+  const canBlockActive = !!active && !active.is_group && Number(active.account_id) === Number(v.account?.id) && !!contactJid(active.jid);
+  const { scope: messageScope, params: messageArgs } = active ? wa.chatMessageArgs(active, ctx.user.id) : {};
   const autoReply = autoReplyControl.status();
   const selectedHistoryMessage = active && Number.isSafeInteger(requestedMessageId) && requestedMessageId > 0
-    ? get('SELECT * FROM wa_messages WHERE id=? AND account_id=? AND chat_jid=?', requestedMessageId, active.account_id, active.jid)
+    ? get(`SELECT * FROM wa_messages WHERE id=? AND ${messageScope}`, requestedMessageId, ...messageArgs)
     : null;
   if (active && !selectedHistoryMessage) {
-    if (!active.customer_id && active.phone && !active.is_group) {
+    if (!blockedActive && !active.customer_id && active.phone && !active.is_group) {
       try { wa.autoBindChat(active); } catch (e) {}
       active = loadChatInsights(ctx.user.id, `c.id=? AND ${wa.visibleChatsSql()}`, [active.id, ctx.user.id, ctx.user.id], 1)[0] || null;
     }
     if (active) {
       const unreadBefore = Number(active.unread) || 0;
-      wa.markChatRead(active.id);
+      if (!blockedActive) wa.markChatRead(active.id);
       active.unread = 0;
       if (unreadBefore > 0) {
         stats.unread_msgs = Math.max(0, Number(stats.unread_msgs || 0) - unreadBefore);
@@ -731,7 +795,7 @@ function sessionPage(ctx) {
   if (chatPage > 1) backParams.push('chat_page=' + chatPage);
   const backUrl = '/whatsapp/session' + (backParams.length ? '?' + backParams.join('&') : '');
   const historyPageParam = historyPage > 1 ? '&message_page=' + historyPage : '';
-  const quickReplies = active ? all('SELECT id,title,content FROM wa_quick_replies WHERE user_id=? ORDER BY created_at DESC, id DESC', ctx.user.id) : [];
+  const quickReplies = active ? all('SELECT id,title,content,sort_order FROM wa_quick_replies WHERE user_id=? ORDER BY sort_order ASC, id ASC', ctx.user.id) : [];
   const inboxLast = get(`SELECT MAX(m.id) AS id
     FROM wa_messages m
     JOIN wa_chats c ON c.account_id=m.account_id AND c.jid=m.chat_jid
@@ -743,6 +807,7 @@ function sessionPage(ctx) {
   let lastId = 0;
   let mediaSaved = 0;
   let receiptState = 0;
+  let transcriptionRevision = 0;
   let activeMessages = [];
   let pinnedMessages = [];
   if (active) {
@@ -752,7 +817,7 @@ function sessionPage(ctx) {
     const searchUrl = latestUrl + '&chat_q=' + encodeURIComponent(chatKeyword);
     const searchPageUrl = number => searchUrl + (number > 1 ? '&chat_message_page=' + number : '');
     const chatMatches = chatKeyword ? searchMessageHistory(ctx.user.id, filter, chatKeyword,
-      (chatSearchPage - 1) * HISTORY_PAGE_SIZE, null, active.id) : [];
+      (chatSearchPage - 1) * HISTORY_PAGE_SIZE, null, active) : [];
     const searchFields = [...new URLSearchParams(backParams.join('&') + historyPageParam)]
       .map(([name, value]) => `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`).join('');
     const chatSearchHtml = `<details class="wa-chat-history-search border-bottom px-3 py-2"${chatKeyword && !selectedHistoryMessage ? ' open' : ''}>
@@ -781,24 +846,23 @@ function sessionPage(ctx) {
       </details>`;
     const msgs = selectedHistoryMessage
       ? [
-          ...all(`SELECT * FROM wa_messages WHERE account_id=? AND chat_jid=? AND (ts,id)>(?,?)
-            ORDER BY ts ASC, id ASC LIMIT 20`, active.account_id, active.jid, selectedHistoryMessage.ts, selectedHistoryMessage.id).reverse(),
+          ...all(`SELECT * FROM wa_messages WHERE ${messageScope} AND (ts,id)>(?,?)
+            ORDER BY ts ASC, id ASC LIMIT 20`, ...messageArgs, selectedHistoryMessage.ts, selectedHistoryMessage.id).reverse(),
           selectedHistoryMessage,
-          ...all(`SELECT * FROM wa_messages WHERE account_id=? AND chat_jid=? AND (ts,id)<(?,?)
-            ORDER BY ts DESC, id DESC LIMIT 20`, active.account_id, active.jid, selectedHistoryMessage.ts, selectedHistoryMessage.id),
+          ...all(`SELECT * FROM wa_messages WHERE ${messageScope} AND (ts,id)<(?,?)
+            ORDER BY ts DESC, id DESC LIMIT 20`, ...messageArgs, selectedHistoryMessage.ts, selectedHistoryMessage.id),
         ]
-      : all(`SELECT * FROM wa_messages WHERE account_id=? AND chat_jid=? ORDER BY ts DESC, id DESC LIMIT 500`, active.account_id, active.jid);
+      : all(`SELECT * FROM wa_messages WHERE ${messageScope} ORDER BY ts DESC, id DESC LIMIT 500`, ...messageArgs);
     activeMessages = msgs;
     // 置顶消息单独取一遍：可能早于当前 500 条窗口，所以要独立查询，不受消息窗口限制。
-    pinnedMessages = all(`SELECT * FROM wa_messages WHERE account_id=? AND chat_jid=?
-      AND TRIM(COALESCE(pinned_at,''))<>'' ORDER BY pinned_at DESC, id DESC LIMIT 30`, active.account_id, active.jid);
+    pinnedMessages = all(`SELECT * FROM wa_messages WHERE ${messageScope}
+      AND TRIM(COALESCE(pinned_at,''))<>'' ORDER BY pinned_at DESC, id DESC LIMIT 30`, ...messageArgs);
     const msgIds = new Set(msgs.map(m => Number(m.id)));
     // 引用目标可能早于当前 500 条消息；补入一条目标消息，点击引用时才能滚动到原消息。
     const quotedIds = [...new Set(msgs.map(m => String(m.quoted_msg_id || '')).filter(Boolean))];
     if (quotedIds.length) {
       const marks = quotedIds.map(() => '?').join(',');
-      const quotedRows = all(`SELECT * FROM wa_messages WHERE account_id=? AND chat_jid=? AND msg_id IN (${marks})`,
-        active.account_id, active.jid, ...quotedIds);
+      const quotedRows = all(`SELECT * FROM wa_messages WHERE ${messageScope} AND msg_id IN (${marks})`, ...messageArgs, ...quotedIds);
       for (const row of quotedRows) {
         if (!msgIds.has(Number(row.id))) {
           msgs.push(row);
@@ -809,13 +873,22 @@ function sessionPage(ctx) {
     }
     const msgByWaId = new Map(msgs.map(m => [String(m.msg_id), m]));
     const cursors = get(`SELECT MAX(id) AS last_id, COUNT(NULLIF(media_path,'')) AS media_saved,
-      COALESCE(SUM(CASE WHEN from_me=1 THEN COALESCE(receipt_status,0) ELSE 0 END),0) AS receipt_state
-      FROM wa_messages WHERE account_id=? AND chat_jid=?`, active.account_id, active.jid);
+      COALESCE(SUM(CASE WHEN from_me=1 THEN COALESCE(receipt_status,0) ELSE 0 END),0) AS receipt_state,
+      COALESCE(SUM(COALESCE(transcription_revision,0)),0) AS transcription_revision
+      FROM wa_messages WHERE ${messageScope}`, ...messageArgs);
     lastId = Number(cursors.last_id) || 0;
     mediaSaved = Number(cursors.media_saved) || 0;
     receiptState = Number(cursors.receipt_state) || 0;
+    transcriptionRevision = Number(cursors.transcription_revision) || 0;
     const currentSearch = activeCustomer ? `#${activeCustomer.id} · ${activeCustomer.company_name}` : '';
     const activeRemark = String(active.remark || '').trim();
+    const firstAdMessage = !active.is_group && get(`SELECT m.id, m.ad_title, m.ad_source_id, m.ad_source_url, m.ad_ref,
+      m.ad_thumbnail_url, m.ad_thumbnail_path, a.display_name,
+      CASE WHEN json_valid(m.ad_data) THEN json_extract(m.ad_data,'$.externalAdReply.originalImageUrl') END AS ad_original_image_url
+      FROM wa_messages m LEFT JOIN wa_ad_sources a ON a.user_id=? AND a.source_id=m.ad_source_id
+      WHERE ${messageScope} AND m.from_me=0 AND (m.ad_source_type='ad' OR m.ad_ctwa_clid<>''
+        OR (COALESCE(m.ad_source_type,'')='' AND (m.ad_source_id<>'' OR m.ad_ref<>'')))
+      ORDER BY m.ts ASC, m.id ASC LIMIT 1`, ctx.user.id, ...messageArgs);
     if (active.ad_source_id || active.ad_ctwa_clid || active.ad_ref) {
       const mapping = active.ad_source_id ? get('SELECT * FROM wa_ad_sources WHERE user_id=? AND source_id=?', ctx.user.id, active.ad_source_id) : null;
       const sourceHref = /^https?:\/\//i.test(String(active.ad_source_url || '')) ? String(active.ad_source_url) : '';
@@ -827,14 +900,21 @@ function sessionPage(ctx) {
         notes: String((mapping && mapping.notes) || ''), firstSeenAt: String(active.ad_first_seen_at || '').slice(0, 16),
       };
     }
-    // 广告条默认只占一行（标题 + ID + 两个按钮），详情收到折叠里，省出消息区高度。
+    const latestAd = activeAdConfig && firstAdMessage && get(`SELECT m.id,m.ad_source_id,m.ad_title,m.ts,a.display_name
+      FROM wa_messages m LEFT JOIN wa_ad_sources a ON a.user_id=? AND a.source_id=m.ad_source_id
+      WHERE ${messageScope} AND m.from_me=0 AND ${adSql('m')}
+      ORDER BY m.ts DESC,m.id DESC LIMIT 1`, ctx.user.id, ...messageArgs);
+    const differentAd = latestAd?.ad_source_id && latestAd.ad_source_id !== activeAdConfig.sourceId;
+    // 编辑始终针对首次来源，最近广告只提供消息回跳。
     const adAttributionHtml = !activeAdConfig ? '' : `
       <div class="wa-ad-strip">
         <div class="wa-ad-icon"><i class="bi bi-megaphone-fill"></i></div>
         <div class="wa-ad-main">
-          <div class="wa-ad-title"><span class="badge text-bg-primary">广告</span><b>${esc(activeAdConfig.displayName)}</b>${activeAdConfig.sourceId ? '<code class="wa-ad-id">' + esc(activeAdConfig.sourceId) + '</code>' : ''}</div>
+          <div class="wa-ad-title"><span class="badge text-bg-primary">${differentAd ? '首次广告' : '广告'}</span><b>${esc(activeAdConfig.displayName)}</b>${activeAdConfig.sourceId ? '<code class="wa-ad-id">' + esc(activeAdConfig.sourceId) + '</code>' : ''}</div>
+          ${differentAd ? `<div class="wa-ad-title"><a class="small text-truncate" href="${esc(latestUrl + '&message=' + latestAd.id + '#wa-msg-' + latestAd.id)}" data-wa-chat-history-link>最近广告 · ${esc(latestAd.display_name || latestAd.ad_title || latestAd.ad_source_id)} · ${esc(latestAd.ad_source_id)}</a></div>` : ''}
         </div>
         <div class="wa-ad-actions">
+          ${firstAdMessage ? `<a class="btn btn-sm btn-outline-secondary" href="${esc(latestUrl + '&message=' + firstAdMessage.id + '#wa-msg-' + firstAdMessage.id)}" data-wa-chat-history-link>查看来源消息</a>` : ''}
           <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" data-bs-target="#waAdDetails" aria-expanded="false" aria-controls="waAdDetails"><i class="bi bi-chevron-down me-1"></i>详情</button>
           <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="collapse" data-bs-target="#waAdEditor" aria-expanded="false" aria-controls="waAdEditor"><i class="bi bi-pencil"></i> 标记广告</button>
         </div>
@@ -904,9 +984,17 @@ function sessionPage(ctx) {
             </button>
           </form>
           ${active.customer_name ? `<a href="/customers/${active.customer_id}" class="badge text-bg-success text-decoration-none"><i class="bi bi-buildings me-1"></i>${esc(active.customer_name)}</a>` : '<span class="badge text-bg-warning">未绑定客户</span>'}
+          ${canBlockActive ? `<form method="post" action="/whatsapp/chat/${Number(active.id)}/blocklist"
+            ${blockedActive ? '' : 'onsubmit="return confirm(\'加入黑名单后，WhatsApp 将屏蔽此联系人的消息和来电。已有聊天记录会保留。确定拉黑？\')"'}>
+            <input type="hidden" name="action" value="${blockedActive ? 'unblock' : 'block'}">
+            <button type="submit" class="btn btn-sm ${blockedActive ? 'btn-outline-secondary' : 'btn-outline-danger'}" ${v.status === 'online' ? '' : 'disabled title="连接 WhatsApp 后可操作"'}>
+              <i class="bi ${blockedActive ? 'bi-person-check' : 'bi-slash-circle'} me-1" aria-hidden="true"></i>${blockedActive ? '解除拉黑' : '加入黑名单'}
+            </button>
+          </form>` : ''}
         </div>
       </div>
       ${chatSearchHtml}
+      <div id="waPollNotice" class="small px-3 py-2 border-bottom" role="status" hidden>会话有更新，离开输入框后自动刷新。</div>
       <div class="wa-note-strip ${activeRemark ? 'has-note' : ''}">
         <div class="wa-note-content">
           <i class="bi bi-journal-text"></i>
@@ -950,13 +1038,18 @@ function sessionPage(ctx) {
           <a href="${esc(latestUrl)}" data-wa-chat-history-link>返回最新消息</a>
         </div>
       </div>` : ''}
-      <div id="waMsgs" class="wa-messages">${msgs.toReversed().map(m => msgHtml(m, active, msgByWaId)).join('') || '<div class="text-muted small py-4 text-center">暂无消息</div>'}</div>
+      <div id="waQuoteReturnBar" class="flex-shrink-0 px-3 py-1 text-end border-bottom" hidden>
+        <button type="button" id="waQuoteReturn" class="btn btn-sm btn-outline-secondary" aria-controls="waMsgs"><i class="bi bi-arrow-return-left me-1" aria-hidden="true"></i>返回引用消息</button>
+      </div>
+      <div id="waMsgs" class="wa-messages">${msgs.toReversed().map(m => msgHtml(m, active, msgByWaId, !blockedActive,
+        m.id === firstAdMessage?.id ? firstAdMessage : null)).join('') || '<div class="text-muted small py-4 text-center">暂无消息</div>'}</div>
+      ${blockedActive ? `<div class="m-3 small text-muted" role="status">此联系人已拉黑。${canBlockActive ? '解除拉黑后可继续发送消息。' : ''}</div>` : `
       ${'' /* 翻译/快捷短语面板放在输入框前面（2026-11-23）：从右侧 AI 面板搬过来，默认收起，点附件边的按钮展开；放在输入框下面会被 sticky 置底的输入框盖住、点不到。面板在 #waSendForm 外面，里面的管理表单才不会嵌套进发送表单。 */}
       <div id="waComposeTranslatePanel" class="wa-compose-panel d-none" aria-label="翻译工具">
         <div class="wa-ai-section-title"><i class="bi bi-translate"></i><span>翻译输入框内容</span></div>
         <div class="d-flex gap-2 align-items-center flex-wrap">
           <label class="wa-ai-field-label mb-0" for="waTranslateLang">目标语言</label>
-          <select class="form-select form-select-sm w-auto" id="waTranslateLang" title="谷歌免费机翻，无需 API Key"><option value="en">英语</option><option value="fr">法语</option><option value="ar">阿拉伯语</option><option value="es">西班牙语</option><option value="ru">俄语</option></select>
+          <select class="form-select form-select-sm w-auto" id="waTranslateLang">${languageOptions}</select>
           <button class="btn btn-sm btn-outline-primary" type="button" id="waAiTranslate"><i class="bi bi-translate me-1"></i>翻译草稿</button>
         </div>
         <p class="wa-ai-hint mb-0">先在聊天输入框写入或粘贴内容，翻译结果会替换输入框文本，可编辑后再发送。</p>
@@ -964,11 +1057,11 @@ function sessionPage(ctx) {
       <div id="waComposePhrasesPanel" class="wa-compose-panel d-none" aria-label="快捷短语">
         <div class="wa-ai-section-title"><i class="bi bi-lightning"></i><span>快捷短语</span></div>
         <label class="wa-ai-field-label" for="waQuickReply">选择快捷回复，或在输入框键入 /编号</label>
-        <select class="form-select form-select-sm" id="waQuickReply"><option value="">选择快捷回复…</option>${quickReplies.map(reply => `<option value="${esc(reply.content)}" data-code="${Number(reply.id)}">/${Number(reply.id)} · ${esc(reply.title)}</option>`).join('')}</select>
+        <select class="form-select form-select-sm" id="waQuickReply"><option value="">选择快捷回复…</option>${quickReplies.map((reply, idx) => `<option value="${esc(reply.content)}" data-code="${idx + 1}">/${idx + 1} · ${esc(reply.title)}</option>`).join('')}</select>
         <div class="wa-compose-phrases-manage">
           <div class="small text-muted mt-2 mb-1">管理快捷回复</div>
           <div class="d-flex flex-wrap gap-2 mt-2">
-            ${quickReplies.map(r => `<form method="post" action="/whatsapp/quick-replies/${r.id}/delete" class="d-inline"><input type="hidden" name="chat_id" value="${active.id}"><button class="btn btn-sm btn-light border">/${Number(r.id)} · ${esc(r.title)} ×</button></form>`).join('') || '<span class="small text-muted">还没有快捷回复</span>'}
+            ${quickReplies.map((r, idx) => `<form method="post" action="/whatsapp/quick-replies/${r.id}/delete" class="d-inline"><input type="hidden" name="chat_id" value="${active.id}"><button class="btn btn-sm btn-light border">/${idx + 1} · ${esc(r.title)} ×</button></form>`).join('') || '<span class="small text-muted">还没有快捷回复</span>'}
           </div>
           <div class="input-group input-group-sm mt-2">
             <input class="form-control" name="title" form="waSaveReply" placeholder="名称，如：询问型号和数量" required>
@@ -993,6 +1086,14 @@ function sessionPage(ctx) {
           <input class="visually-hidden" type="file" name="attachment" id="waAttachment" accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" multiple>
           <button type="button" class="btn btn-sm btn-outline-secondary" id="waComposeTranslateBtn" aria-expanded="false" aria-controls="waComposeTranslatePanel" title="翻译输入框内容"><i class="bi bi-translate me-1"></i>翻译</button>
           <button type="button" class="btn btn-sm btn-outline-secondary" id="waComposePhrasesBtn" aria-expanded="false" aria-controls="waComposePhrasesPanel" title="选择快捷短语填入输入框"><i class="bi bi-lightning me-1"></i>快捷短语</button>
+          <label class="d-inline-flex align-items-center gap-1 mb-0 small text-nowrap" title="中英文输入会自动匹配客户语言，无法识别时默认用英语。也可手动选择语言或原文发送。">
+            发送语言
+            <select class="form-select form-select-sm w-auto" name="send_language" id="waSendLanguage" aria-label="发送语言">
+              <option value="auto:${autoTarget}">${detected === autoTarget ? '自动 · ' : '默认 · '}${waCompose.languages[autoTarget]}</option>
+              <option value="original">原文发送</option>
+              ${languageOptions}<option value="zh">中文</option>
+            </select>
+          </label>
           <span class="small text-muted" id="waSendState" aria-live="polite"></span>
         </div>
         <div id="waAttachmentPreview" class="wa-attachment-preview d-none" aria-live="polite">
@@ -1003,12 +1104,13 @@ function sessionPage(ctx) {
           <div id="waAttachmentItems" class="wa-attachment-items"></div>
         </div>
         <div class="d-flex gap-2 align-items-end mt-2">
-          <textarea class="form-control" name="text" rows="3" placeholder="输入消息或粘贴图片，/编号 快捷回复，Ctrl+Enter 发送" id="waText" aria-describedby="waQuickReplyHint"></textarea>
+          <textarea class="form-control" name="text" rows="3" placeholder="可输入中文或英文、粘贴图片，/编号 快捷回复，Ctrl+Enter 发送" id="waText" aria-describedby="waQuickReplyHint"></textarea>
           <button class="btn btn-primary" ${v.status === 'online' ? '' : 'disabled'}><i class="bi bi-send me-1"></i>发送</button>
         </div>
         <div class="form-text mt-1" id="waQuickReplyHint" role="status" hidden></div>
         ${v.status === 'online' ? '' : '<div class="form-text text-danger">当前未连接，无法发送。</div>'}
       </form>
+      `}
 `;
   }
 
@@ -1046,8 +1148,17 @@ function sessionPage(ctx) {
     </section>` : '';
   let sideHtml = '<div class="text-muted small py-5 text-center">选择会话后查看客户档案和跟进状态</div>';
   if (active) {
-    const lastAct = activeCustomer ? get("SELECT * FROM activities WHERE customer_id=? AND user_id=? ORDER BY activity_date DESC, id DESC LIMIT 1", activeCustomer.id, ctx.user.id) : null;
-    const nextAct = activeCustomer ? get("SELECT * FROM activities WHERE customer_id=? AND user_id=? AND archived=0 AND next_follow_date IS NOT NULL AND next_follow_date<>'' ORDER BY CASE WHEN next_follow_date>? THEN 0 ELSE 1 END, next_follow_date ASC, id DESC LIMIT 1", activeCustomer.id, ctx.user.id, todayStr()) : null;
+    const related = activeCustomer && require('../followupRules').contactIndex(ctx.user.id).get(activeCustomer.id);
+    const ids = related?.ids || [activeCustomer?.id];
+    const relatedWhere = `customer_id IN (${ids.map(() => '?').join(',')}) AND user_id=?`;
+    const lastAct = activeCustomer ? get(`SELECT activity_date FROM activities WHERE ${relatedWhere}
+      AND (COALESCE(created_by,'')<>'客户分层自动化' OR type='WhatsApp')
+      AND COALESCE(subject,'') NOT IN ('WhatsApp 会话跟进','WhatsApp 新客户首次跟进','下次跟进')
+      ORDER BY activity_date DESC,id DESC LIMIT 1`,...ids,ctx.user.id) : null;
+    const lastTouch = [related?.lastSent,lastAct?.activity_date].filter(Boolean).sort().pop();
+    const nextAct = activeCustomer ? get(`SELECT next_follow_date FROM activities WHERE ${relatedWhere}
+      AND archived=0 AND next_follow_date<>'' ORDER BY CASE WHEN next_follow_date>=? THEN 0 ELSE 1 END,
+      next_follow_date ASC,id DESC LIMIT 1`,...ids,ctx.user.id,todayStr()) : null;
     const customerDocs = activeCustomer ? all(`SELECT id, doc_no, doc_type, title, issue_date, currency, total_amount, status
       FROM documents WHERE customer_id=? AND user_id=?
       ORDER BY COALESCE(NULLIF(issue_date,''),created_at) DESC, id DESC LIMIT 8`, activeCustomer.id, ctx.user.id) : [];
@@ -1066,7 +1177,7 @@ function sessionPage(ctx) {
         <div><span>WhatsApp</span><b>${esc(activeCustomer.whatsapp || active.phone || '-')}</b></div>
         <div><span>邮箱</span><b>${esc(activeCustomer.email || '-')}</b></div>
         ${activeAdConfig ? '<div><span>广告来源</span><b title="' + esc(activeAdConfig.sourceId) + '">' + esc(activeAdConfig.displayName) + '</b></div>' : ''}
-        <div><span>最近跟进</span><b>${esc(lastAct ? String(lastAct.activity_date || '').slice(0, 10) : '暂无')}</b></div>
+        <div><span>最近跟进</span><b>${esc(lastTouch ? lastTouch.slice(0,10) : '暂无')}</b></div>
         <div><span>下次跟进</span><b class="${nextAct && nextAct.next_follow_date <= new Date().toISOString().slice(0, 10) ? 'text-danger' : ''}">${esc(nextAct ? nextAct.next_follow_date : '未安排')}</b></div>
       </div>
       <div class="d-grid gap-2 mt-3">
@@ -1074,7 +1185,8 @@ function sessionPage(ctx) {
         <a class="btn btn-sm btn-outline-secondary" href="/customers/${activeCustomer.id}">查看完整客户档案</a>
         <form method="post" action="/whatsapp/followup-sync">
           <input type="hidden" name="chat_id" value="${active.id}">
-          <button class="btn btn-sm ${syncOn ? 'btn-success' : 'btn-outline-secondary'} w-100"><i class="bi bi-arrow-repeat me-1"></i>自动同步跟进：${syncOn ? '开' : '关'}</button>
+          <button class="btn btn-sm ${syncOn ? 'btn-success' : 'btn-outline-secondary'} w-100"><i class="bi bi-arrow-repeat me-1"></i>聊天正文同步到跟进：${syncOn ? '开' : '关'}</button>
+          ${!syncOn ? '<div class="small text-muted mt-1">关闭后不导入聊天正文，发信时间仍用于更新已有沟通提醒。</div>' : ''}
         </form>
       </div>
       ${customerDocsHtml}`
@@ -1157,7 +1269,7 @@ function sessionPage(ctx) {
       ${activeProfile}
       <div class="wa-ai-context-label">最近入站消息</div>
       <div class="wa-ai-context-copy">${latestInboundText ? esc(latestInboundText.slice(0, 650)) : '暂无可用于起草的客户文字消息。'}</div>
-      <button class="btn btn-sm btn-primary w-100 mt-3" type="button" id="waAiDraft"><i class="bi bi-stars me-1"></i>根据当前对话起草</button>
+      <button class="btn btn-sm btn-primary w-100 mt-3" type="button" id="waAiDraft"${blockedActive ? ' disabled' : ''}><i class="bi bi-stars me-1"></i>根据当前对话起草</button>
       <div class="wa-ai-state" id="waAiState" aria-live="polite"></div>
       <div class="wa-ai-safety-note"><i class="bi bi-shield-check"></i><span>草稿只填入聊天输入框，确认后由你手动发送。</span></div>
     </section>
@@ -1173,7 +1285,7 @@ function sessionPage(ctx) {
     </section>
   </aside>`;
   const content = `
-    ${pageHead('WhatsApp', '客户会话 · CRM 档案 · AI 销售助手', `<div class="d-flex gap-2 flex-wrap align-items-center"><span class="badge text-bg-light">${stats.total || 0} 个会话</span><span class="badge text-bg-danger">${stats.unread_msgs || 0} 条未读</span><span class="badge text-bg-warning">${stats.unbound || 0} 个待绑定</span><a class="btn btn-sm btn-outline-primary" href="/whatsapp/site-link">信息营销</a></div>`)}
+    ${pageHead('WhatsApp', '客户会话 · CRM 档案 · AI 销售助手', `<div class="d-flex gap-2 flex-wrap align-items-center"><span class="badge text-bg-light">${stats.total || 0} 个会话</span><span class="badge text-bg-danger">${stats.unread_msgs || 0} 条未读</span><span class="badge text-bg-warning">${stats.unbound || 0} 个待绑定</span><a class="btn btn-sm btn-outline-primary" href="/ad-inbox">广告询盘</a><a class="btn btn-sm btn-outline-primary" href="/whatsapp/site-link">信息营销</a><a class="btn btn-sm btn-outline-warning" href="/whatsapp/spring-campaign">春节通知</a></div>`)}
     <nav class="wa-workbench-metrics" aria-label="WhatsApp 工作台快捷入口">
       ${[
         ['messages', 'bi-chat-dots', todayMessages, '今日客户消息', '/whatsapp/session?metric=messages'],
@@ -1186,7 +1298,7 @@ function sessionPage(ctx) {
     <div class="row g-3 wa-inbox wa-3col workbench-2" id="waInbox" data-inbox-last-id="${inboxLastId}">
       <div class="wa-left-column">${card({
         title: metric === 'active' ? '今日活跃会话' : '会话',
-        actions: `<a class="btn btn-sm btn-outline-primary" href="#newChat" data-bs-toggle="collapse">新对话</a>`,
+        actions: `<a class="btn btn-sm btn-outline-secondary me-1" href="/whatsapp/blocklist">黑名单</a><a class="btn btn-sm btn-outline-primary" href="#newChat" data-bs-toggle="collapse">新对话</a>`,
         body: `<div id="newChat" class="collapse mb-3">
           <form method="post" action="/whatsapp/new-chat">
             <input class="form-control form-control-sm mb-1" name="phone" placeholder="手机号含国家码，如 8613800138000" required>
@@ -1210,7 +1322,7 @@ function sessionPage(ctx) {
         <div class="wa-chat-list">${historyResultsHtml}${metric !== 'messages' && (!q || chats.length || metric === 'active') ? chatListHtml(chats, active ? active.id : '', chatUrl, backUrl, filter) : ''}</div>
         ${chatPaginationHtml}`
       })}</div>
-      <div class="wa-center-column" id="waChatPanel" data-chat-id="${active ? active.id : ''}" data-history-id="${selectedHistoryMessage ? Number(selectedHistoryMessage.id) : ''}" data-last-id="${Number(lastId)}" data-media-saved="${mediaSaved}" data-receipt-state="${Number(receiptState)}">${card({
+      <div class="wa-center-column" id="waChatPanel" data-chat-id="${active ? active.id : ''}" data-history-id="${selectedHistoryMessage ? Number(selectedHistoryMessage.id) : ''}" data-last-id="${Number(lastId)}" data-media-saved="${mediaSaved}" data-receipt-state="${Number(receiptState)}" data-transcription-revision="${Number(transcriptionRevision)}">${card({
         title: '',
         body: `<div class="wa-main-tabs" role="tablist" aria-label="会话内容">
           <button type="button" class="active" data-wa-main-tab="chat"><i class="bi bi-chat-left-text"></i><span>聊天对话</span></button>
@@ -1233,13 +1345,22 @@ function sessionPage(ctx) {
         var inbox = document.getElementById('waInbox');
         if (!inbox) return;
         var pollTimer = null;
+        var manualLanguages = new Map();
+        var sendingChats = new Set();
         var pollNow = null;
         // 输入区展开的面板（translate/phrases，2026-11-23）：轮询刷新会重渲染收件箱，
         // 展开状态记在这里，initConversation 每次绑定完再恢复。
         var openComposePanel = '';
         var requestSeq = 0;
+        var quoteReturnStack = [];
+        var messageJumpSeq = 0;
+        var highlightedMessage = null;
         var loading = false;
         var deferredPollRefresh = false;
+        var translationObserver = null;
+        var translationQueue = new Map();
+        var translationRunning = false;
+        var translationFailures = new Map();
         // 声音提醒开关已移到系统设置（localStorage 的 crm_wa_sound，'0' 为关，默认开），这里只读不渲染按钮。
         var soundEnabled = true;
         var waAudioContext = null;
@@ -1331,40 +1452,54 @@ function sessionPage(ctx) {
           if (ta) ta.focus();
         }
 
-        function jumpToQuotedMessage(button) {
-          if (!button) return;
-          var targetId = String(button.dataset.quoteTargetId || '');
-          var targetWaId = String(button.dataset.quoteTargetWaId || '');
-          function findTarget() {
-            var current = targetId ? document.getElementById('wa-msg-' + targetId) : null;
-            if (current || !targetWaId) return current;
-            var allRows = document.querySelectorAll('#waMsgs .wa-message-row[data-wa-msg-id]');
-            for (var i = 0; i < allRows.length; i++) {
-              if (String(allRows[i].dataset.waMsgId || '') === targetWaId) return allRows[i];
-            }
-            return null;
-          }
+        function updateQuoteReturn() {
+          var bar = document.getElementById('waQuoteReturnBar');
+          if (bar) bar.hidden = !quoteReturnStack.length;
+        }
+
+        function jumpToMessage(target) {
+          var box = document.getElementById('waMsgs');
+          if (!box || !target || !box.contains(target)) return;
+          var seq = ++messageJumpSeq;
           function centerTarget(behavior) {
-            var box = document.getElementById('waMsgs');
-            var target = findTarget();
-            if (!box || !target) return false;
+            if (seq !== messageJumpSeq || !target.isConnected) return;
             var boxRect = box.getBoundingClientRect();
             var targetRect = target.getBoundingClientRect();
             var top = box.scrollTop + (targetRect.top - boxRect.top) - Math.max(12, (box.clientHeight - targetRect.height) / 2);
             try {
-              box.scrollTo({ top: Math.max(0, top), behavior: behavior || 'auto' });
+              box.scrollTo({ top: Math.max(0, top), behavior: behavior });
             } catch (e) {
               box.scrollTop = Math.max(0, top);
             }
-            target.classList.remove('wa-message-jump-flash');
-            void target.offsetWidth;
-            target.classList.add('wa-message-jump-flash');
-            try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (err) {} }
-            window.setTimeout(function () { target.classList.remove('wa-message-jump-flash'); }, 1800);
-            return true;
           }
-          if (!centerTarget('smooth')) {
-            var wrap = button.closest ? button.closest('.wa-quote-wrap') : null;
+          var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          centerTarget(reduceMotion ? 'instant' : 'smooth');
+          try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+          if (highlightedMessage) highlightedMessage.classList.remove('wa-message-jump-flash');
+          highlightedMessage = target;
+          void target.offsetWidth;
+          target.classList.add('wa-message-jump-flash');
+          window.setTimeout(function () {
+            if (seq !== messageJumpSeq) return;
+            target.classList.remove('wa-message-jump-flash');
+            highlightedMessage = null;
+          }, 1800);
+          // 图片和附件加载后会改变消息位置。再次跳转时取消上一次的校准。
+          [220, 650, 1300].forEach(function (delay) {
+            window.setTimeout(function () { centerTarget('instant'); }, delay);
+          });
+        }
+
+        function jumpToQuotedMessage(button) {
+          var source = button.closest('.wa-message-row');
+          var target = button.dataset.quoteTargetId && document.getElementById('wa-msg-' + button.dataset.quoteTargetId);
+          if (!target && button.dataset.quoteTargetWaId) {
+            target = Array.prototype.find.call(document.querySelectorAll('#waMsgs [data-wa-msg-id]'), function (row) {
+              return row.dataset.waMsgId === button.dataset.quoteTargetWaId;
+            });
+          }
+          if (!target) {
+            var wrap = button.closest('.wa-quote-wrap');
             if (wrap && !wrap.querySelector('.wa-quote-jump-error')) {
               var notice = document.createElement('span');
               notice.className = 'wa-quote-jump-error';
@@ -1374,10 +1509,27 @@ function sessionPage(ctx) {
             }
             return;
           }
-          // 图片和附件加载会改变消息高度，分几次校准，确保被引用的消息仍在可视区域。
-          [220, 650, 1300].forEach(function (delay) {
-            window.setTimeout(function () { centerTarget('auto'); }, delay);
-          });
+          if (source && source !== target) {
+            quoteReturnStack.push(source.id);
+            updateQuoteReturn();
+          }
+          jumpToMessage(target);
+        }
+
+        function returnToQuoteSource() {
+          var sourceId = quoteReturnStack.pop();
+          if (!sourceId) return;
+          updateQuoteReturn();
+          var source = document.getElementById(sourceId);
+          if (source) {
+            jumpToMessage(source);
+          } else {
+            // 轮询可能把原消息挤出最近消息窗口，使用现有历史定位入口。
+            var url = new URL(window.location.href);
+            url.searchParams.set('message', sourceId.slice('wa-msg-'.length));
+            url.hash = sourceId;
+            loadChat(url.href, { keepQuoteReturn: true });
+          }
         }
 
         // 单条消息置顶（2026-11-28）：置顶只在本地 CRM 生效，不会改动 WhatsApp 客户端里的聊天。
@@ -1428,6 +1580,99 @@ function sessionPage(ctx) {
           try { sessionStorage.setItem('waDraft:' + panel.dataset.chatId, ta.value); } catch (e) {}
         }
 
+        function runMessageTranslations() {
+          if (translationRunning || document.hidden) return;
+          var pending = translationQueue.entries().next().value;
+          if (!pending) return;
+          var id = pending[0];
+          var field = pending[1];
+          translationQueue.delete(id);
+          if (!field.isConnected) { runMessageTranslations(); return; }
+          var chatId = activePanel().dataset.chatId;
+          translationRunning = true;
+          var controller = new AbortController();
+          var timeout = setTimeout(function () { controller.abort(); }, 39000);
+          field.setAttribute('aria-busy', 'true');
+          field.querySelector('button').hidden = true;
+          field.querySelector('span').textContent = '翻译中…';
+          field.hidden = false;
+          fetch('/whatsapp/translate/' + id, {
+            signal: controller.signal,
+            method: 'POST',
+            body: new URLSearchParams({ chat_id: chatId, automatic: '1' }),
+            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+          }).then(function (response) {
+            if (response.redirected || response.status === 401) throw new Error('请重新登录后翻译');
+            return response.json();
+          }).then(function (result) {
+            if (!result.ok) throw new Error(result.error || '翻译失败');
+            translationFailures.delete(id);
+            if (!field.isConnected) return;
+            var box = field.closest('#waMsgs');
+            var atBottom = box.scrollHeight - box.clientHeight - box.scrollTop <= 24;
+            field.querySelector('span').textContent = result.text;
+            field.title = result.provider === 'offline' ? '本地离线翻译' : '';
+            field.hidden = !result.text;
+            field.removeAttribute('data-translate-id');
+            if (atBottom) box.scrollTop = box.scrollHeight;
+          }).catch(function (error) {
+            if (!field.isConnected) return;
+            var reason = error.name === 'AbortError' ? '翻译超时' : error.name === 'TypeError' ? '网络连接中断' : error.name === 'SyntaxError' ? '翻译服务响应异常' : error.message;
+            var again = !translationFailures.has(id) && !/登录|不存在|黑名单|最多/.test(reason);
+            var failure = { reason: reason, retryAt: Date.now() + (again ? 4000 : 60000) };
+            translationFailures.set(id, failure);
+            if (translationFailures.size > 200) translationFailures.delete(translationFailures.keys().next().value);
+            showTranslationFailure(field, reason);
+            if (again) setTimeout(function () {
+              if (translationFailures.get(id) !== failure) return;
+              var next = document.querySelector('[data-translate-id="' + id + '"]');
+              if (!next || next.getAttribute('aria-busy') === 'true') return;
+              var rect = next.getBoundingClientRect();
+              if (rect.bottom < 0 || rect.top > window.innerHeight) return;
+              translationQueue.set(id, next);
+              runMessageTranslations();
+            }, 4000);
+          }).finally(function () {
+            clearTimeout(timeout);
+            field.removeAttribute('aria-busy');
+            translationRunning = false;
+            runMessageTranslations();
+          });
+        }
+
+        function showTranslationFailure(field, reason) {
+          field.querySelector('span').textContent = reason || '翻译失败';
+          field.querySelector('button').hidden = false;
+          field.hidden = false;
+        }
+
+        function watchMessageTranslations(box) {
+          if (translationObserver) translationObserver.disconnect();
+          translationQueue.clear();
+          if (!box) return;
+          translationObserver = new IntersectionObserver(function (entries) {
+            if (!box.isConnected) return;
+            entries.forEach(function (entry) {
+              var field = entry.target.querySelector('[data-translate-id]');
+              if (!field) return;
+              var id = field.dataset.translateId;
+              if (entry.isIntersecting) {
+                var failure = translationFailures.get(id);
+                if (failure && failure.retryAt > Date.now()) showTranslationFailure(field, failure.reason);
+                else if (field.getAttribute('aria-busy') !== 'true') translationQueue.set(id, field);
+              } else {
+                translationQueue.delete(id);
+              }
+            });
+            runMessageTranslations();
+          });
+          box.querySelectorAll('[data-translate-id]').forEach(function (field) {
+            translationObserver.observe(field.closest('.wa-message-row'));
+          });
+        }
+
+        document.addEventListener('visibilitychange', runMessageTranslations);
+
         function initConversation() {
           if (pollTimer) clearInterval(pollTimer);
           pollTimer = null;
@@ -1436,11 +1681,23 @@ function sessionPage(ctx) {
           var chatId = Number(panel.dataset.chatId || 0);
           var lastId = Number(panel.dataset.lastId || 0);
           var box = document.getElementById('waMsgs');
+          watchMessageTranslations(box);
           if (panel.dataset.historyId) {
-            jumpToQuotedMessage({ dataset: { quoteTargetId: panel.dataset.historyId }, closest: null });
+            jumpToMessage(document.getElementById('wa-msg-' + panel.dataset.historyId));
           }
+          updateQuoteReturn();
           var ta = document.getElementById('waText');
           var form = document.getElementById('waSendForm');
+          var sendLanguage = document.getElementById('waSendLanguage');
+          if (sendLanguage) {
+            if (manualLanguages.has(chatId)) sendLanguage.value = manualLanguages.get(chatId);
+            sendLanguage.addEventListener('change', function () {
+              if (sendLanguage.selectedIndex === 0) manualLanguages.delete(chatId);
+              else manualLanguages.set(chatId, sendLanguage.value);
+              syncDraftLanguage();
+              if (sendState) sendState.textContent = '';
+            });
+          }
           var quickReplySelect = document.getElementById('waQuickReply');
           var quickReplyHint = document.getElementById('waQuickReplyHint');
           var quickRepliesByCode = new Map(quickReplySelect ? Array.from(quickReplySelect.options)
@@ -1461,6 +1718,7 @@ function sessionPage(ctx) {
           }
 
           function fillQuickReply(content) {
+            if (sendingChats.has(chatId)) return;
             ta.value = content;
             insertedQuickReply = ta.value;
             ta.focus();
@@ -1806,6 +2064,10 @@ function sessionPage(ctx) {
             var sendButton = form.querySelector('button[type="submit"], button:not([type])');
             var setSending = function (on) {
               form.dataset.sending = on ? '1' : '';
+              if (on) sendingChats.add(chatId);
+              else sendingChats.delete(chatId);
+              if (sendLanguage) sendLanguage.disabled = on;
+              if (ta) ta.readOnly = on;
               if (!sendButton || !sendButton.isConnected) return;
               sendButton.disabled = !!on;
               if (on) {
@@ -1830,7 +2092,7 @@ function sessionPage(ctx) {
             };
             form.addEventListener('submit', function (e) {
               e.preventDefault();
-              if (form.dataset.sending === '1') return;
+              if (sendingChats.has(chatId) || form.dataset.sending === '1' || !form.isConnected) return;
               if (expandQuickReply(quickReplyCode())) return;
               var files = attachmentFiles.slice();
               var text = ta ? ta.value.trim() : '';
@@ -1841,9 +2103,12 @@ function sessionPage(ctx) {
                 if (ta) ta.focus();
                 return;
               }
-              if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+              var mode = sendLanguage ? sendLanguage.value : 'auto';
+              var translating = mode !== 'original' && /[a-z\\p{Script=Han}]/iu.test(text);
+              saveDraft();
               setSending(true);
-              if (sendState) sendState.textContent = files.length > 1 ? '准备发送 ' + files.length + ' 个附件…' : '正在发送…';
+              if (sendState) sendState.textContent = translating ? '正在匹配语言并发送…' :
+                files.length > 1 ? '准备发送 ' + files.length + ' 个附件…' : '正在发送…';
               var sentCount = 0;
               var remainingFiles = files.slice();
               var attachmentErrors = new Set();
@@ -1854,6 +2119,7 @@ function sessionPage(ctx) {
                   var payload = new FormData();
                   payload.set('chat_id', String(chatId));
                   payload.set('text', text);
+                  payload.set('send_language', mode);
                   if (quoteId) payload.set('quote_id', quoteId);
                   return postMessage(payload);
                 });
@@ -1876,6 +2142,7 @@ function sessionPage(ctx) {
                       payload.set('chat_id', String(chatId));
                       if (batchIndex === 0) {
                         if (text) payload.set('text', text);
+                        payload.set('send_language', mode);
                         if (quoteId) payload.set('quote_id', quoteId);
                       }
                       batch.forEach(function (unit) {
@@ -1903,6 +2170,19 @@ function sessionPage(ctx) {
                 });
               }
               chain.then(function () {
+                if (firstItemSent || !remainingFiles.length) {
+                  manualLanguages.delete(chatId);
+                  try {
+                    if ((sessionStorage.getItem('waDraft:' + chatId) || '').trim() === text) sessionStorage.removeItem('waDraft:' + chatId);
+                  } catch (err) {}
+                }
+                if (!form.isConnected) {
+                  if (Number(activePanel()?.dataset.chatId) === chatId && !remainingFiles.length) {
+                    var currentText = document.getElementById('waText');
+                    if (currentText && currentText.value.trim() === text) currentText.value = '';
+                  }
+                  return;
+                }
                 if (remainingFiles.length) {
                   attachmentFiles = remainingFiles.slice();
                   syncAttachmentInput();
@@ -1910,7 +2190,6 @@ function sessionPage(ctx) {
                   if (firstItemSent) {
                     if (ta) ta.value = '';
                     autoGrowWaText();
-                    try { sessionStorage.removeItem('waDraft:' + chatId); } catch (err) {}
                     clearQuote();
                   }
                   if (sendState) sendState.textContent = '已发送 ' + sentCount + ' 个，剩余 ' + remainingFiles.length + ' 个附件。' +
@@ -1918,14 +2197,10 @@ function sessionPage(ctx) {
                   setSending(false);
                   return;
                 }
-                if (!files.length) {
-                  try { sessionStorage.removeItem('waDraft:' + chatId); } catch (err) {}
-                  if (ta) ta.value = '';
-                  autoGrowWaText();
-                  clearQuote();
-                } else {
-                  clearAttachment();
-                }
+                if (ta) ta.value = '';
+                autoGrowWaText();
+                clearQuote();
+                if (files.length) clearAttachment();
                 if (sendState) sendState.textContent = '已发送，正在更新会话…';
                 // 保留当前筛选条件（例如“未读”）和搜索词，回复后不要跳回“全部”。
                 return loadChat(window.location.href, { push: false, saveDraft: false }).catch(function () {
@@ -1934,6 +2209,7 @@ function sessionPage(ctx) {
               }).then(function () {
                 setSending(false);
               }).catch(function (err) {
+                if (!form.isConnected) { setSending(false); return; }
                 attachmentFiles = remainingFiles.slice();
                 syncAttachmentInput();
                 renderAttachments();
@@ -1953,15 +2229,25 @@ function sessionPage(ctx) {
           var ai = document.getElementById('waAiDraft');
           var aiState = document.getElementById('waAiState');
           if (ai && ta) ai.addEventListener('click', function () {
+            if (sendingChats.has(chatId)) return;
             ai.disabled = true;
             if (aiState) aiState.textContent = '正在读取对话并起草…';
             fetch('/api/wa/draft?chat_id=' + chatId, { headers: { 'Accept': 'application/json' } })
               .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'AI 起草失败'); return d; }); })
-              .then(function (d) { ta.value = d.text || ''; setQuickReplyHint(''); ta.focus(); autoGrowWaText(); if (aiState) aiState.textContent = '草稿已填入，请核对后发送'; })
+              .then(function (d) {
+                if (!ta.isConnected || sendingChats.has(chatId)) return;
+                ta.value = d.text || ''; setQuickReplyHint(''); ta.focus(); autoGrowWaText();
+                if (aiState) aiState.textContent = '草稿已填入，请核对后发送';
+              })
               .catch(function (e) { if (aiState) aiState.textContent = e.message || 'AI 起草失败'; })
               .finally(function () { ai.disabled = false; });
           });
           var transLang = document.getElementById('waTranslateLang');
+          function syncDraftLanguage() {
+            var target = sendLanguage && sendLanguage.value.replace(/^auto:/, '');
+            if (target && target !== 'original' && target !== 'zh' && transLang) transLang.value = target;
+          }
+          syncDraftLanguage();
           var transBtn = document.getElementById('waAiTranslate');
           // 翻译状态同时写到输入区状态行（2026-11-23）：翻译按钮已搬到附件边上，
           // 右侧 AI 面板不一定停在“智能回复”页签，状态只写 waAiState 用户可能看不到。
@@ -1970,6 +2256,7 @@ function sessionPage(ctx) {
             if (sendState) sendState.textContent = msg;
           };
           if (transBtn && transLang && ta) transBtn.addEventListener('click', function () {
+            if (sendingChats.has(chatId)) return;
             var text = ta.value.trim();
             if (!text) {
               setTranslateState('请先在输入框填写要翻译的内容');
@@ -1980,6 +2267,7 @@ function sessionPage(ctx) {
             transBtn.dataset.originalHtml = transBtn.innerHTML;
             transBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>翻译中';
             setTranslateState('正在翻译…');
+            var target = transLang.value;
             fetch('/api/wa/translate', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
@@ -1990,12 +2278,21 @@ function sessionPage(ctx) {
                 return d;
               });
             }).then(function (d) {
+              if (!ta.isConnected || sendingChats.has(chatId) || ta.value.trim() !== text || transLang.value !== target) {
+                setTranslateState('内容或目标语言已修改，请重新翻译');
+                return;
+              }
               ta.value = d.text || '';
+              // 手动预览的草稿采用用户指定的语种，避免英文译稿被再次译成客户语言。
+              if (sendLanguage) {
+                sendLanguage.value = target;
+                manualLanguages.set(chatId, target);
+              }
               setQuickReplyHint('');
               ta.focus();
               autoGrowWaText();
               try { sessionStorage.setItem('waDraft:' + chatId, ta.value); } catch (e) {}
-              setTranslateState('翻译完成，请核对后发送');
+              setTranslateState(d.provider === 'offline' ? '离线翻译完成，请核对后发送' : '翻译完成，请核对后发送');
             }).catch(function (e) {
               setTranslateState(e.message || '翻译失败，请重试');
             }).finally(function () {
@@ -2097,7 +2394,8 @@ function sessionPage(ctx) {
               var panel = document.getElementById('waChatPanel');
               var mediaSaved = panel ? Number(panel.dataset.mediaSaved || 0) : 0;
               var receiptState = panel ? Number(panel.dataset.receiptState || 0) : 0;
-              var url = '/api/wa/poll?chat_id=' + chatId + '&after=' + lastId + '&inbox_after=' + inboxAfter + '&media_saved=' + mediaSaved + '&receipt_state=' + receiptState;
+              var transcriptionRevision = panel ? Number(panel.dataset.transcriptionRevision || 0) : 0;
+              var url = '/api/wa/poll?chat_id=' + chatId + '&after=' + lastId + '&inbox_after=' + inboxAfter + '&media_saved=' + mediaSaved + '&receipt_state=' + receiptState + '&transcription_revision=' + transcriptionRevision;
               fetch(url, { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
                 .then(function (r) {
                   if (!r.ok) throw new Error('轮询失败');
@@ -2105,7 +2403,7 @@ function sessionPage(ctx) {
                 })
                 .then(function (d) {
                   maybeNotifyIncoming(d);
-                  if (d && (d.inbox_changed || d.changed || d.media_changed || d.receipt_changed)) refreshInboxFromPoll();
+                  if (d && (d.inbox_changed || d.changed || d.media_changed || d.receipt_changed || d.transcription_changed)) refreshInboxFromPoll();
                 })
                 .catch(function () {});
             };
@@ -2234,6 +2532,7 @@ function sessionPage(ctx) {
         }
 
         function composerOrFormBusy() {
+          if (sendingChats.has(Number(activePanel()?.dataset.chatId))) return true;
           var active = document.activeElement;
           if (active && inbox.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return true;
           var fileInput = document.getElementById('waAttachment');
@@ -2245,6 +2544,8 @@ function sessionPage(ctx) {
         function refreshInboxFromPoll() {
           if (composerOrFormBusy()) {
             deferredPollRefresh = true;
+            var notice = document.getElementById('waPollNotice');
+            if (notice) notice.hidden = false;
             return;
           }
           deferredPollRefresh = false;
@@ -2299,11 +2600,17 @@ function sessionPage(ctx) {
             if (!next) throw new Error('会话内容解析失败');
             var current = document.getElementById('waInbox');
             if (!current) throw new Error('收件箱容器不存在');
+            if (options.silent && composerOrFormBusy()) {
+              deferredPollRefresh = true;
+              if (!pollTimer && pollNow) pollTimer = setInterval(pollNow, 3000);
+              return;
+            }
             var scrollState = captureChatScroll(current);
             var nextPanel = next.querySelector('#waChatPanel');
             var preserveMessages = !!scrollState.chatId && !!nextPanel
               && String(nextPanel.dataset.chatId || '') === scrollState.chatId
               && String(nextPanel.dataset.historyId || '') === scrollState.historyId;
+            if (!preserveMessages && !options.keepQuoteReturn) quoteReturnStack = [];
             if (preserveMessages) {
               var currentVerification = current.querySelector('[data-wa-ai-panel="verify"]');
               var nextVerification = next.querySelector('[data-wa-ai-panel="verify"]');
@@ -2514,30 +2821,42 @@ function sessionPage(ctx) {
             if (deleteButton) deleteButton.disabled = true;
             return;
           }
-          var form = e.target && e.target.closest ? e.target.closest('form.wa-translate-form') : null;
-          if (!form || !inbox.contains(form)) return;
-          e.preventDefault();
-          var button = form.querySelector('button');
-          var chatId = Number(form.dataset.chatId || 0);
-          if (button) { button.disabled = true; button.textContent = '翻译中…'; }
-          fetch(form.action, {
-            method: 'POST',
-            body: new FormData(form),
-            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
-          }).then(function (r) {
-            return r.json().catch(function () { return {}; }).then(function (d) {
-              if (!r.ok || !d.ok) throw new Error(d.error || '翻译失败');
-              return d;
-            });
-          }).then(function () {
-            return loadChat('/whatsapp/session?chat=' + chatId, { push: false });
-          }).catch(function (err) {
-            if (button && button.isConnected) { button.disabled = false; button.textContent = '翻译'; }
-            console.warn(err.message || err);
-          });
         });
 
         document.addEventListener('click', function (e) {
+          var retry = e.target.closest ? e.target.closest('.wa-translate-retry') : null;
+          if (retry && inbox.contains(retry)) {
+            var field = retry.closest('[data-translate-id]');
+            if (!field) return;
+            translationFailures.delete(field.dataset.translateId);
+            translationQueue.set(field.dataset.translateId, field);
+            retry.hidden = true;
+            runMessageTranslations();
+            return;
+          }
+          var transcribeButton = e.target.closest ? e.target.closest('.wa-transcribe-btn') : null;
+          if (transcribeButton && inbox.contains(transcribeButton) && !transcribeButton.disabled) {
+            var messageId = Number(transcribeButton.dataset.messageId || 0);
+            var transcribeChatId = Number(transcribeButton.dataset.chatId || 0);
+            if (!messageId || !transcribeChatId) return;
+            transcribeButton.disabled = true;
+            transcribeButton.textContent = '加入识别队列…';
+            fetch('/api/wa/transcribe/' + messageId, {
+              method: 'POST',
+              headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+            }).then(function (response) {
+              return response.json().catch(function () { return {}; }).then(function (data) {
+                if (!response.ok || !data.ok) throw new Error(data.error || '无法启动语音识别');
+                return loadChat('/whatsapp/session?chat=' + transcribeChatId, { push: false });
+              });
+            }).catch(function (error) {
+              if (transcribeButton.isConnected) {
+                transcribeButton.disabled = false;
+                transcribeButton.textContent = error.message || '重试识别';
+              }
+            });
+            return;
+          }
           var mainTab = e.target.closest ? e.target.closest('[data-wa-main-tab]') : null;
           if (mainTab && inbox.contains(mainTab)) {
             activateWorkbenchTab(inbox, 'main', mainTab.dataset.waMainTab);
@@ -2566,6 +2885,10 @@ function sessionPage(ctx) {
           if (quoteJump && inbox.contains(quoteJump)) {
             e.preventDefault();
             jumpToQuotedMessage(quoteJump);
+            return;
+          }
+          if (e.target.closest && e.target.closest('#waQuoteReturn') && inbox.contains(e.target)) {
+            returnToQuoteSource();
             return;
           }
           var quoteButton = e.target.closest ? e.target.closest('.wa-quote-btn') : null;
@@ -2624,4 +2947,30 @@ function sessionPage(ctx) {
   return page({ title: 'WhatsApp 会话', active: 'wa', user: ctx.user, content, flash: ctx.flash() });
 }
 
-module.exports = { sessionPage, siteLinkPage, customerVerificationResultHtml, accountCard, autoReplyBar, waSettingsCards, classifyWaChat, categoryOf, WA_CATEGORY };
+function blocklistPage(ctx) {
+  const { account, status } = wa.accountView(ctx.user.id);
+  const entries = account ? all(`SELECT b.*, c.id AS chat_id, c.name
+    FROM wa_blocklist b LEFT JOIN wa_chats c ON c.id=(
+      SELECT id FROM wa_chats WHERE account_id=b.account_id AND (jid=b.jid OR
+        (b.phone<>'' AND (phone=b.phone OR jid=b.phone||'@s.whatsapp.net')))
+      ORDER BY (NULLIF(name,'') IS NOT NULL) DESC, last_msg_at DESC, id DESC LIMIT 1
+    ) WHERE b.account_id=? ORDER BY COALESCE(NULLIF(c.name,''), NULLIF(b.phone,''), b.jid)`, account.id) : [];
+  const content = `
+    ${pageHead('WhatsApp 黑名单', '管理当前 WhatsApp 账号的已拉黑联系人', '<a class="btn btn-sm btn-outline-secondary" href="/whatsapp/session">返回会话</a>')}
+    ${status === 'online' ? '' : '<p class="alert alert-secondary">连接 WhatsApp 后可解除拉黑。</p>'}
+    ${card({ title: '已拉黑的联系人', body: entries.length ? `<div class="list-group list-group-flush">${entries.map(entry => {
+      const label = entry.name || (entry.phone ? '+' + entry.phone : entry.jid);
+      return `<div class="list-group-item px-0 d-flex align-items-center flex-wrap gap-2 justify-content-between">
+        <div class="min-w-0 text-break"><div class="fw-semibold">${esc(label)}</div>
+          ${entry.name && entry.phone ? `<span class="small text-muted" dir="ltr">+${esc(entry.phone)}</span>` : ''}</div>
+        <div class="d-flex gap-2 flex-wrap">
+          ${entry.chat_id ? `<a class="btn btn-sm btn-outline-secondary" href="/whatsapp/session?chat=${Number(entry.chat_id)}">查看会话</a>` : ''}
+          <form method="post" action="/whatsapp/blocklist/unblock">
+            <input type="hidden" name="jid" value="${esc(entry.jid)}">
+            <button class="btn btn-sm btn-outline-primary" type="submit" ${status === 'online' ? '' : 'disabled'}>解除拉黑</button>
+          </form></div></div>`;
+    }).join('')}</div>` : '<p class="text-muted mb-0">暂无已拉黑的联系人。可在单聊的顶部将联系人加入黑名单。</p>' })}`;
+  return page({ title: 'WhatsApp 黑名单', active: 'wa', user: ctx.user, content, flash: ctx.flash() });
+}
+
+module.exports = { sessionPage, blocklistPage, siteLinkPage, springCampaignPage, customerVerificationResultHtml, accountCard, autoReplyBar, waSettingsCards, classifyWaChat, categoryOf, WA_CATEGORY };

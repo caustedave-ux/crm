@@ -80,7 +80,7 @@ function briefingsPage(ctx) {
     <div class="row g-3 mb-4"><div class="col-12">${card({ title: '简报构建原则', body: `
       <div class="row g-3 small">
         <div class="col-lg-7"><div class="fw-semibold mb-1">生成逻辑</div><div class="text-muted">读取当前账号启用的 RSS/Atom 和手工素材，按照客户国家、行业、历史报价产品筛选最多 10 条素材，再由 DeepSeek 生成客户语言正文和中文内部提示。未配置 DeepSeek Key 时不能生成。</div></div>
-        <div class="col-lg-5"><div class="fw-semibold mb-1">发送护栏</div><ul class="mb-0 text-muted"><li>只允许 B 类、非禁联、本人私有客户。</li><li>AI 只出草稿，必须人工审核后才能发送。</li><li>正文必须引用素材；无可靠资料时明确提示，不编造数据。</li><li>发送后自动完成本月 B 类跟进并保留原记录。</li></ul></div>
+        <div class="col-lg-5"><div class="fw-semibold mb-1">发送护栏</div><ul class="mb-0 text-muted"><li>只允许 B 类、非禁联、本人私有客户。</li><li>AI 只出草稿，必须人工审核后才能发送。</li><li>正文必须引用素材；无可靠资料时明确提示，不编造数据。</li><li>待发简报不计入逾期跟进，发送成功后写入客户历史。</li></ul></div>
       </div>` })}</div></div>
     <div class="row g-3 mb-4"><div class="col-12">${card({ title: '素材源', body: `
       <form method="post" action="/briefings/sources" class="row g-2 align-items-end mb-3" id="briefSourceForm">
@@ -169,7 +169,7 @@ function briefingDetailPage(ctx) {
           <div class="mb-2"><span class="text-muted">联系人：</span>${esc(b.contact_person || '未填写')}</div>
           <div class="mb-2"><span class="text-muted">邮箱：</span>${b.email ? `<a href="mailto:${esc(b.email)}">${esc(b.email)}</a>` : '未填写'}</div>
           <div class="mb-2"><span class="text-muted">WhatsApp：</span>${esc(b.whatsapp || b.phone || '未填写')}</div>
-          <div class="alert alert-light border small mt-3 mb-0">发送成功后，本月 B 类周期跟进会自动标记完成；原跟进内容只追加简报记录，不删除手工文字。</div>
+          <div class="alert alert-light border small mt-3 mb-0">发送成功后，本月简报会标记为已发送，并写入客户跟进历史。</div>
         </div></div>
         <div class="card border-0 shadow-sm"><div class="card-heading"><h2>素材来源</h2></div><div class="card-body"><ol class="list-unstyled mb-0 small">${sourceHtml}</ol></div></div>
       </div>

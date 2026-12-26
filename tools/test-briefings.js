@@ -65,6 +65,8 @@ assert(result.content.includes('Sources:'), '正文应自动附素材链接');
 assert(result.content.includes('example.com/news/1'));
 assert(result.content_zh.includes('来源 1'), '应保存中文内部提示');
 assert(result.tier_action_id > 0, '草稿应关联 B 类月度任务');
+assert.equal(get('SELECT activity_id FROM tier_actions WHERE id=?',result.tier_action_id).activity_id,null,'草稿不会占用跟进待办');
+assert.equal(get('SELECT COUNT(*) n FROM activities WHERE customer_id=?',customerId).n,0);
 assert.equal(get("SELECT COUNT(*) c FROM tier_actions WHERE customer_id=? AND action_type='monthly_brief'", customerId).c, 1, '本月任务不能重复');
 
 let rejectedC = false;
@@ -91,7 +93,8 @@ const action = get("SELECT * FROM tier_actions WHERE customer_id=? AND action_ty
 assert.equal(action.status, 'completed', '发送后应自动完成 B 类月度任务');
 const activity = get('SELECT * FROM activities WHERE id=?', action.activity_id);
 assert.equal(Number(activity.archived), 1);
-assert(activity.content.includes('结合客户国家'), '原系统跟进内容不能被删除');
+assert(!activity.next_follow_date && activity.completed_at===sent.sent_at,'实际发送后只留历史，不再排期');
+assert(activity.content.includes(saved.subject),'保留实际发送主题');
 assert(activity.content.includes('【B类行业简报'), '应追加简报发送记录');
 let duplicateBlocked = false;
 try { await briefings.sendBriefing(admin.id, result.id, { sendText: async () => ({ ok: true }) }); }

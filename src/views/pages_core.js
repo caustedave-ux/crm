@@ -1,14 +1,16 @@
 'use strict';
 // ============ 页面渲染：仪表盘 / 客户 / 跟进 / 产品 ============
 const { esc, COUNTRY_CODES, splitPhone } = require('../util');
-const { page } = require('./layout');
+const { page, APP_NAME } = require('./layout');
 const { fld, card, pageHead, badge, emptyRow } = require('./ui');
 const dbx = require('../db');
 const { get, all, run, DOC_TYPES, DOC_STATUS } = dbx;
 const waRender = require('../waRender');
 const { isHttpUrl } = require('../websiteInquiry');
 const customerTiers = require('../customerTiers');
+const followupRules = require('../followupRules');
 const autoReplyStats = require('../autoReplyStats');
+const { adInboxSummary } = require('./pages_ad_inbox');
 
 function countMap(sql) {
   const m = {};
@@ -61,7 +63,15 @@ function dashboardPage(ctx) {
   for (const row of tierRows) if (tierCounts[row.tier] !== undefined) tierCounts[row.tier]++;
   const tmrw = new Date(); tmrw.setDate(tmrw.getDate() + 1);
   const tmStr = tmrw.getFullYear() + '-' + String(tmrw.getMonth() + 1).padStart(2, '0') + '-' + String(tmrw.getDate()).padStart(2, '0');
-  const upcoming = all("SELECT a.*, c.company_name FROM activities a JOIN customers c ON c.id=a.customer_id WHERE a.next_follow_date IS NOT NULL AND a.next_follow_date<>'' AND a.next_follow_date<=? AND a.archived=0 AND a.user_id=? ORDER BY CASE a.priority WHEN '高' THEN 0 WHEN '中' THEN 1 ELSE 2 END, a.next_follow_date ASC, a.id DESC LIMIT 30", tmStr, ctx.user.id);
+  const upcoming = all(`WITH ranked AS (
+    SELECT a.id, ROW_NUMBER() OVER (PARTITION BY a.customer_id ORDER BY ${fuOrder}) position
+    FROM activities a JOIN customers c ON c.id=a.customer_id WHERE ${fuVisible}
+      AND a.archived=0 AND a.next_follow_date<>'' AND a.next_follow_date<=?
+    ) SELECT a.*, c.company_name,
+      (SELECT COUNT(*) FROM activities h WHERE h.customer_id=a.customer_id AND h.user_id=a.user_id) history_count
+      FROM ranked r JOIN activities a ON a.id=r.id JOIN customers c ON c.id=a.customer_id
+      WHERE position=1 ORDER BY ${fuOrder} LIMIT 30`, ctx.user.id, tmStr);
+
   const recentDocs = all('SELECT d.*, c.company_name FROM documents d JOIN customers c ON c.id=d.customer_id WHERE d.user_id=? ORDER BY d.id DESC LIMIT 8', ctx.user.id);
 
   // 物流待查询提醒：到点没更新的运单
@@ -116,7 +126,9 @@ function dashboardPage(ctx) {
       </a>
     </div>`;
   const activeQuotes = get("SELECT COUNT(*) c FROM quote_history WHERE user_id=? AND status IN ('已报价','跟进中')", ctx.user.id).c;
-  const dueToday = upcoming.filter(row => String(row.next_follow_date || '') <= ts).length;
+  const dueToday = get(`SELECT COUNT(DISTINCT a.customer_id) n FROM activities a JOIN customers c ON c.id=a.customer_id
+    WHERE ${fuVisible} AND a.archived=0 AND a.next_follow_date<>'' AND a.next_follow_date<=?`,ctx.user.id,ts).n;
+
   const pipelineCustomers = dashboardPipelineCustomers(ctx.user.id);
   const pipelineStages = [
     { key: 'inquiry', label: '新询盘', color: 'purple', href: '/customers?status=' + encodeURIComponent('潜在客户') },
@@ -141,42 +153,35 @@ function dashboardPage(ctx) {
   const knownCountryCount = countryRows.reduce((sum, row) => sum + Number(row.count || 0), 0);
   const countryHtml = countryRows.length ? countryRows.slice(0, 5).map(row => `<div class="dashboard-country-row"><span>${esc(row.country)}</span><b>${row.count}</b><span class="dashboard-country-share">${knownCountryCount ? Math.round(row.count / knownCountryCount * 100) : 0}%</span><span class="dashboard-country-track"><i style="width:${knownCountryCount ? Math.max(3, row.count / countryRows[0].count * 100) : 0}%"></i></span></div>`).join('') + (countryRows.length > 5 ? `<div class="dashboard-country-other">其他国家 ${countryRows.slice(5).reduce((sum, row) => sum + Number(row.count || 0), 0)} 家</div>` : '') : '<div class="dashboard-analytics-empty">客户档案尚未填写国家/地区。</div>';
   const stageSuggestions = upcoming.slice(0, 3).map(activity => `<a class="dashboard-priority-row" href="/customers/${activity.customer_id}"><span class="dashboard-priority-dot priority-${esc(String(activity.priority || '中') === '高' ? 'high' : String(activity.priority || '中') === '低' ? 'low' : 'medium')}"></span><span class="dashboard-priority-main"><b>${esc(activity.company_name)}</b><small>${esc(activity.subject || activity.next_follow_notes || activity.type || '客户跟进')}</small></span><span class="dashboard-priority-date">${activity.next_follow_date < ts ? '逾期' : activity.next_follow_date === ts ? '今天' : '明天'}</span></a>`).join('') || '<div class="dashboard-analytics-empty">今天和明天没有待跟进客户。</div>';
-  const sampleOpenCount = get("SELECT COUNT(*) c FROM activities WHERE user_id=? AND type='样品' AND COALESCE(archived,0)=0", ctx.user.id).c;
+  const sampleOpenCount = get(`SELECT COUNT(DISTINCT a.customer_id) c FROM activities a JOIN customers c ON c.id=a.customer_id
+    WHERE ${fuVisible} AND a.type='样品' AND a.archived=0 AND ${fuActionable}`, ctx.user.id).c;
+
   const pendingQuoteCustomers = stageCustomers.inquiry.length + stageCustomers.contacted.length;
   const businessMetrics = [
     { label: '待报价客户', value: pendingQuoteCustomers, note: '潜在客户与已联系客户', color: 'purple', href: '/customers' },
     { label: '有效报价', value: quotedCount, note: '已报价 / 跟进中 / 已接受', color: 'cyan', href: '/quotes' },
-    { label: '样品跟进', value: sampleOpenCount, note: '未完成的样品跟进记录', color: 'amber', href: '/followups?type=' + encodeURIComponent('样品') },
+    { label: '样品跟进', value: sampleOpenCount, note: '有样品待办的客户', color: 'amber', href: '/followups?type=' + encodeURIComponent('样品') },
     { label: '成交客户', value: wonCount, note: '客户状态或成交记录确认', color: 'green', href: '/documents' },
   ].map(metric => `<a class="wb2-stat dashboard-business-metric tone-${metric.color}" href="${metric.href}"><span class="wb2-stat-label">${metric.label}</span><strong class="wb2-stat-num">${metric.value}</strong><span class="wb2-stat-note">${metric.note}</span></a>`).join('');
   const stats = stat('bi-buildings', 'primary', totalCustomers, '客户总数', '本月新增 ' + newCustomersMonth, '/customers') +
     stat('bi-send', 'info', activeQuotes, '待推进报价', '已报价 / 跟进中', '/quotes?status=跟进中') +
-    stat('bi-calendar2-check', 'warning', dueToday, '到期跟进', '逾期与今天', '/followups?view=today') +
+    stat('bi-calendar2-check', 'warning', dueToday, '到期跟进', '逾期与今天', '/followups?view=due') +
     stat('bi-file-earmark-text', 'success', docMonth, '本月单据', docMonthAmount, '/documents');
 
-  const monthAgoD = new Date(Date.now() - 30 * 86400000);
-  const monthAgo = monthAgoD.getFullYear() + '-' + String(monthAgoD.getMonth() + 1).padStart(2, '0') + '-' + String(monthAgoD.getDate()).padStart(2, '0');
   const followHtml = upcoming.map(a => {
-    const recents = all("SELECT * FROM activities WHERE customer_id=? AND activity_date>=? AND user_id=? ORDER BY activity_date DESC, id DESC LIMIT 20", a.customer_id, monthAgo, ctx.user.id);
-    const recentHtml = recents.length ? recents.map(r => `<div class="border-top py-2">
-        <div class="d-flex align-items-center gap-2"><span class="badge text-bg-light border">${esc(r.type || '其他')}</span><span class="text-muted small">${esc((r.activity_date || '').slice(0, 16))}</span>${r.archived ? '<span class="badge text-bg-success">已完成</span>' : ''}</div>
-        <div class="small mt-1">${esc(r.subject || r.content || '（无内容）')}</div>
-        ${r.next_follow_notes ? `<div class="text-muted small">下次要点：${esc(r.next_follow_notes)}</div>` : ''}
-      </div>`).join('') : '<div class="text-muted small py-2">最近一个月没有跟进记录</div>';
-    return `<div class="list-item fu-reminder flex-column align-items-stretch">
-      <div class="d-flex align-items-center gap-2">
+    return `<div class="list-item fu-reminder flex-column align-items-stretch" data-fu-card="${a.customer_id}">
+
+      <div class="d-flex align-items-center gap-2 flex-wrap">
         <div class="flex-grow-1" style="cursor:pointer">
           <div class="fw-semibold">${esc(a.company_name)}${a.subject ? ' · ' + esc(a.subject) : ''} ${priorityBadge(a.priority)}</div>
           <div class="text-muted small">${esc(a.type || '')}${a.next_follow_notes ? '：' + esc(a.next_follow_notes) : ''}</div>
         </div>
         <span class="badge ${a.next_follow_date <= ts ? 'text-bg-danger' : 'text-bg-warning'}">${a.next_follow_date < ts ? '已逾期' : (a.next_follow_date === ts ? '今天' : esc(a.next_follow_date))}</span>
-        <i class="bi bi-chevron-down fu-caret text-muted"></i>
+        ${fuToggle(a)}
         <button type="button" class="btn btn-sm btn-outline-success ms-1" data-id="${a.id}" data-name="${esc(a.company_name)}" data-type="${esc(a.type || '')}" data-contact="${esc(a.contact_person || '')}" data-priority="${esc(a.priority || '中')}" data-notes="${esc(a.next_follow_notes || '')}" data-next="${esc(a.next_follow_date || '')}" onclick="completeFu(this)"><i class="bi bi-check2-circle"></i> 完成</button>
       </div>
-      <div class="fu-recent" style="display:none">
-        <div class="d-flex justify-content-between align-items-center mt-2 mb-1"><span class="small fw-semibold">最近一个月跟进（${recents.length}）</span><a class="small text-decoration-none" href="/customers/${a.customer_id}">查看客户 →</a></div>
-        ${recentHtml}
-      </div>
+      ${fuPanel(a)}
+
     </div>`;
   }).join('') || '<div class="text-muted small py-3 text-center">没有逾期或近期待跟进事项</div>';
 
@@ -295,6 +300,7 @@ function dashboardPage(ctx) {
     if (row.action === 'sent' && /qualify_ask/.test(row.reason || '')) return { label: '资格追问', cls: 'primary' };
     if (row.action === 'sent' && /material:/.test(row.reason || '')) return { label: '发送素材', cls: 'success' };
     if (row.action === 'sent') return { label: '自动回复', cls: 'success' };
+    if (row.action === 'defer') return {label:'延迟处理',cls:'info'};
     if (row.action === 'skip') return { label: '跳过', cls: 'secondary' };
     if (row.action === 'hold') return { label: '转人工', cls: 'warning' };
     if (row.action === 'unqualified') return { label: '放弃', cls: 'dark' };
@@ -312,15 +318,44 @@ function dashboardPage(ctx) {
       <td class="small text-muted"><div class="text-truncate" style="max-width:520px" title="${esc(row.reason || '')}">${esc(row.reason || '-')}</div></td>
     </tr>`;
   }).join('') || `<tr><td colspan="4" class="text-center text-muted py-4">${ar.status.running ? '今日暂无自动回复动作，worker 正在等待新消息' : '今日暂无自动回复动作，worker 当前未运行'}</td></tr>`;
-  const arWorkerBadge = ar.status.running
+  const monitor=require('../replyMonitor');
+  const live=monitor.snapshot(ar.status.pid,ctx.user.role==='admin'?require('../db').db:null,ctx.user.id);
+  const missedRows=live.missed.map(c=>{
+    const locked=c.pinned||c.isGroup||c.queued;
+    const state=c.queued?'已加入跟进':c.pinned?'置顶，已排除':c.isGroup?'群聊，已排除':'待加入';
+    return '<div class="d-flex align-items-center gap-2 flex-wrap border-top py-2" data-missed-row="'+Number(c.id)+'">'+
+      '<div class="flex-grow-1"><a href="/whatsapp/session?chat='+Number(c.id)+'">'+esc(c.name||('会话 #'+c.id))+'</a> <span class="text-muted small">'+esc(c.phone||'')+'</span>'+ 
+      '<div class="text-muted small">最后客户消息 '+esc(c.ts)+(c.pinned?' · <span class="badge text-bg-warning">置顶</span>':'')+(c.isGroup?' · <span class="badge text-bg-secondary">群聊</span>':'')+'</div></div>'+ 
+      '<span class="small text-muted" data-missed-state>'+state+'</span>'+ 
+      '<button type="button" class="btn btn-sm btn-outline-primary" data-add-missed="'+Number(c.id)+'" data-msg="'+Number(c.msgId)+'" '+(locked?'disabled':'')+'>加入跟进</button></div>';
+  }).join('');
+  const missed=live.missed.length?'<details class="mt-2"><summary>近 7 天冷却后疑似漏回 '+live.missed.length+' 个会话（仅加入队列，由机器人按额度和冷却处理）</summary>'+ 
+    '<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 py-2"><span class="small text-muted">置顶和群聊会自动排除，不会直接群发。</span><button type="button" class="btn btn-sm btn-primary" id="addAllMissed">全部加入跟进</button></div>'+missedRows+ 
+    '<div class="small text-info mt-2" id="missedQueueResult" aria-live="polite"></div></details><script>(function(){var result=document.getElementById("missedQueueResult");async function add(btn,all){btn.disabled=true;try{var payload=all?{all:true}:{chat_id:Number(btn.dataset.addMissed),msg_id:Number(btn.dataset.msg)};var r=await fetch("/api/auto-reply/followup-queue",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify(payload)});var d=await r.json();if(!d.ok)throw Error(d.error||"加入失败");result.textContent="已加入 "+d.added+" 个，重复 "+d.duplicate+" 个，置顶排除 "+d.excludedPinned+" 个，群聊排除 "+d.excludedGroup+" 个。任务进入 Worker 队列，按限额和冷却处理。";(d.queuedIds||[]).forEach(function(id){var row=document.querySelector("[data-missed-row=\""+id+"\"]");if(row){var state=row.querySelector("[data-missed-state]"),b=row.querySelector("[data-add-missed]");if(state)state.textContent="已加入跟进";if(b)b.disabled=true}})}catch(e){result.textContent=e.message;btn.disabled=false}}document.getElementById("addAllMissed")?.addEventListener("click",function(){add(this,true)});document.querySelectorAll("[data-add-missed]").forEach(function(btn){btn.addEventListener("click",function(){add(btn,false)})})})()</script></details>':'';
+  const warn=monitor.warning(ar.status,live);
+  const stages={review:'待人工确认',retry:'稍后重试',wait:'延迟处理',ready:'待判定',sending:'发送中'};
+  const manual=live.jobs.filter(j=>j.stage==='review').length;
+  const jobRows=live.jobs.map(j=>{
+    const time=j.due?new Date(j.due).toLocaleString('zh-CN',{hour12:false}):'—';
+    return '<tr><td><a href="/whatsapp/session?chat='+Number(j.chat_id)+'">会话 #'+Number(j.chat_id)+'</a></td><td>'+esc(stages[j.stage]||'待处理')+'</td><td>'+esc(j.reason||'等待处理')+'</td><td>'+esc(time)+'</td></tr>';
+  }).join('');
+  const panel=ctx.user.role!=='admin'?'':'<section id="reply-queue" class="mb-3">'+
+    (warn?'<div role="alert" class="alert alert-warning py-2">'+esc(warn)+' · <a href="/settings">查看设置</a></div>':'')+
+    '<div class="small mb-2">上次心跳 '+(live.heartbeat?new Date(live.heartbeat).toLocaleTimeString('zh-CN',{hour12:false}):'暂无')+
+    ' · 排队 '+(live.jobs.length-manual)+' · 待人工确认 '+manual+' · 今日延迟 '+Number(ar.actions.defer||0)+' 次</div>'+
+    (jobRows?'<details '+(manual?'open':'')+'><summary>待处理会话</summary><div class="table-responsive" style="max-height:260px"><table class="table table-sm"><thead><tr><th>会话</th><th>状态</th><th>原因</th><th>下次检查 / 提醒</th></tr></thead><tbody>'+jobRows+'</tbody></table></div></details>':'')+missed+'</section>';
+  const arWorkerBadge = ar.status.running && !warn
     ? '<span class="badge text-bg-success">Worker 运行中</span>'
-    : '<span class="badge text-bg-secondary">Worker 未运行</span>';
+    : '<span class="badge text-bg-secondary">请检查机器人</span>';
   const arEnabledBadge = ar.status.enabled
     ? '<span class="badge text-bg-primary">总开关：开</span>'
     : '<span class="badge text-bg-light border">总开关：关</span>';
+  const auditBtn = ctx.user.role === 'admin'
+    ? `<span class="d-inline-flex align-items-center gap-1"><input type="date" class="form-control form-control-sm" id="arAuditDate" value="${esc(ts)}" style="width:136px"><button type="button" class="btn btn-sm btn-outline-secondary" onclick="window.location='/api/auto-reply/audit.csv?date='+encodeURIComponent(document.getElementById('arAuditDate').value||'${esc(ts)}')"><i class="bi bi-download"></i> 导出审计CSV</button></span>`
+    : '';
   const arCard = card({
     title: `每日自动回复总结 <span class="badge text-bg-light border ms-1">${ts}</span>`,
-    actions: `${arEnabledBadge} ${arWorkerBadge} <a class="btn btn-sm btn-outline-primary" href="/whatsapp/session"><i class="bi bi-whatsapp"></i> WhatsApp</a>`,
+    actions: `${arEnabledBadge} ${arWorkerBadge} ${auditBtn} <a class="btn btn-sm btn-outline-primary" href="/whatsapp/session"><i class="bi bi-whatsapp"></i> WhatsApp</a>`,
     body: `<div class="row g-2 mb-3">
       <div class="col-6 col-xl-3"><div class="rounded-3 border p-3 h-100"><div class="text-muted small">今日覆盖客户</div><div class="display-6 fw-bold mt-1">${ar.customers}</div><div class="small text-muted">${ar.sentBatches} 次发送批次</div></div></div>
       <div class="col-6 col-xl-3"><div class="rounded-3 border p-3 h-100"><div class="text-muted small">已发送消息 / 文件</div><div class="h2 fw-bold mt-1 mb-0">${ar.messages} <span class="fs-6 text-muted">条</span></div><div class="small text-muted">${ar.files} 个文件或图片</div></div></div>
@@ -355,11 +390,12 @@ function dashboardPage(ctx) {
   const todoRows = all('SELECT * FROM todos ORDER BY done ASC,created_at DESC,id DESC LIMIT 12');
   const todoHtml = todoRows.map(todo => `<form class="crm-todo-row" method="post" action="/dashboard/todo/${todo.id}/toggle"><button type="submit" class="crm-todo-check${todo.done ? ' done' : ''}" aria-label="${todo.done ? '标记未完成' : '标记完成'}"><i class="bi ${todo.done ? 'bi-check2-circle' : 'bi-circle'}"></i></button><span class="${todo.done ? 'is-done' : ''}">${esc(todo.text)}</span></form>`).join('') || '<div class="crm-panel-empty">暂无随手记</div>';
   const content = `
-    ${pageHead('外贸AI客服工作台 2.0', '客户、报价、跟进与履约概览 · WhatsApp · AI客服 · CRM · 报价 · 订单 · 知识库', `<a class="btn btn-primary" href="/quotes/new"><i class="bi bi-plus-lg me-1"></i>新建报价</a> <a class="btn btn-outline-secondary" href="/documents/new"><i class="bi bi-file-earmark-plus me-1"></i>新建单据</a>`)}
+    ${pageHead(APP_NAME, '客户、报价、跟进与履约概览 · WhatsApp · AI客服 · CRM · 报价 · 订单 · 知识库', `<a class="btn btn-primary" href="/quotes/new"><i class="bi bi-plus-lg me-1"></i>新建报价</a> <a class="btn btn-outline-secondary" href="/documents/new"><i class="bi bi-file-earmark-plus me-1"></i>新建单据</a>`)}
+    ${adInboxSummary(ctx.user.id)}
     <div class="wb2-stat-grid dashboard-business-grid">${businessMetrics}</div>
     <div class="row g-3 mb-3">${stats}</div>
     <section class="dashboard-sales-overview">
-      <header class="dashboard-sales-head"><div><h2>客户阶段与市场概览</h2><span>按当前账号客户、跟进、报价和销售单据统计</span></div><div class="dashboard-sales-meta">${inquiryTotal} 家在跟客户 · 待跟进 ${dueToday} 项 · A 类 ${tierCounts.A} 家</div></header>
+      <header class="dashboard-sales-head"><div><h2>客户阶段与市场概览</h2><span>按当前账号客户、跟进、报价和销售单据统计</span></div><div class="dashboard-sales-meta">${inquiryTotal} 家在跟客户 · 待跟进 ${dueToday} 家 · A 类 ${tierCounts.A} 家</div></header>
       <div class="kanban dashboard-pipeline">${pipelineHtml}</div>
       <div class="dashboard-insights">
         <section class="dashboard-insight-block"><div class="dashboard-insight-title"><h3>客户国家 / 地区</h3><span>TOP 5 · 已填写 ${knownCountryCount} 家</span></div><div class="dashboard-country-list">${countryHtml}</div></section>
@@ -370,11 +406,11 @@ function dashboardPage(ctx) {
     <div class="dashboard-workspace-top">
       <section class="dashboard-main-column">
         <div class="dashboard-panel dashboard-todos"><div class="dashboard-panel-head"><div><h2>随手记</h2><span>个人临时事项</span></div><form method="post" action="/dashboard/todo" class="dashboard-todo-add"><input name="text" maxlength="240" placeholder="记下一件待办…" aria-label="新增随手记"><button class="btn btn-sm btn-primary" title="添加"><i class="bi bi-plus-lg"></i></button></form></div><div class="dashboard-todo-list">${todoHtml}</div></section>
-        <div class="dashboard-panel"><div class="dashboard-panel-head"><div><h2>待跟进提醒</h2><span>逾期与今明两天 · ${upcoming.length} 项</span></div><a class="btn btn-sm btn-outline-secondary" href="/followups">全部跟进</a></div><div class="dashboard-follow-list">${followHtml}</div></div>
+        <div class="dashboard-panel"><div class="dashboard-panel-head"><div><h2>待跟进提醒</h2><span>逾期与今明两天 · ${upcoming.length} 位客户</span></div><a class="btn btn-sm btn-outline-secondary" href="/followups">全部跟进</a></div><div class="dashboard-follow-list">${followHtml}</div></div>
       </section>
       <section class="dashboard-side-column">
         <div class="dashboard-panel"><div class="dashboard-panel-head"><div><h2>异常客户提醒</h2><span>${alertCount} 项待核查</span></div><a class="btn btn-sm btn-outline-secondary" href="/customers">客户</a></div><div class="dashboard-alert-list">${anomHtml}</div></div>
-        <div class="dashboard-panel"><div class="dashboard-panel-head"><div><h2>AI 自动回复</h2><span>今日发送与处理摘要</span></div><a class="btn btn-sm btn-outline-secondary" href="/whatsapp/session">WhatsApp</a></div><div class="dashboard-ar-compact"><div><b>${ar.customers}</b><span>覆盖客户</span></div><div><b>${ar.messages}</b><span>发送消息</span></div><div><b>${ar.review + ar.holds + ar.errors}</b><span>转人工 / 异常</span></div></div><div class="dashboard-ar-status">${arEnabledBadge} ${arWorkerBadge}</div></div>
+        <div class="dashboard-panel"><div class="dashboard-panel-head"><div><h2>AI 自动回复</h2><span>今日发送与处理摘要</span></div><a class="btn btn-sm btn-outline-secondary" href="/whatsapp/session">WhatsApp</a></div><div class="dashboard-ar-compact"><div><b>${ar.customers}</b><span>覆盖客户</span></div><div><b>${ar.messages}</b><span>发送消息</span></div><div><b>${ar.review + ar.holds + ar.errors}</b><span>转人工 / 异常</span></div></div><div class="dashboard-ar-status">${arEnabledBadge} ${arWorkerBadge}</div>${panel}</div>
         <div class="dashboard-panel dashboard-products-panel"><div class="dashboard-panel-head"><div><h2>最近新增产品</h2><span>近 30 天</span></div><a class="btn btn-sm btn-outline-secondary" href="/products">产品</a></div><div class="dashboard-product-list">${recentProductsHtml}</div></div>
       </section>
     </div>
@@ -639,7 +675,7 @@ function aiCoachScript() {
     });
     if (!scriptsEl.children.length) scriptsEl.innerHTML = '<div class="text-muted small">（AI 没有返回话术，请重试）</div>';
     var when = String(data && data.created_at || '').slice(0, 16);
-    metaEl.textContent = '来源：' + (data && (data.provider || '') ? (data.provider === 'doubao' ? '豆包' : 'DeepSeek') : 'AI')
+    metaEl.textContent = '来源：' + (data && data.provider === 'deepseek' ? 'DeepSeek' : 'AI')
       + (data && data.model ? ' · ' + data.model : '')
       + (when ? ' · 生成于 ' + when : '')
       + (data && data.cached ? ' · 已用上次结果（点重新生成可更新）' : '')
@@ -944,17 +980,38 @@ function followupScript() {
         }
       }).catch(function () { alert('网络错误，请重试'); if (btn) btn.disabled = false; });
     });
-  }  document.addEventListener('click', function (e) {
-    var rows = document.querySelectorAll('.fu-recent');
-    var row = e.target.closest ? e.target.closest('.fu-reminder') : null;
-    function closeAll() { Array.prototype.forEach.call(rows, function (d) { d.style.display = 'none'; }); Array.prototype.forEach.call(document.querySelectorAll('.fu-caret'), function (i) { i.className = i.className.replace('bi-chevron-up', 'bi-chevron-down'); }); }
-    if (!row) { closeAll(); return; }
-    if (e.target.closest('button') || e.target.closest('a')) return;
-    var det = row.querySelector('.fu-recent'); if (!det) return;
-    var open = det.style.display !== 'none';
-    closeAll();
-    if (!open) { det.style.display = 'block'; var c = row.querySelector('.fu-caret'); if (c) c.className = c.className.replace('bi-chevron-down', 'bi-chevron-up'); }
+  }
+  function loadHistory(panel) {
+    if (panel.dataset.loading === '1') return;
+    panel.dataset.loading = '1';
+    var body = panel.querySelector('.fu-history-body');
+    body.setAttribute('aria-busy', 'true');
+    fetch('/api/customers/' + panel.dataset.customer + '/followups?current=' + panel.dataset.current, {
+      headers: { Accept: 'application/json' }, cache: 'no-store'
+    }).then(function (response) {
+      if (!response.ok || response.redirected) throw new Error('history');
+      return response.json();
+    }).then(function (data) {
+      if (!data.ok) throw new Error('history');
+      body.innerHTML = data.html;
+    }).catch(function () {
+      body.innerHTML = '<span class="text-warning">跟进记录加载失败</span> <button type="button" class="btn btn-sm btn-outline-secondary fu-retry">重试</button>';
+    }).finally(function () {
+      panel.dataset.loading = '';
+      body.removeAttribute('aria-busy');
+    });
+  }
+  document.addEventListener('show.bs.collapse', function (e) {
+    if (e.target.matches('.fu-history')) loadHistory(e.target);
   });
+  document.addEventListener('click', function (e) {
+    if (e.target.closest('.fu-retry')) return loadHistory(e.target.closest('.fu-history'));
+    var row = e.target.closest('[data-fu-card]');
+    if (!row || e.defaultPrevented || e.target.closest('button,a,form,input,select,textarea,img,.fu-history,.fu-task-actions')) return;
+    if (window.getSelection()?.toString()) return;
+    row.querySelector('.fu-history-toggle').click();
+  });
+
 })();
 <\/script>`;
 }
@@ -1070,7 +1127,7 @@ function customersPage(ctx) {
 // 根因：以前这里是写死的演示文本（样式 2/3 打版、针法/用纱、“更新于 09:54”、意向分恒为 85、
 // “11月21日跟进”），跟哪个客户、哪条跟进、哪张单据都没关系，所以跟实际永远对不上。
 // 现在每次打开客户详情都按该客户的最新跟进记录、单据、分层分数现算，不缓存、不写死。
-function buildCustomerAiSummary(c, acts, docs) {
+function buildCustomerAiSummary(c, acts, docs, deepStage=null) {
   const list = Array.isArray(acts) ? acts : [];
   const docList = Array.isArray(docs) ? docs : [];
   const today = dateAfter(0);
@@ -1089,6 +1146,7 @@ function buildCustomerAiSummary(c, acts, docs) {
   if (won) stage = '成交 / 履约阶段';
   else if (sampling) stage = '样品确认阶段';
   else if (quoted) stage = '报价阶段';
+  else if (deepStage?.started) stage = deepStage.stage;
   else if (String(c.status || '') === '意向客户' || list.length) stage = '跟进中';
   // 客户需求：取最近 3 条有内容的跟进（主题优先，没有主题用内容前 40 字）
   const needBits = list.filter(a => String(a.subject || '').trim() || String(a.content || '').trim()).slice(0, 3).map(a => {
@@ -1137,7 +1195,11 @@ function customerDetailPage(ctx) {
   if (!c) return notFoundPage(ctx, '客户不存在或无权访问');
   const isOwner = Number(c.user_id) === Number(ctx.user.id) && !Number(c.in_pool);
   const contacts = all('SELECT * FROM contacts WHERE customer_id=? ORDER BY is_primary DESC, id ASC', c.id);
-  const acts = all('SELECT * FROM activities WHERE customer_id=? AND user_id=? ORDER BY activity_date DESC, id DESC LIMIT 20', c.id, ctx.user.id);
+  const related = isOwner ? followupRules.contactIndex(ctx.user.id).get(c.id) : null;
+  const alias = related?.ids.find(id => id !== c.id);
+  const acts = all(`SELECT a.* FROM activities a WHERE a.user_id=? AND (a.customer_id=? OR
+    (a.customer_id=? AND EXISTS (SELECT 1 FROM wa_imports wi WHERE wi.activity_id=a.id AND wi.customer_id=a.customer_id)))
+    ORDER BY a.activity_date DESC, a.id DESC LIMIT 20`, ctx.user.id,c.id,alias || c.id);
   const docs = all('SELECT * FROM documents WHERE customer_id=? AND user_id=? ORDER BY id DESC', c.id, ctx.user.id);
   // WhatsApp 导入的记录：取已生成的要点摘要（按天）
   const waSummaries = {};
@@ -1151,10 +1213,16 @@ function customerDetailPage(ctx) {
   const customerAdMap = c.ad_source_id ? get('SELECT * FROM wa_ad_sources WHERE user_id=? AND source_id=?', customerAdUser, c.ad_source_id) : null;
   const customerAdUrl = /^https?:\/\//i.test(String(c.ad_source_url || '')) ? String(c.ad_source_url) : '';
   const customerAdName = String((customerAdMap && customerAdMap.display_name) || c.ad_title || c.ad_source_id || '');
-  const actHtml = acts.map(a => `
+  const chatInfo = related?.latest ? `<div class="mb-3">${waContactLink(related,c.id)}${related.ids.length > 1 ? ' · <a href="/customers/' + related.ids.find(id => id !== c.id) + '">查看同号档案</a>' : ''}</div>` : '';
+  const actHtml = acts.map(a => a.customer_id !== c.id
+    ? `<div class="list-item fu-timeline-item"><div class="flex-grow-1">
+        <a href="/customers/${a.customer_id}">同号档案 · ${esc(a.subject)}</a>
+        <div class="text-muted small">${esc(String(a.content || '').slice(0,160))}</div>
+      </div><small>${esc(String(a.activity_date || '').slice(0,16))}</small></div>`
+    : `
     <div class="list-item align-items-start fu-timeline-item ${!a.archived && a.next_follow_date && a.next_follow_date < dateAfter(0) ? 'is-overdue' : ''}">
       <div class="flex-grow-1">
-        <div class="fw-semibold"><span class="badge text-bg-light border me-1">${esc(a.type || '其他')}</span>${esc(a.subject || '')} ${priorityBadge(a.priority)}${a.archived ? ' <span class="badge text-bg-success">已完成</span>' : ''}</div>
+        <div class="fw-semibold"><span class="badge text-bg-light border me-1">${esc(a.type || '其他')}</span>${esc(a.subject || '')} ${priorityBadge(a.priority)}${a.archived ? (String(a.outcome||'').includes(followupRules.MERGED) ? ' <span class="badge text-bg-secondary">已归并</span>' : ' <span class="badge text-bg-success">已完成</span>') : ''}</div>
         ${a.type === 'WhatsApp'
           ? waRender.renderActivity(a, waSummaries[a.id])
             + (waSummaries[a.id] ? '' : `<form method="post" action="/whatsapp/activity/${a.id}/summary" class="d-inline"><button class="btn btn-sm btn-link p-0" style="font-size:14px">生成要点摘要</button></form>`)
@@ -1163,7 +1231,7 @@ function customerDetailPage(ctx) {
         ${imagesThumb(a.images)}
         ${a.next_follow_date ? `<div class="${a.archived ? 'text-muted' : (a.next_follow_date < dateAfter(0) ? 'text-danger' : 'text-warning')} small mt-1"><i class="bi bi-bell me-1"></i>下次跟进：${esc(a.next_follow_date)}${a.next_follow_notes ? ' — ' + esc(a.next_follow_notes) : ''}</div>` : ''}
       </div>
-      <div class="text-end text-muted small">${esc((a.activity_date || '').slice(0, 16))}<br>${esc(a.created_by || '')}${a.archived ? (a.completed_at ? '<br>完成于 ' + esc(String(a.completed_at).slice(0, 16)) : '') : `<br><button type="button" class="btn btn-sm btn-outline-success mt-1" data-id="${a.id}" data-name="${esc(c.company_name)}" data-type="${esc(a.type || '')}" data-contact="${esc(a.contact_person || '')}" data-priority="${esc(a.priority || '中')}" data-notes="${esc(a.next_follow_notes || '')}" data-next="${esc(a.next_follow_date || '')}" onclick="completeFu(this)"><i class="bi bi-check2-circle"></i> 完成</button>`}
+      <div class="text-end text-muted small">${esc((a.activity_date || '').slice(0, 16))}<br>${esc(a.created_by || '')}${a.archived ? (a.completed_at ? (String(a.outcome||'').includes(followupRules.MERGED) ? '<br>归并于 ' : '<br>完成于 ') + esc(String(a.completed_at).slice(0, 16)) : '') : `<br><button type="button" class="btn btn-sm btn-outline-success mt-1" data-id="${a.id}" data-name="${esc(c.company_name)}" data-type="${esc(a.type || '')}" data-contact="${esc(a.contact_person || '')}" data-priority="${esc(a.priority || '中')}" data-notes="${esc(a.next_follow_notes || '')}" data-next="${esc(a.next_follow_date || '')}" onclick="completeFu(this)"><i class="bi bi-check2-circle"></i> 完成</button>`}
       </div>
     </div>`).join('') || '<div class="text-muted small py-2">暂无跟进记录</div>';  const docHtml = docs.map(d => `
     <a class="list-item" href="/documents/${d.id}">
@@ -1184,7 +1252,15 @@ function customerDetailPage(ctx) {
       ${c.ad_first_seen_at ? '<div class="text-muted small">首次进入：' + esc(String(c.ad_first_seen_at).slice(0,16)) + '</div>' : ''}
       ${customerAdUrl ? '<a class="small" href="' + esc(customerAdUrl) + '" target="_blank" rel="noopener noreferrer">打开广告落地页</a>' : ''}
     </div>`;
-  const aiSum = buildCustomerAiSummary(c, acts, docs);
+  let deepStage=null;
+  if(related?.latest&&!Number(related.latest.is_group)){
+    try{
+      const messages=all('SELECT from_me,text,transcription FROM wa_messages WHERE account_id=(SELECT account_id FROM wa_chats WHERE id=?) AND chat_jid=(SELECT jid FROM wa_chats WHERE id=?) ORDER BY id DESC LIMIT 500',related.latest.id,related.latest.id).reverse();
+      const products=all("SELECT name,name_en,model,hs_code FROM products WHERE COALESCE(status,'在售')<>'下架' LIMIT 1000");
+      deepStage=require('../deepChat').analyze(messages,products);
+    }catch(e){}
+  }
+  const aiSum = buildCustomerAiSummary(c, acts, docs, deepStage);
   const content = `
     <header class="customer-profile-header">
       <div class="customer-profile-identity">
@@ -1269,7 +1345,7 @@ function customerDetailPage(ctx) {
       </div>
     </div>
     <div class="row g-3" id="customerTimeline">
-      <div class="col-12">${card({ title: '沟通时间线', actions: (isOwner ? `<a class="btn btn-sm btn-outline-primary" href="/customers/${c.id}/activities/new"><i class="bi bi-plus-lg me-1"></i>添加跟进</a>` : ''), body: actHtml })}</div>
+      <div class="col-12">${card({ title: '沟通时间线', actions: (isOwner ? `<a class="btn btn-sm btn-outline-primary" href="/customers/${c.id}/activities/new"><i class="bi bi-plus-lg me-1"></i>添加跟进</a>` : ''), body: chatInfo + actHtml })}</div>
     </div>
     <div class="row g-3 mt-1" id="customerDocuments">
       <div class="col-12">${card({ title: '相关单据', actions: isOwner ? `<a class="btn btn-sm btn-outline-secondary" href="/payments?customer_id=${c.id}">查看货款</a> <a class="btn btn-sm btn-outline-primary" href="/documents/new?customer_id=${c.id}">新建单据</a>` : '', body: docHtml })}</div>
@@ -1701,43 +1777,36 @@ function productsPage(ctx) {
     const o = Object.assign({ sort: sortParam, en: en, search: kw, category: catFilter || '', material: matFilter, status: statusFilter, positioning: posFilter }, overrides || {});
     return Object.entries(o).filter(([, v]) => v !== '' && v !== undefined && v !== null).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
   };
-  const baseQ = keepParams({});
   const allEn = all("SELECT name_en FROM products");
-  const counts = {};
+  const counts = Object.create(null);
   allEn.forEach(function (p) { const k = normEn(p) || "__none__"; counts[k] = (counts[k] || 0) + 1; });
   const grpNames = Object.keys(counts).sort(function (a, b) {
     if (a === "__none__") return 1;
     if (b === "__none__") return -1;
     return a.toLowerCase() < b.toLowerCase() ? -1 : 1;
   });
-  const chipsHtml = "<div class=\"d-flex flex-wrap gap-1 mb-2\">" + ["", ...grpNames].map(function (k) {
-    const label = k === "" ? "全部" : (k === "__none__" ? "（未填英文品名）" : k);
-    const cnt = k === "" ? allEn.length : counts[k];
-    const active = (k === "" && en === "") || (k !== "" && en === k);
-    const q = keepParams({ en: k });
-    const url = "/products" + (q ? "?" + q : "");
-    return "<a class=\"btn btn-sm " + (active ? "btn-primary" : "btn-outline-secondary") + "\" href=\"" + url + "\">" + esc(label) + " (" + cnt + ")</a>";
-  }).join(" ") + "</div>";
   const PAGE_SIZE = 15;
   const totalCount = rows.length;
   const curPage = Math.max(1, parseInt(ctx.query.page || "1", 10) || 1);
   const pageCount = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
   const safePage = Math.min(curPage, pageCount);
   rows = rows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
-  const sortBarHtml = "<div class=\"d-flex gap-1 flex-wrap mb-2\">" + [["", "默认(按英文品名)"], ["stock_desc", "库存：高 → 低"], ["stock_asc", "库存：低 → 高"], ["low", "缺货优先"]].map(function (o) {
-    const active = sortParam === o[0];
-    const q = keepParams({ sort: o[0] });
-    const url = "/products" + (q ? "?" + q : "");
-    return "<a class=\"btn btn-sm " + (active ? "btn-primary" : "btn-outline-secondary") + "\" href=\"" + url + "\">" + o[1] + "</a>";
-  }).join(" ") + "</div>";
-  const pagination = pageCount > 1 ? "<nav><ul class=\"pagination pagination-sm\">" + (function () {
-    let h = "";
-    for (let i = 1; i <= pageCount; i++) {
-      h += "<li class=\"page-item " + (i === safePage ? "active" : "") + "\"><a class=\"page-link\" href=\"/products?page=" + i + (baseQ ? "&" + baseQ : "") + "\">" + i + "</a></li>";
-    }
-    return h;
-  })() + "</ul></nav>" : "";
-  const pageOptions = Array.from({ length: pageCount }, (_, i) => '<option value="' + (i + 1) + '"' + ((i + 1) === safePage ? ' selected' : '') + '>' + (i + 1) + '</option>').join('');
+  const pick = (name, label, value, options, auto = false) => `
+    <select name="${name}" aria-label="${label}" class="form-select"${auto ? ' onchange="this.form.requestSubmit()"' : ''}>
+      ${options.map(([k, text]) => `<option value="${esc(k)}"${value === k ? ' selected' : ''}>${esc(text)}</option>`).join('')}
+    </select>`;
+  const enOptions = [['', '全部英文品名'], ...grpNames.map(k => [k, `${k === '__none__' ? '未填英文品名' : k} (${counts[k]})`])];
+  const sorts = [['', '品名 A–Z'], ['stock_desc', '库存从高到低'], ['stock_asc', '库存从低到高'], ['low', '缺货优先']];
+  const extraCount = [catFilter, matFilter, statusFilter, posFilter].filter(Boolean).length;
+  const hasFilters = Boolean(extraCount || kw || en);
+  const pageLink = (n, label, icon) => n < 1 || n > pageCount ? `<button disabled aria-label="${label}" class="btn btn-sm"><i class="bi bi-${icon}"></i></button>`
+    : `<a class="btn btn-sm" aria-label="${label}" href="/products?${esc(keepParams({ page: n }))}"><i class="bi bi-${icon}"></i></a>`;
+  const pager = pageCount > 1 ? `<nav class="pc-pager" aria-label="产品翻页">
+    ${pageLink(safePage - 1, '上一页', 'chevron-left')}
+    <select class="form-select form-select-sm" aria-label="跳转到页" onchange="location.href=this.value">
+      ${Array.from({ length: pageCount }, (_, i) => `<option value="/products?${esc(keepParams({ page: i + 1 }))}"${i + 1 === safePage ? ' selected' : ''}>${i + 1} / ${pageCount}</option>`).join('')}
+    </select>${pageLink(safePage + 1, '下一页', 'chevron-right')}
+  </nav>` : '';
   const backTarget = '/products' + (ctx.url.search || '');
   // 本页产品已绑定的知识库文章（与详情页“关联知识条目”页签同一口径：product_id 指向该产品的所有文章）
   const linkedArticles = {};
@@ -1747,84 +1816,104 @@ function productsPage(ctx) {
       (linkedArticles[a.product_id] = linkedArticles[a.product_id] || []).push(a);
     });
   }
-  const kbCellHtml = (p) => {
-    const arts = linkedArticles[p.id] || [];
-    if (!arts.length) return `<span class="text-muted">未绑定</span><br><a class="btn btn-sm btn-outline-primary mt-1" href="/products/${p.id}?tab=articles">去绑定</a>`;
-    const shown = arts.slice(0, 2).map(a => `<a href="/knowledge?article=${a.id}">${esc(a.title)}</a>`).join('<br>');
-    return `<span class="badge text-bg-primary">${arts.length} 篇</span><div class="small mt-1">${shown}${arts.length > 2 ? `<br><span class="text-muted">等 ${arts.length} 篇</span>` : ''}</div><a class="btn btn-sm btn-outline-secondary mt-1" href="/products/${p.id}?tab=articles">管理绑定</a>`;
-  };
-  const rowsHtml = rows.map(p => `<tr>
-    <td><div class="d-flex align-items-center gap-2">
-      <div style="width:48px;height:48px;flex:0 0 48px;border-radius:8px;overflow:hidden;background:#f1f4f8;border:1px solid #e7ecf2;display:flex;align-items:center;justify-content:center">
-        ${p.image ? `<img src="${esc(p.image)}" style="width:100%;height:100%;object-fit:cover" alt="">` : '<i class="bi bi-image text-secondary" style="font-size:19px"></i>'}
+  const priceFormat = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  const rowsHtml = rows.map(p => {
+    const url = '/products/' + p.id;
+    const articles = linkedArticles[p.id] || [];
+    const secondary = [p.model && p.model !== p.name && p.model, p.color, catName[p.category_id], p.positioning].filter(Boolean);
+    const stock = Number(p.stock) || 0;
+    const stockLabel = stock <= 0 ? '缺货' : stock <= Number(p.stock_alert) ? '库存偏低' : '正常';
+    const currency = esc(p.currency || 'USD');
+    const unit = esc(p.unit || 'PCS');
+    return `<article class="product-list-item">
+      <div class="pc-grid">
+        <a class="pc-product" href="${url}">
+          <span class="pc-thumb">${p.image ? `<img src="${esc(p.image)}" alt="" data-title="${esc(p.name)}" loading="lazy">` : '<i class="bi bi-image"></i>'}</span>
+          <span><strong>${esc(p.name)}</strong>${p.status && p.status !== '在售' ? ` <small class="pc-warning">${esc(p.status)}</small>` : ''}
+            ${secondary.length ? `<small class="d-block">${esc(secondary.join(' · '))}</small>` : ''}
+          </span>
+        </a>
+        <span class="pc-english">${esc(p.name_en || '—')}</span>
+        <span class="pc-stock"><span class="pc-mobile">库存 </span>${numFmt(stock)} <small>${unit}</small>
+          <small class="pc-state ${stock > 0 ? stockLabel === '正常' ? 'pc-good' : 'pc-warning' : ''}">${stockLabel}</small></span>
+        <span class="pc-cost"><span class="pc-mobile">进货价 </span><small>${currency}</small> ${priceFormat.format(Number(p.cost_price) || 0)}</span>
+        <div class="pc-actions">
+          <a href="${url}/edit?back=${encodeURIComponent(backTarget)}">编辑</a>
+          <button type="button" class="btn btn-sm" data-bs-toggle="collapse" data-bs-target="#ops-${p.id}" aria-expanded="false" aria-controls="ops-${p.id}" aria-label="${esc(p.name)} 的更多操作">更多 <i class="bi bi-chevron-down"></i></button>
+        </div>
       </div>
-      <div><div class="fw-semibold"><a class="text-decoration-none" href="/products/${p.id}">${esc(p.name)}</a>${p.status && p.status !== '在售' ? ` <span class="badge ${p.status === '停产' ? 'text-bg-danger' : 'text-bg-secondary'}">${esc(p.status)}</span>` : ''}</div>${p.name_en ? `<div class="text-muted small">${esc(p.name_en)}</div>` : ''}</div>
-    </div></td>
-    <td>${esc(p.model || '-')}</td>
-    <td>${esc(catName[p.category_id] || '未分类')}</td>
-    <td class="text-center">${p.positioning ? `<span class="badge ${p.positioning === '高端款' ? 'text-bg-primary' : 'text-bg-success'}">${esc(p.positioning)}</span>` : '<span class="text-muted">未分类</span>'}</td>
-    <td class="text-center">${esc(p.color || '-')}</td>
-    <td class="text-center">${esc(p.unit || 'PCS')}</td>
-    <td class="text-center">${Number(p.moq) ? numFmt(p.moq) + ' ' + esc(p.moq_unit || 'PCS') : '-'}</td>
-    <td class="text-center">${Number(p.lead_time_days) ? Number(p.lead_time_days) + ' 天' : '-'}</td>
-    <td>${kbCellHtml(p)}</td>
-    <td class="text-end">
-      <div class="fw-bold">${numFmt(p.stock)} ${esc(p.unit || '')}</div>
-      ${p.stock <= 0 ? '<span class="badge text-bg-danger">缺货</span>' : (p.stock <= (p.stock_alert || 0) ? '<span class="badge text-bg-warning">库存偏低</span>' : '<span class="badge text-bg-success">正常</span>')}
-      <form method="post" action="/products/${p.id}/stock" class="d-flex gap-1 mt-1" title="正数=入库，负数=出库">
-        <input type="number" name="delta" step="any" value="0" class="form-control form-control-sm" style="width:76px">
-        <button class="btn btn-sm btn-outline-success" style="white-space:nowrap">入库</button>
-      </form>
-      <div class="text-muted small mt-1">预警：${numFmt(p.stock_alert)}</div>
-    </td>
-    <td class="text-end" style="min-width:145px">
-      <form method="post" action="/products/${p.id}/cost" class="d-flex gap-1 justify-content-end align-items-center">
-        <input type="hidden" name="back" value="${esc(backTarget)}">
-        <input type="number" name="cost_price" value="${Number(p.cost_price) || 0}" min="0" step="0.001" class="form-control form-control-sm" style="width:86px" aria-label="进货价">
-        <button class="btn btn-sm btn-outline-success" title="保存进货价"><i class="bi bi-check2"></i></button>
-      </form>
-      <div class="text-muted small mt-1">${esc(p.currency || 'USD')}</div>
-    </td>
-    <td class="text-end">
-      <a class="btn btn-sm btn-outline-primary" href="/stock/product/${p.id}/buyers">客户采购</a> <a class="btn btn-sm btn-outline-primary" href="/quotes?product_id=${p.id}"><i class="bi bi-clock-history"></i> 历史报价</a> <a class="btn btn-sm btn-outline-primary" href="/products/${p.id}/edit?back=${encodeURIComponent(backTarget)}">编辑</a>
-        <form class="d-inline" method="post" action="/products/${p.id}/copy"><input type="hidden" name="back" value="${esc(backTarget)}"><button class="btn btn-sm btn-outline-secondary" title="复制为新产品"><i class="bi bi-files"></i></button></form>
-      <form class="d-inline" method="post" action="/products/${p.id}/delete" onsubmit="return confirm('确认删除该产品？')"><button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button></form>
-    </td></tr>`).join('') || emptyRow(12, '没有产品，先去新建吧');
-  const content = `
-    ${pageHead('产品信息', '产品资料库（图片/货号/单价/进货价等），库存与流水请在「库存管理」查看', `<a class="btn btn-primary" href="/products/new"><i class="bi bi-plus-lg"></i> 新建产品</a>`)}
-    ${card({ title: 'Excel 批量导入', body: `<div class="d-flex gap-2 flex-wrap align-items-center">
-      <a class="btn btn-outline-success btn-sm" href="/api/products/template.xlsx"><i class="bi bi-file-earmark-excel"></i> 下载导入模板</a>
-      <form method="post" action="/products/import" enctype="multipart/form-data" class="d-inline">
-        <label class="btn btn-outline-success btn-sm mb-0" for="prodImportFile"><i class="bi bi-upload"></i> 选择 Excel 导入</label>
-        <input type="file" name="file" id="prodImportFile" accept=".xlsx,.xls" style="display:none">
-      </form>
-      <span class="text-muted small">按模板导入：相同货号自动更新、没有的自动新建；最后一列「图片」可插入图片或填图片路径。</span>
+      <div class="collapse" id="ops-${p.id}">
+        <div class="pc-panel">
+          <div class="pc-forms">
+            <form method="post" action="${url}/stock">
+              <label for="delta-${p.id}">库存调整 <small>正数入库，负数出库</small></label>
+              <input id="delta-${p.id}" type="number" name="delta" step="any" required placeholder="数量" class="form-control">
+              <button class="btn btn-outline-secondary">确认调整</button>
+            </form>
+            <form method="post" action="${url}/cost">
+              <input type="hidden" name="back" value="${esc(backTarget)}">
+              <label for="cost-${p.id}">进货价 <small>${currency}</small></label>
+              <input id="cost-${p.id}" type="number" name="cost_price" value="${Number(p.cost_price) || 0}" min="0" step="0.001" required class="form-control">
+              <button class="btn btn-outline-secondary">保存价格</button>
+            </form>
+          </div>
+          <small>库存预警 ${numFmt(p.stock_alert)} ${unit}${Number(p.moq) ? `　起订量 ${numFmt(p.moq)} ${esc(p.moq_unit || 'PCS')}` : ''}${Number(p.lead_time_days) ? `　交期 ${Number(p.lead_time_days)} 天` : ''}</small>
+          <div class="pc-links">
+            <a href="/stock/product/${p.id}/buyers">客户采购</a>
+            <a href="/quotes?product_id=${p.id}">历史报价</a>
+            <a href="${url}?tab=articles">${articles.length ? `管理知识库（${articles.length}）` : '绑定知识库'}</a>
+            <form method="post" action="${url}/copy"><input type="hidden" name="back" value="${esc(backTarget)}"><button>复制产品</button></form>
+            <form method="post" action="${url}/delete" onsubmit="return confirm('确认删除该产品？')"><button class="pc-delete">删除产品</button></form>
+          </div>
+          ${articles.slice(0, 2).map(a => `<a class="d-block" href="/knowledge?article=${a.id}"><i class="bi bi-journal-text"></i> ${esc(a.title)}</a>`).join('')}
+        </div>
+      </div>
+    </article>`;
+  }).join('');
+  const content = `<div class="product-catalog">
+    <div class="pc-head">
+      <h1>产品信息 <small>${hasFilters ? '筛选结果 ' : ''}${totalCount} 个产品</small></h1>
+      <div class="pc-buttons">
+        <button class="btn btn-outline-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#pc-import" aria-controls="pc-import" aria-expanded="false"><i class="bi bi-upload"></i> Excel 导入</button>
+        <a class="btn btn-primary" href="/products/new"><i class="bi bi-plus-lg"></i> 新建产品</a>
+      </div>
     </div>
-    <script>
-      document.getElementById('prodImportFile').addEventListener('change', function () {
-        if (this.files && this.files[0]) this.form.submit();
-      });
-    </script>` })}
-    ${card({ body: `
-      ${chipsHtml}
-      ${sortBarHtml}
-      <form class="row g-2 mb-3 align-items-center" method="get">
-        <input type="hidden" name="en" value="${esc(en)}"><input type="hidden" name="sort" value="${esc(sortParam)}">
-        <div class="col-md-4"><input class="form-control" name="search" value="${esc(kw)}" placeholder="搜索品名 / 型号 / 颜色"></div>
-        <div class="col-md-2"><div class="d-flex gap-1"><select class="form-select" name="category" aria-label="按分类筛选"><option value="">全部分类</option>${categories.map(c => `<option value="${c.id}" ${catFilter === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>${addCategoryBtnHtml}</div></div>
-        <div class="col-md-2"><select class="form-select" name="material" aria-label="按材质筛选"><option value="">全部材质</option>${materials.map(m => `<option ${matFilter === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></div>
-        <div class="col-md-2"><select class="form-select" name="status" aria-label="按状态筛选"><option value="">全部状态</option>${['在售', '下架', '停产'].map(s => `<option ${statusFilter === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
-        <div class="col-md-2"><select class="form-select" name="positioning" aria-label="按定位筛选"><option value="">全部定位</option>${['高端款', '高流通款'].map(s => `<option ${posFilter === s ? 'selected' : ''}>${s}</option>`).join('')}<option value="__none__" ${posFilter === '__none__' ? 'selected' : ''}>未分类</option></select></div>
-        <div class="col-auto"><button class="btn btn-outline-primary"><i class="bi bi-search"></i> 搜索</button></div>
-        <div class="col-auto"><a class="btn btn-outline-secondary" href="/products">重置</a></div>
-        <div class="col-auto d-flex align-items-center gap-1"><span class="text-muted small">页码</span><select class="form-select form-select-sm" name="page" onchange="this.form.submit()" style="width:82px">${pageOptions}</select><span class="text-muted small">/ ${pageCount} 页</span></div>
+    <div class="collapse" id="pc-import">
+      <div class="pc-import-body">
+        <p>相同货号会更新，其他货号会新建。模板最后一列可插入图片或填写图片路径。</p>
+        <a href="/api/products/template.xlsx"><i class="bi bi-file-earmark-excel"></i> 下载导入模板</a>
+        <form method="post" action="/products/import" enctype="multipart/form-data">
+          <input class="form-control" type="file" name="file" aria-label="选择 Excel 文件" accept=".xlsx,.xls" required>
+          <button class="btn btn-outline-secondary">确认导入</button>
+        </form>
+      </div>
+    </div>
+    <div class="pc-sheet">
+      <form class="pc-filters" action="/products" method="get" role="search" aria-label="产品筛选">
+        <div class="pc-toolbar">
+          <div class="pc-search"><i class="bi bi-search"></i><input type="search" class="form-control" name="search" value="${esc(kw)}" aria-label="搜索品名、型号或颜色" placeholder="搜索品名、型号或颜色"></div>
+          ${pick('en', '英文品名', en, enOptions, true)}
+          ${pick('sort', '排序', sortParam, sorts, true)}
+          <button class="btn btn-outline-secondary pc-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#pc-extra" aria-controls="pc-extra" aria-expanded="${!!extraCount}"><i class="bi bi-sliders"></i> 更多筛选${extraCount ? ' (' + extraCount + ')' : ''}</button>
+          <button class="btn btn-outline-primary pc-submit">搜索</button>
+          <a class="pc-reset" href="/products">重置</a>
+        </div>
+        <div id="pc-extra" class="collapse${extraCount ? ' show' : ''}">
+          <div class="pc-extra-fields">
+            ${pick('category', '分类', catFilter, [['', '全部分类'], ...categories.map(c => [c.id, c.name])])}
+            ${pick('material', '材质', matFilter, [['', '全部材质'], ...materials.map(m => [m, m])])}
+            ${pick('status', '状态', statusFilter, [['', '全部状态'], ...['在售', '下架', '停产'].map(k => [k, k])])}
+            ${pick('positioning', '定位', posFilter, [['', '全部定位'], ['高端款', '高端款'], ['高流通款', '高流通款'], ['__none__', '未分类']])}
+            ${addCategoryBtnHtml}
+          </div>
+        </div>
       </form>
-      <div class="table-responsive"><table class="table table-hover align-middle">
-        <thead><tr><th>产品名称</th><th>规格型号</th><th>分类</th><th class="text-center">定位</th><th class="text-center">颜色</th><th class="text-center">单位</th><th class="text-center">MOQ</th><th class="text-center">交期</th><th>知识库资料</th><th class="text-end">库存</th><th class="text-end">进货价</th><th class="text-end">操作</th></tr></thead>
-        <tbody>${rowsHtml}</tbody></table></div>
-      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-2"><span class="text-muted small">共 ${totalCount} 个产品 · 每页 15 · 第 ${safePage}/${pageCount} 页</span>${pagination}</div>
-      ${addCategoryModalHtml(categories, backTarget)}` })}`;
-  return page({ title: '产品信息', active: 'products', user: ctx.user, content, flash: ctx.flash() });
+      ${rowsHtml ? `<div class="pc-grid pc-columns"><span>产品名称</span><span>英文品名</span><span>库存</span><span>进货价</span><span>操作</span></div>
+        ${rowsHtml}<footer class="pc-foot"><span>第 ${(safePage - 1) * PAGE_SIZE + 1}–${Math.min(totalCount, safePage * PAGE_SIZE)} 个，共 ${totalCount} 个</span>${pager}</footer>`
+        : `<div class="pc-empty">${hasFilters ? '没有符合条件的产品　<a href="/products">清空筛选</a>' : '还没有产品　<a href="/products/new">新建产品</a>'}</div>`}
+    </div>
+  </div>${addCategoryModalHtml(categories, backTarget)}`;
+  return page({ title: '产品信息', productCatalog: true, active: 'products', user: ctx.user, content, flash: ctx.flash() });
 }
 
 function productFormPage(ctx) {
@@ -2010,34 +2099,40 @@ function productDetailPage(ctx) {
   const tab = ['info', 'attachments', 'articles', 'suppliers', 'quotes'].includes(String(ctx.query.tab || '')) ? String(ctx.query.tab) : 'info';
   const tabs = [['info', '资料'], ['attachments', '附件'], ['articles', '关联知识条目'], ['suppliers', '供应商报价'], ['quotes', '历史报价']];
   const tabUrl = t => '/products/' + p.id + (t === 'info' ? '' : '?tab=' + t);
-  const tabsHtml = `<div class="d-flex gap-1 flex-wrap mb-3">${tabs.map(([k, label]) => `<a class="btn btn-sm ${tab === k ? 'btn-primary' : 'btn-outline-secondary'}" href="${tabUrl(k)}">${label}</a>`).join('')}</div>`;
-  const statusBadge = p.status === '停产' ? 'text-bg-danger' : (p.status === '下架' ? 'text-bg-secondary' : 'text-bg-success');
+  const tabsHtml = `<nav class="pc-tabs" aria-label="产品详情">${tabs.map(([k, label]) => `<a ${tab === k ? 'aria-current="page"' : ''} href="${tabUrl(k)}">${label}</a>`).join('')}</nav>`;
   let tabHtml = '';
   if (tab === 'info') {
     let specs = {};
     try { specs = JSON.parse(p.specs || '{}') || {}; } catch (e) { specs = {}; }
-    const specRows = Object.entries(specs).map(([k, v]) => `<tr><th style="width:160px">${esc(k)}</th><td>${esc(v)}</td></tr>`).join('');
-    const infoRows = [
-      ['分类', p.category_name || '未分类'], ['品名', p.name], ['英文品名', p.name_en || '-'], ['规格型号', p.model || '-'],
-      ['材质', p.material || '-'], ['表面处理', p.finish || '-'], ['颜色', p.color || '-'], ['单位', p.unit || 'PCS'],
-      ['参考单价', (p.currency || 'USD') + ' ' + numFmt(p.price)], ['进货价', (p.currency || 'USD') + ' ' + numFmt(p.cost_price)],
-      ['MOQ', Number(p.moq) ? numFmt(p.moq) + ' ' + (p.moq_unit || 'PCS') : '-'], ['大货交期', Number(p.lead_time_days) ? Number(p.lead_time_days) + ' 天' : '-'],
-      ['打样交期', Number(p.sample_lead_time_days) ? Number(p.sample_lead_time_days) + ' 天' : '-'],
-      ['状态', `<span class="badge ${statusBadge}">${esc(p.status || '在售')}</span>`],
-      ['库存', numFmt(p.stock) + ' ' + (p.unit || '') + '（预警 ' + numFmt(p.stock_alert) + '）'],
-      ['箱数 / 装箱数', (Number(p.pcs_per_ctn) || Number(p.ctn_count)) ? numFmt(p.pcs_per_ctn) + ' / ' + numFmt(p.ctn_count) : '-'],
-      ['单件体积 / 重量', (Number(p.volume) || Number(p.weight)) ? numFmt(p.volume) + ' m³ / ' + numFmt(p.weight) + ' kg' : '-'],
-      ['产地', p.origin || '-'], ['HS 编码', p.hs_code || '-'],
-    ];
-    tabHtml = `<div class="row g-3">
-      <div class="col-xl-3">${card({ title: '产品图片', body: `
-        ${p.image ? `<img src="${esc(p.image)}" alt="" style="width:100%;border-radius:10px;border:1px solid #dee2e6">` : '<div class="text-muted small">暂无图片，可在编辑页上传</div>'}
-        <div class="mt-3 d-grid gap-2"><a class="btn btn-outline-primary btn-sm" href="/products/${p.id}/edit">编辑产品</a><a class="btn btn-outline-secondary btn-sm" href="/stock/product/${p.id}/buyers">客户采购</a></div>` })}</div>
-      <div class="col-xl-9">
-        ${card({ title: '基本资料', body: `<div class="table-responsive"><table class="table table-sm align-middle mb-0"><tbody>${infoRows.map(([k, v]) => `<tr><th style="width:160px">${k}</th><td>${v}</td></tr>`).join('')}</tbody></table></div>` })}
-        ${specRows ? card({ title: '类别专属参数', body: `<div class="table-responsive"><table class="table table-sm align-middle mb-0"><tbody>${specRows}</tbody></table></div>` }) : ''}
-        ${p.description ? card({ title: '产品描述', body: `<div style="white-space:pre-wrap">${esc(p.description)}</div>` }) : ''}
-        ${p.notes ? card({ title: '内部备注', body: `<div class="small text-muted" style="white-space:pre-wrap">${esc(p.notes)}</div>` }) : ''}
+    const group = (title, items) => `<section class="pc-group"><h2>${title}</h2><dl>
+      ${items.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${value == null || value === '' ? '<small>—</small>' : esc(String(value))}</dd></div>`).join('')}
+    </dl></section>`;
+    const measure = (value, unit) => Number(value) ? numFmt(value) + ' ' + unit : '';
+    const currency = p.currency || 'USD';
+    const unit = p.unit || 'PCS';
+    tabHtml = `<div class="pc-sheet pc-detail">
+      <aside>
+        ${p.image ? `<img src="${esc(p.image)}" alt="${esc(p.name)}">` : '<p>暂无产品图片</p>'}
+        <a class="btn btn-outline-secondary" href="/stock/product/${p.id}/buyers">客户采购</a>
+      </aside>
+      <div>
+        ${group('基本规格', [
+          ['规格型号', p.model], ['销售状态', p.status || '在售'], ['分类', p.category_name], ['定位', p.positioning],
+          ['材质', p.material], ['表面处理', p.finish], ['颜色', p.color], ['单位', unit],
+        ])}
+        ${Object.keys(specs).length ? group('类别专属参数', Object.entries(specs)) : ''}
+        ${group('价格与交付', [
+          ['参考单价', currency + ' ' + numFmt(p.price)], ['进货价', currency + ' ' + numFmt(p.cost_price)],
+          ['起订量', measure(p.moq, p.moq_unit || 'PCS')], ['大货交期', measure(p.lead_time_days, '天')],
+          ['打样交期', measure(p.sample_lead_time_days, '天')], ['产地', p.origin],
+        ])}
+        ${group('库存与装箱', [
+          ['当前库存', numFmt(p.stock) + ' ' + unit], ['库存预警', numFmt(p.stock_alert) + ' ' + unit],
+          ['箱数', measure(p.pcs_per_ctn, '箱')], ['装箱数', measure(p.ctn_count, unit)],
+          ['单件体积', measure(p.volume, 'm³')], ['单件重量', measure(p.weight, 'kg')], ['HS 编码', p.hs_code],
+        ])}
+        ${[['产品描述', p.description], ['内部备注', p.notes]].filter(([, text]) => text).map(([title, text]) =>
+          `<section class="pc-group"><h2>${title}</h2><p>${esc(text)}</p></section>`).join('')}
       </div>
     </div>`;
   } else if (tab === 'attachments') {
@@ -2072,11 +2167,16 @@ function productDetailPage(ctx) {
     const qRows = qs.map(q => `<tr><td>${esc(q.quote_no || '-')}</td><td>${esc(q.company_name || '-')}</td><td class="text-end">${numFmt(q.quantity)} ${esc(q.unit || '')}</td><td class="text-end">${esc(q.currency || 'USD')} ${numFmt(q.unit_price)}</td><td class="text-end">${esc(q.currency || 'USD')} ${numFmt(q.amount)}</td><td>${esc(q.status || '-')}</td><td class="text-muted small">${esc(String(q.quote_date || '').slice(0, 10))}</td></tr>`).join('') || emptyRow(7, '还没有该产品的历史报价');
     tabHtml = card({ title: '历史报价', body: `<div class="table-responsive"><table class="table table-hover align-middle"><thead><tr><th>报价单号</th><th>客户</th><th class="text-end">数量</th><th class="text-end">单价</th><th class="text-end">金额</th><th>状态</th><th>日期</th></tr></thead><tbody>${qRows}</tbody></table></div>` });
   }
-  const content = `
-    ${pageHead(p.name, `${p.name_en ? esc(p.name_en) + ' · ' : ''}${esc(p.category_name || '未分类')} · 货号 ${esc(p.model || '-')}`, `<a class="btn btn-outline-secondary" href="/products">返回产品列表</a> <a class="btn btn-primary" href="/products/${p.id}/edit">编辑产品</a>`)}
+  const content = `<div class="product-catalog">
+    <div class="pc-head">
+      <div><h1>${esc(p.name)}</h1>${p.name_en ? `<small>${esc(p.name_en)}</small>` : ''}</div>
+      <div class="pc-buttons"><a class="btn btn-outline-secondary" href="/products"><i class="bi bi-arrow-left"></i> 产品列表</a>
+        <a class="btn btn-primary" href="/products/${p.id}/edit">编辑产品</a></div>
+    </div>
     ${tabsHtml}
-    ${tabHtml}`;
-  return page({ title: p.name, active: 'products', user: ctx.user, content, flash: ctx.flash() });
+    ${tabHtml}
+  </div>`;
+  return page({ title: p.name, productCatalog: true, active: 'products', user: ctx.user, content, flash: ctx.flash() });
 }
 
 // ================= 公共 =================
@@ -2412,7 +2512,90 @@ function miniStat(label, value) {
 }
 
 // ================= 跟进（集中看板） =================
+function waContactLink(group,customerId) {
+  const latest = group?.latest;
+  if (!latest) return '';
+  const extra = [latest.customer_id !== customerId ? '同号档案' : '', !latest.sync_followup ? '聊天正文同步已关' : ''].filter(Boolean);
+  return `<a href="/whatsapp/session?chat=${latest.id}" class="small text-decoration-none"><i class="bi bi-whatsapp me-1"></i>最近聊天 ${esc(latest.latest.slice(0,16))}${extra.length ? ' · '+extra.join(' · ') : ''}</a>`;
+}
+
+// 自动同步的聊天和纯领取事件是历史，追加了提醒日期后仍可作为任务。
+const fuActionable = `(COALESCE(a.next_follow_date,'')<>'' OR (
+  NOT EXISTS (SELECT 1 FROM wa_imports wi WHERE wi.activity_id=a.id AND wi.customer_id=a.customer_id)
+  AND NOT (COALESCE(a.type,'')='其他' AND COALESCE(a.subject,'')='从公共客户池领取客户'
+    AND COALESCE(a.content,'')='' AND COALESCE(a.next_follow_notes,'')='' AND COALESCE(a.outcome,'')='')
+))`;
+const fuVisible = 'a.user_id=? AND (c.user_id=a.user_id OR COALESCE(c.in_pool,0)=1)';
+const fuTime = "COALESCE(NULLIF(a.activity_date,''),a.created_at,'')";
+const fuOrder = `(COALESCE(a.next_follow_date,'')=''), a.next_follow_date ASC,
+  CASE a.priority WHEN '高' THEN 0 WHEN '中' THEN 1 ELSE 2 END, ${fuTime} DESC, a.id DESC`;
+
+function fuToggle(a) {
+  const id = 'fu-history-' + a.customer_id;
+  return `<button type="button" class="fu-history-toggle collapsed" data-bs-toggle="collapse"
+    data-bs-target="#${id}" aria-controls="${id}" aria-expanded="false">
+    <i class="bi bi-clock-history" aria-hidden="true"></i>跟进记录 <b>${a.history_count}</b>
+    <i class="bi bi-chevron-down" aria-hidden="true"></i></button>`;
+}
+
+function fuPanel(a) {
+  return `<div class="collapse fu-history" id="fu-history-${a.customer_id}" data-customer="${a.customer_id}" data-current="${a.id}">
+    <div class="fu-history-body" aria-live="polite"><div class="text-muted small">正在加载跟进记录…</div></div>
+  </div>`;
+}
+
+function fuActions(a, canComplete) {
+  return `${canComplete ? `<button type="button" class="btn btn-sm btn-primary" data-id="${a.id}" data-name="${esc(a.company_name)}" data-type="${esc(a.type || '')}" data-contact="${esc(a.contact_person || '')}" data-priority="${esc(a.priority || '中')}" data-notes="${esc(a.next_follow_notes || '')}" data-next="${esc(a.next_follow_date || '')}" onclick="completeFu(this)"><i class="bi bi-check2-circle me-1"></i>完成</button>` : ''}
+    <a class="btn btn-sm btn-outline-secondary" href="/activities/${a.id}/edit?return_to=/followups" aria-label="编辑这条跟进"><i class="bi bi-pencil"></i></a>
+    <form method="post" action="/activities/${a.id}/delete" onsubmit="return confirm('确认删除该跟进记录？')"><input type="hidden" name="return_to" value="/followups"><button class="btn btn-sm btn-outline-danger" aria-label="删除这条跟进"><i class="bi bi-trash"></i></button></form>
+    ${canComplete ? `<div class="fu-snooze"><span>顺延</span>
+      ${[[1, '明天'], [3, '3天后'], [7, '下周']].map(([days, label]) => `<form method="post" action="/api/activities/${a.id}/reschedule"><input type="hidden" name="days" value="${days}"><button class="btn btn-sm btn-outline-secondary">${label}</button></form>`).join('')}
+    </div>` : ''}`;
+}
+
+// 点击后按登录账号和客户取完整记录，不沿用列表筛选或条数限制。
+function followupHistory(ctx) {
+  const id = Number(ctx.params.id);
+  const current = Number(ctx.query.current);
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  const customer = get('SELECT id FROM customers WHERE id=? AND (user_id=? OR COALESCE(in_pool,0)=1)', id, ctx.user.id);
+  if (!customer) return null;
+  const records = all(`SELECT a.*, c.company_name, ${fuActionable} actionable, ${fuTime} record_time,
+    (SELECT summary FROM wa_imports wi WHERE wi.customer_id=a.customer_id AND wi.activity_id=a.id AND summary<>'' LIMIT 1) summary
+    FROM activities a JOIN customers c ON c.id=a.customer_id WHERE ${fuVisible} AND a.customer_id=?
+    ORDER BY record_time DESC, a.id DESC`, ctx.user.id, id);
+  if (!records.length) return '<p class="text-muted mb-0">暂无跟进记录</p>';
+  const items = records.map(r => {
+    const merged = String(r.outcome || '').includes(followupRules.MERGED);
+    const status = merged ? '已归并' : r.archived ? '已完成' : !r.actionable ? '历史记录'
+      : r.next_follow_date ? '待跟进 · ' + r.next_follow_date : '未排期';
+    const active = r.id === current;
+    return `<li class="fu-event${active ? ' is-current' : ''}" data-activity="${r.id}">
+      <div class="fu-event-head"><time>${esc(r.record_time.slice(0,16))}</time>
+        <span class="badge text-bg-light border">${esc(r.type || '其他')}</span>
+        <span class="${r.archived ? 'text-success' : r.actionable ? 'text-warning' : 'text-muted'}">${esc(status)}</span>
+        ${active ? '<span class="fu-current">当前显示</span>' : ''}
+        ${r.contact_person ? '<span>联系人 ' + esc(r.contact_person) + '</span>' : ''}
+        ${r.created_by ? '<span>' + esc(r.created_by) + '</span>' : ''}
+      </div>
+      <div class="fw-semibold">${esc(r.subject || '未命名跟进')}</div>
+      ${r.summary ? '<div class="fu-event-text text-info">聊天摘要　' + esc(r.summary) + '</div>' : ''}
+      ${r.content ? '<div class="fu-event-text" dir="auto">' + esc(r.content) + '</div>' : ''}
+      ${r.outcome ? '<div class="fu-event-text text-success">处理结果　' + esc(r.outcome) + '</div>' : ''}
+      ${r.next_follow_notes ? '<div class="fu-event-text text-warning">下一步　' + esc(r.next_follow_notes) + '</div>' : ''}
+      ${r.archived && r.completed_at ? '<div class="text-muted small">' + (merged ? '归并于 ' : '完成于 ') + esc(r.completed_at.slice(0,16)) + '</div>' : ''}
+      ${imagesThumb(r.images)}
+      ${!active && r.actionable ? '<div class="fu-event-actions">' + fuActions(r, !r.archived) + '</div>' : ''}
+    </li>`;
+  }).join('');
+  return `<div class="d-flex align-items-center justify-content-between mb-3">
+    <strong>全部跟进 · ${records.length} 条</strong><a class="small" href="/customers/${id}">查看客户档案 ↗</a>
+    </div><ol class="fu-events" tabindex="0" aria-label="跟进时间线，最新记录在前">${items}</ol>`;
+}
+
 function followupsPage(ctx) {
+  const contactIndex = followupRules.contactIndex(ctx.user.id);
+
   const kw = ctx.query.search || '';
   const type = ctx.query.type || '';
   const priority = ctx.query.priority || '';
@@ -2424,52 +2607,67 @@ function followupsPage(ctx) {
   const monthStartD = new Date(); monthStartD.setDate(1);
   const monthStart = monthStartD.getFullYear() + '-' + String(monthStartD.getMonth() + 1).padStart(2, '0') + '-01';
 
-  const statCount = (sql, ...params) => Number((get(sql, ...params) || {}).c || 0);
-  const stats = {
-    pending: statCount('SELECT COUNT(*) c FROM activities WHERE user_id=? AND archived=0', ctx.user.id),
-    today: statCount('SELECT COUNT(*) c FROM activities WHERE user_id=? AND archived=0 AND next_follow_date=?', ctx.user.id, ts),
-    overdue: statCount('SELECT COUNT(*) c FROM activities WHERE user_id=? AND archived=0 AND next_follow_date IS NOT NULL AND next_follow_date<>? AND next_follow_date<?', ctx.user.id, '', ts),
-    week: statCount('SELECT COUNT(*) c FROM activities WHERE user_id=? AND archived=0 AND next_follow_date>? AND next_follow_date<=?', ctx.user.id, ts, weekEnd),
-    unscheduled: statCount("SELECT COUNT(*) c FROM activities WHERE user_id=? AND archived=0 AND (next_follow_date IS NULL OR next_follow_date='')", ctx.user.id),
-    completedMonth: statCount("SELECT COUNT(*) c FROM activities WHERE user_id=? AND archived=1 AND COALESCE(completed_at,activity_date,created_at)>=?", ctx.user.id, monthStart)
-  };
-
-  const where = ['a.user_id=?']; const params = [ctx.user.id];
-  if (view === 'pending') where.push('a.archived=0');
-  if (view === 'due') { where.push("a.archived=0 AND a.next_follow_date<>'' AND a.next_follow_date<=?"); params.push(ts); }
-  if (view === 'today') { where.push('a.archived=0 AND a.next_follow_date=?'); params.push(ts); }
-  if (view === 'overdue') { where.push("a.archived=0 AND a.next_follow_date IS NOT NULL AND a.next_follow_date<>'' AND a.next_follow_date<?"); params.push(ts); }
-  if (view === 'week') { where.push('a.archived=0 AND a.next_follow_date>? AND a.next_follow_date<=?'); params.push(ts, weekEnd); }
-  if (view === 'unscheduled') where.push("a.archived=0 AND (a.next_follow_date IS NULL OR a.next_follow_date='')");
-  if (view === 'completed') where.push('a.archived=1');
-  if (type) { where.push('a.type=?'); params.push(type); }
-  if (priority) { where.push('a.priority=?'); params.push(priority); }
-  if (tier) { where.push('c.customer_tier=?'); params.push(tier); }
+  const filters = [fuVisible];
+  const params = [ctx.user.id];
+  if (type) { filters.push('a.type=?'); params.push(type); }
+  if (priority) { filters.push('a.priority=?'); params.push(priority); }
+  if (tier) { filters.push('c.customer_tier=?'); params.push(tier); }
   if (kw) {
     const k = '%' + kw + '%';
-    where.push('(c.company_name LIKE ? OR c.name_en LIKE ? OR a.subject LIKE ? OR a.content LIKE ? OR a.outcome LIKE ? OR a.contact_person LIKE ?)');
-    params.push(k, k, k, k, k, k);
+    filters.push('(c.company_name LIKE ? OR c.name_en LIKE ? OR a.subject LIKE ? OR a.content LIKE ? OR a.outcome LIKE ? OR a.contact_person LIKE ? OR a.next_follow_notes LIKE ?)');
+    params.push(k, k, k, k, k, k, k);
   }
-  const order = view === 'completed'
-    ? 'COALESCE(a.completed_at,a.activity_date,a.created_at) DESC, a.id DESC'
-    : "CASE c.customer_tier WHEN 'A' THEN 0 WHEN 'B' THEN 1 WHEN 'C' THEN 2 WHEN 'D' THEN 3 ELSE 4 END, CASE a.priority WHEN '高' THEN 0 WHEN '中' THEN 1 ELSE 2 END, (a.next_follow_date IS NULL), a.next_follow_date ASC, a.activity_date DESC";
-  const rows = all(`SELECT a.*, c.company_name, c.name_en, c.country, c.phone, c.contact_phone, c.whatsapp,
-      c.customer_tier, c.tier_score,
+  const finished = `a.archived=1 AND instr(COALESCE(a.outcome,''),'${followupRules.MERGED}')=0
+    AND NOT EXISTS (SELECT 1 FROM tier_actions ta WHERE ta.activity_id=a.id AND ta.status='cancelled')`;
+  const closedAt = "COALESCE(NULLIF(a.completed_at,''),NULLIF(a.activity_date,''),a.created_at)";
+  const scheduled = "a.archived=0 AND a.next_follow_date<>''";
+  const conditions = {
+    pending: `a.archived=0 AND ${fuActionable}`,
+    due: `${scheduled} AND a.next_follow_date<='${ts}'`,
+    today: `a.archived=0 AND a.next_follow_date='${ts}'`,
+    overdue: `${scheduled} AND a.next_follow_date<'${ts}'`,
+    week: `${scheduled} AND a.next_follow_date>'${ts}' AND a.next_follow_date<='${weekEnd}'`,
+    unscheduled: `a.archived=0 AND COALESCE(a.next_follow_date,'')='' AND ${fuActionable}`,
+    completed: finished,
+    completedMonth: `${finished} AND ${closedAt}>='${monthStart}'`,
+    all: '1',
+  };
+  const scope = 'FROM activities a JOIN customers c ON c.id=a.customer_id WHERE ' + filters.join(' AND ');
+  const counts = Object.entries(conditions).map(([name, condition]) =>
+    `COUNT(DISTINCT a.customer_id) FILTER (WHERE ${condition}) AS "${name}"`);
+  const stats = get(`SELECT ${counts.join(', ')} ${scope}`, ...params);
+  // 先按当前筛选选出每位客户的主记录，再做客户级分页。优先展示最早需要处理的安排。
+  const order = view === 'completed' ? closedAt + ' DESC, a.id DESC'
+    : view === 'all' ? fuTime + ' DESC, a.id DESC' : fuOrder;
+  const pageSize = 100;
+  const pages = Math.max(1, Math.ceil(stats[view] / pageSize));
+  const currentPage = Math.max(1, Math.min(pages, parseInt(ctx.query.page, 10) || 1));
+  const rows = all(`WITH ranked AS (
+    SELECT a.id, ROW_NUMBER() OVER (PARTITION BY a.customer_id ORDER BY ${order}) AS position,
+      COUNT(*) OVER (PARTITION BY a.customer_id) AS matching_count
+    ${scope} AND (${conditions[view]})
+  )
+  SELECT a.*, r.matching_count, c.company_name, c.name_en, c.country, c.phone, c.contact_phone, c.whatsapp,
+      c.customer_tier, c.tier_score, ${fuActionable} actionable,
+      (SELECT COUNT(*) FROM activities h WHERE h.user_id=a.user_id AND h.customer_id=a.customer_id) AS history_count,
       (SELECT COALESCE(NULLIF(mobile,''), NULLIF(phone,'')) FROM contacts
         WHERE customer_id=c.id ORDER BY COALESCE(is_primary,0) DESC, id ASC LIMIT 1) AS primary_contact_phone
-    FROM activities a JOIN customers c ON c.id=a.customer_id
-    WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT 500`, ...params);
+    FROM ranked r JOIN activities a ON a.id=r.id JOIN customers c ON c.id=a.customer_id
+    WHERE r.position=1 ORDER BY ${view === 'completed' || view === 'all' ? '' :
+      "CASE c.customer_tier WHEN 'A' THEN 0 WHEN 'B' THEN 1 WHEN 'C' THEN 2 WHEN 'D' THEN 3 ELSE 4 END, "}${order}
+    LIMIT ? OFFSET ?`, ...params, pageSize, (currentPage - 1) * pageSize);
+
 
   const customers = all('SELECT id,company_name,name_en,country,customer_tier,tier_score FROM customers WHERE COALESCE(in_pool,0)=0 AND user_id=? ORDER BY company_name', ctx.user.id);
   const customerSearchJson = JSON.stringify(customers.map(c => ({ id:c.id, name:c.company_name, name_en:c.name_en||'', country:c.country||'', tier:c.customer_tier||'', score:c.tier_score||0 }))).replace(/</g, '\\\\u003c');
-  const custOpts = [{ v: '', l: '— 选择客户 —' }].concat(customers.map(c => ({ v: String(c.id), l: c.company_name + (c.name_en ? ' / ' + c.name_en : '') })));
   const typeOpts = ['', 'WhatsApp', '邮件', '微信', '电话', '样品', '会议', '拜访', '报价', '展会', '其他'].map(t => ({ v: t, l: t || '全部方式' }));
   const priorityFilterOpts = ['', '高', '中', '低'].map(p => ({ v: p, l: p ? p + '优先级' : '全部优先级' }));
   const tierFilterOpts = ['', 'A', 'B', 'C', 'D'].map(t => ({ v: t, l: t ? t + '类客户' : '全部分层' }));
 
-  const viewUrl = (v) => {
+  const viewUrl = (v, page = 1) => {
     const qs = [];
     if (v && v !== 'pending') qs.push('view=' + encodeURIComponent(v));
+    if (page > 1) qs.push('page=' + page);
     if (type) qs.push('type=' + encodeURIComponent(type));
     if (priority) qs.push('priority=' + encodeURIComponent(priority));
     if (tier) qs.push('tier=' + encodeURIComponent(tier));
@@ -2478,13 +2676,13 @@ function followupsPage(ctx) {
   };
   const viewChips = [
     ['pending', '全部待办', stats.pending],
-    ['due', '待处理', stats.today + stats.overdue],
+    ['due', '待处理', stats.due],
     ['today', '今天', stats.today],
     ['overdue', '已逾期', stats.overdue],
     ['week', '未来7天', stats.week],
     ['unscheduled', '未排期', stats.unscheduled],
-    ['completed', '已完成', stats.completedMonth],
-    ['all', '全部记录', null]
+    ['completed', '已完成', stats.completed],
+    ['all', '全部记录', stats.all]
   ].map(x => `<a class="btn btn-sm ${view === x[0] ? 'btn-primary' : 'btn-outline-secondary'}" href="${viewUrl(x[0])}">${x[1]}${x[2] !== null ? ' <span class="ms-1 opacity-75">' + x[2] + '</span>' : ''}</a>`).join('');
 
   const statCard = (icon, label, value, sub, href, tone) => `<div class="col-6 col-xl-6">
@@ -2499,7 +2697,12 @@ function followupsPage(ctx) {
     const dueToday = !!nf && nf === ts;
     const isOverdue = !a.archived && overdueDays > 0;
     let dueBadge = '<span class="badge text-bg-light border">未排期</span>';
-    if (a.archived) dueBadge = '<span class="badge text-bg-success"><i class="bi bi-check2 me-1"></i>已完成</span>';
+    const folded = String(a.outcome || '').includes(followupRules.MERGED);
+    const group = contactIndex.get(a.customer_id);
+    const chatLink = waContactLink(group,a.customer_id);
+    if (folded) dueBadge = '<span class="badge text-bg-secondary">已归并</span>';
+    else if (a.archived) dueBadge = '<span class="badge text-bg-success"><i class="bi bi-check2 me-1"></i>已完成</span>';
+    else if (!a.actionable) dueBadge = '<span class="badge text-bg-light border">历史记录</span>';
     else if (isOverdue) dueBadge = `<span class="badge text-bg-danger">逾期 ${overdueDays} 天</span>`;
     else if (dueToday) dueBadge = '<span class="badge text-bg-danger">今天跟进</span>';
     else if (nf && nf <= weekEnd) dueBadge = `<span class="badge text-bg-warning">${esc(nf)}</span>`;
@@ -2507,12 +2710,8 @@ function followupsPage(ctx) {
 
     const contextLine = [a.contact_person ? '联系人：' + a.contact_person : '', a.country || ''].filter(Boolean).join(' · ');
     const waPhone = a.whatsapp || a.contact_phone || a.phone || a.primary_contact_phone || '';
-    const quickSnooze = a.archived ? '' : `<div class="fu-snooze"><span>顺延：</span>
-      <form method="post" action="/api/activities/${a.id}/reschedule"><input type="hidden" name="days" value="1"><button class="btn btn-sm btn-outline-secondary">明天</button></form>
-      <form method="post" action="/api/activities/${a.id}/reschedule"><input type="hidden" name="days" value="3"><button class="btn btn-sm btn-outline-secondary">3天后</button></form>
-      <form method="post" action="/api/activities/${a.id}/reschedule"><input type="hidden" name="days" value="7"><button class="btn btn-sm btn-outline-secondary">下周</button></form>
-    </div>`;
-    return `<article class="fu-task ${isOverdue ? 'is-overdue' : ''} ${a.archived ? 'is-completed' : ''}">
+    return `<article class="fu-task ${isOverdue ? 'is-overdue' : ''} ${a.archived ? 'is-completed' : ''}" data-fu-card="${a.customer_id}">
+
       <div class="fu-task-marker"><i class="bi ${a.archived ? 'bi-check-lg' : (isOverdue ? 'bi-exclamation-lg' : 'bi-dot')}"></i></div>
       <div class="fu-task-main">
         <div class="fu-task-head">
@@ -2523,7 +2722,8 @@ function followupsPage(ctx) {
             ${priorityBadge(a.priority)}
             ${dueBadge}
           </div>
-          <div class="text-muted small">${a.archived ? (a.completed_at ? '完成于 ' + esc(String(a.completed_at).slice(0, 16)) : '已归档') : '上次跟进 ' + esc((a.activity_date || '').slice(0, 16))}</div>
+          <div class="text-muted small">${a.archived ? (folded ? '归并于 ' : '完成于 ') + esc(String(a.completed_at || '').slice(0,16)) :
+            (chatLink || ((a.created_by === '客户分层自动化' ? '任务创建 ' : '记录时间 ') + esc((a.activity_date || '').slice(0,16))))}</div>
         </div>
         <div class="fu-task-subject">${esc(a.subject || '未命名跟进')}</div>
         ${contextLine ? `<div class="fu-task-meta"><i class="bi bi-person-lines-fill"></i>${esc(contextLine)}</div>` : ''}
@@ -2531,20 +2731,21 @@ function followupsPage(ctx) {
         ${a.outcome ? `<div class="fu-task-outcome"><i class="bi bi-check2-circle"></i><span>处理结果：${esc(a.outcome)}</span></div>` : ''}
         ${!a.archived && a.next_follow_notes ? `<div class="fu-next-note"><i class="bi bi-bullseye"></i><span>下一步：${esc(a.next_follow_notes)}</span></div>` : ''}
         ${imagesThumb(a.images)}
+        ${fuToggle(a)}
+        ${view !== 'all' && view !== 'completed' && a.matching_count > 1 ? `<span class="small text-warning ms-2">另有 ${a.matching_count - 1} 项待办</span>` : ''}
       </div>
       <div class="fu-task-actions">
         <button type="button" class="btn btn-sm btn-outline-primary fu-ai-coach" data-customer="${a.customer_id}" data-name="${esc(a.company_name)}" onclick="openAiCoach(this)" title="读这个客户的 WhatsApp 聊天记录，生成要点和回复话术"><i class="bi bi-stars me-1"></i>AI 要点/话术</button>
         <button type="button" class="btn btn-sm btn-outline-success fu-wa-send" data-id="${a.id}" data-customer="${a.customer_id}" data-name="${esc(a.company_name)}" data-phone="${esc(waPhone)}" data-contact="${esc(a.contact_person || '')}" onclick="openFollowupWa(this)" title="直接给客户发送 WhatsApp（会先定位到已有会话）"><i class="bi bi-whatsapp me-1"></i>WhatsApp</button>
-        ${a.archived ? '' : `<button type="button" class="btn btn-sm btn-primary" data-id="${a.id}" data-name="${esc(a.company_name)}" data-type="${esc(a.type || '')}" data-contact="${esc(a.contact_person || '')}" data-priority="${esc(a.priority || '中')}" data-notes="${esc(a.next_follow_notes || '')}" data-next="${esc(nf)}" onclick="completeFu(this)"><i class="bi bi-check2-circle me-1"></i>完成</button>`}
-        <a class="btn btn-sm btn-outline-secondary" href="/activities/${a.id}/edit?return_to=/followups"><i class="bi bi-pencil"></i></a>
-        <form method="post" action="/activities/${a.id}/delete" onsubmit="return confirm('确认删除该跟进记录？')"><input type="hidden" name="return_to" value="/followups"><button class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button></form>
-        ${quickSnooze}
+        ${fuActions(a, !a.archived && a.actionable)}
       </div>
+      ${fuPanel(a)}
+
     </article>`;
   }).join('') || `<div class="fu-empty"><div class="fu-empty-icon"><i class="bi bi-calendar2-check"></i></div><h5>当前筛选下没有跟进任务</h5><p class="text-muted mb-0">可以切换视图，或为客户新建一条跟进计划。</p></div>`;
 
   const content = `
-    ${pageHead('跟进中心', '按优先级管理待办、逾期任务和下一步行动，避免客户遗漏', '<a class="btn btn-primary" href="#quickFollowup"><i class="bi bi-plus-lg"></i> 新建跟进</a>')}
+    ${pageHead('跟进中心', '点击卡片展开全部跟进记录，按时间从新到旧排列', '<a class="btn btn-outline-secondary" href="/briefings"><i class="bi bi-newspaper me-1"></i>行业简报</a> <a class="btn btn-primary" href="#quickFollowup"><i class="bi bi-plus-lg"></i> 新建跟进</a>')}
     <div class="row g-3 mb-4">
       ${statCard('bi-exclamation-octagon', '已逾期', stats.overdue, '需要优先处理', viewUrl('overdue'), 'tone-danger')}
       ${statCard('bi-calendar2-day', '今天待跟进', stats.today, '今天的行动清单', viewUrl('today'), 'tone-coral')}
@@ -2571,8 +2772,16 @@ function followupsPage(ctx) {
         <button class="btn btn-primary"><i class="bi bi-search me-1"></i>筛选</button>
         <a class="btn btn-outline-secondary" href="/followups">重置</a>
       </form>
-      <div class="fu-task-list">${rowsHtml}</div>
-      <div class="text-muted small mt-3">当前显示 ${rows.length} 条 · 红色为逾期任务，黄色为未来 7 天内任务</div>` })}
+      <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+        <span class="text-muted small">共 ${stats[view]} 位客户 · 按客户去重统计</span>
+        ${pages > 1 ? `<nav aria-label="跟进分页">
+          ${currentPage > 1 ? '<a class="btn btn-sm btn-outline-secondary" href="' + viewUrl(view, currentPage - 1) + '">上一页</a>' : ''}
+          <span class="small mx-2">${currentPage} / ${pages}</span>
+          ${currentPage < pages ? '<a class="btn btn-sm btn-outline-secondary" href="' + viewUrl(view, currentPage + 1) + '">下一页</a>' : ''}
+        </nav>` : ''}
+      </div>
+      <div class="fu-task-list">${rowsHtml}</div>` })}
+
     ${followupModalHtml()}
     ${completeFollowupModalHtml()}
     ${whatsappFollowupModalHtml()}
@@ -2836,7 +3045,7 @@ function miniStatCard(label, value) {
   return `<div class="card border-0 shadow-sm"><div class="card-body py-2 px-3"><div class="text-muted small">${label}</div><div class="h5 fw-bold mb-0">${value}</div></div></div>`;
 }
 
-module.exports = { dashboardPage, dashboardPipelineCustomers, customersPage, customerDetailPage, customerFormPage, contactFormPage, activityFormPage, productsPage, productFormPage, productDetailPage, notFoundPage, suppliersPage, supplierFormPage, supplierDetailPage, supplierProductFormPage, stockMovementsPage, stockInventoryPage, followupsPage, productBuyersPage, poolPage, inquiriesPage, inquiryDetailPage };
+module.exports = { dashboardPage, dashboardPipelineCustomers, customersPage, customerDetailPage, customerFormPage, contactFormPage, activityFormPage, productsPage, productFormPage, productDetailPage, notFoundPage, suppliersPage, supplierFormPage, supplierDetailPage, supplierProductFormPage, stockMovementsPage, stockInventoryPage, followupsPage, followupHistory, productBuyersPage, poolPage, inquiriesPage, inquiryDetailPage };
 
 
 

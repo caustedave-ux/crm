@@ -1,6 +1,15 @@
 'use strict';
 // ============ Excel 导入 / 导出（基于 exceljs） ============
 const ExcelJS = require('exceljs');
+const { Readable } = require('node:stream');
+
+function cellText(cell) {
+  if (cell && cell.value instanceof Date && Number.isFinite(cell.value.getTime())) {
+    const d = cell.value;
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  return String(cell && cell.text || '').trim();
+}
 
 // 导出：sheets = [{ name, headers:[...], rows:[[...],...] }]
 async function buildXlsx(sheets) {
@@ -37,7 +46,7 @@ async function readRows(buf, sheetIndex) {
     const vals = [];
     for (let i = 1; i <= row.cellCount; i++) {
       const c = row.getCell(i);
-      let v = c.text;
+      let v = cellText(c);
       if (c.type === ExcelJS.ValueType.Number && typeof c.value === 'object') v = c.value.result !== undefined ? c.value.result : c.value;
       else if (c.type === ExcelJS.ValueType.Number) v = c.value;
       vals.push(v === null || v === undefined ? '' : String(v).trim());
@@ -48,6 +57,26 @@ async function readRows(buf, sheetIndex) {
       const obj = {};
       headers.forEach((h, i) => { obj[h] = (vals[i] !== undefined ? vals[i] : ''); });
       if (Object.values(obj).some(v => v !== '')) rows.push(obj);
+    }
+  });
+  return rows;
+}
+
+async function readTabularRows(buf, filename) {
+  const ext = String(filename || '').toLowerCase().split('.').pop();
+  if (ext !== 'csv') return readRows(buf);
+  const wb = new ExcelJS.Workbook();
+  const ws = await wb.csv.read(Readable.from([buf]));
+  const rows = [];
+  let headers = null;
+  ws.eachRow({ includeEmpty: false }, (row, n) => {
+    const values = [];
+    for (let i = 1; i <= row.cellCount; i++) values.push(cellText(row.getCell(i)));
+    if (n === 1) headers = values.map(value => value.replace(/^\uFEFF/, '').replace(/\*/g, '').trim());
+    else if (headers) {
+      const obj = {};
+      headers.forEach((header, i) => { obj[header] = values[i] || ''; });
+      if (Object.values(obj).some(value => value !== '')) rows.push(obj);
     }
   });
   return rows;
@@ -220,5 +249,5 @@ async function readProductRows(buf) {
   }
   return rows;
 }
-module.exports = { buildXlsx, readRows, readProductRows, docSheets, customerSheet, buildDocumentXlsx, columnsFor };
+module.exports = { buildXlsx, readRows, readTabularRows, readProductRows, docSheets, customerSheet, buildDocumentXlsx, columnsFor };
 

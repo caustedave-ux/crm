@@ -388,6 +388,32 @@ textarea.form-control { min-height: auto; }
 .fu-task.is-overdue .fu-task-marker { color: #fff; background: var(--neo-coral); }
 .fu-task.is-completed .fu-task-marker { color: #fff; background: var(--neo-green); }
 .fu-task-main { min-width: 0; }
+[data-fu-card] { cursor: pointer; overflow-wrap: anywhere; }
+.fu-task:has(.fu-history.show) { border-color: #72529d; opacity: 1; }
+.fu-history-toggle { display: inline-flex; align-items: center; gap: 7px; padding: 5px 0; border: 0; background: transparent; color: #c9abff; font-size: 14px; font-weight: 600; }
+.fu-task-main .fu-history-toggle { margin-top: 7px; }
+.fu-history-toggle b { min-width: 22px; padding: 1px 6px; background: #372b50; border-radius: 10px; font-size: 12px; }
+.fu-history-toggle:hover, .fu-history-toggle:focus-visible { color: #f0e5ff; }
+.fu-history-toggle .bi-chevron-down { transition: transform .2s; font-size: 12px; }
+.fu-history-toggle[aria-expanded="true"] .bi-chevron-down { transform: rotate(180deg); }
+.fu-history { grid-column: 1 / -1; min-width: 0; width: 100%; cursor: auto; }
+.fu-history-body { border-top: 1px solid var(--neo-line); padding: 15px 6px 0; }
+.fu-events { margin: 0; padding: 0 10px 0 18px; list-style: none; overflow: auto; max-height: min(60vh,690px); overscroll-behavior: contain; scrollbar-gutter: stable; }
+.fu-event { position: relative; padding: 0 0 20px 19px; border-left: 1px solid #4f3d68; }
+.fu-event:last-child { padding-bottom: 4px; }
+.fu-event::before { position: absolute; content: ''; top: 6px; left: -5px; width: 9px; height: 9px; border-radius: 50%; background: #8c76ad; }
+.fu-event.is-current::before { background: #bd8aff; box-shadow: 0 0 0 4px #a855f729; }
+.fu-current { color: #d1afff; }
+.fu-event-head, .fu-event-actions { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
+.fu-event-head { margin-bottom: 4px; color: #b9aec8; font-size: 13px; }
+.fu-event-head time { font-variant-numeric: tabular-nums; }
+.fu-event-text { margin-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere; color: #d2ccdf; font-size: 14px; line-height: 1.65; }
+.fu-event-actions { gap: 5px; margin-top: 8px; }
+@media(max-width:576px) {
+  .fu-events { padding: 0 0 0 7px; }
+  .fu-event { padding-left: 12px; }
+  .fu-history-body { padding-inline: 0; }
+}
 .fu-task-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .fu-task-title-wrap { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .fu-customer { color: var(--neo-ink); font-size: 16px; font-weight: 800; }
@@ -656,7 +682,12 @@ a:hover{color:var(--neo-coral);}
 .wa-message-theirs{background:#fff;color:var(--neo-ink);border:1px solid var(--neo-line);border-bottom-left-radius:4px;}
 .wa-message-sender{font-size:12px;font-weight:700;opacity:.72;margin-bottom:3px;}
 .wa-message-text{white-space:pre-wrap;word-break:break-word;line-height:1.5;}
-.wa-message-theirs .wa-message-text a{color:#255660;}
+.wa-message-translation{overflow-wrap:anywhere;line-height:1.5;}
+.wa-message-translation span{white-space:pre-wrap;}
+.wa-message-mine .wa-message-translation{color:rgba(255,255,255,.92);border-top:1px solid rgba(255,255,255,.22);padding-top:4px;}
+.wa-message-mine .wa-translate-retry{color:inherit;text-decoration:underline;}
+.wa-message-ad-source{overflow-wrap:anywhere;}
+.wa-message-theirs :is(.wa-message-text,.wa-message-ad-source) a{color:#255660;}
 .wa-message-mine .wa-message-text a{color:#fff;text-decoration:underline;}
 .wa-message .btn-link{color:inherit;opacity:.72;text-decoration:none;}
 .wa-msg-receipt{display:inline-flex;align-items:center;gap:3px;font-size:12px;font-weight:700;line-height:1.35;white-space:nowrap;}
@@ -665,6 +696,7 @@ a:hover{color:var(--neo-coral);}
 .wa-message-mine .wa-msg-receipt.is-unread{color:rgba(255,255,255,.58);}
 .wa-message-mine .wa-msg-receipt.is-read{color:#a8e6c2;}
 .wa-media-img{max-width:100%;max-height:280px;border-radius:8px;object-fit:contain;background:#fff;}
+.wa-message-ad-image{width:240px;height:auto;}
 .wa-media-video{max-width:100%;max-height:280px;border-radius:8px;background:#000;}
 .wa-file-card{display:flex;align-items:center;gap:8px;text-decoration:none;border:1px solid currentColor;border-radius:8px;padding:8px 10px;color:inherit;font-size:14px;word-break:break-all;}
 .wa-media-missing{display:flex;align-items:center;gap:8px;border:1px dashed currentColor;border-radius:8px;padding:9px 11px;font-size:14px;opacity:.72;}
@@ -672,7 +704,10 @@ a:hover{color:var(--neo-coral);}
 .wa-voice-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px;font-size:13px;font-weight:700;}
 .wa-voice-head>span:last-child{color:#71857b;font-size:11px;font-weight:500;}
 .wa-voice-audio{display:block;width:100%;min-width:240px;height:40px;color-scheme:light;}
-.wa-voice-foot{display:flex;justify-content:flex-end;margin-top:5px;}
+.wa-voice-foot{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:5px;}
+.wa-voice-transcript{margin-top:8px;padding-top:7px;border-top:1px solid rgba(31,77,61,.14);font-size:13px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;}
+.wa-voice-transcript b{display:block;margin-bottom:2px;font-size:11px;opacity:.72;}
+.wa-voice-state{margin-top:7px;font-size:12px;overflow-wrap:anywhere;}
 .wa-voice-foot a{display:inline-flex;align-items:center;color:#1f4d3d!important;font-size:12px;text-decoration:none;opacity:.8;}
 .wa-voice-foot a:hover{text-decoration:underline;opacity:1;}
 .wa-voice-wait{display:flex;align-items:center;padding:8px 9px;border-radius:7px;background:rgba(232,184,95,.10);color:#f2d67c;font-size:13px;}
@@ -1378,7 +1413,7 @@ a:hover { color: #c18bff; }
 #waChatPanel.wa-category-won .wa-messages, #waChatPanel.wa-category-lost .wa-messages { background: #100c18; }
 .wa-message-mine { border-color: #944ad4; background: #692bb0; color: #fff; }
 .wa-message-theirs { border-color: #3c304c; background: #241c31; color: #eee7f4; }
-.wa-message-theirs .wa-message-text a { color: #c99bff; }
+.wa-message-theirs :is(.wa-message-text,.wa-message-ad-source) a { color: #c99bff; }
 .wa-message .text-muted { color: #c7bad4 !important; }
 .wa-auto-reply-bar, .wa-account-details { border-color: #3b2c4c; background: #1b1426; color: #ece4f4; }
 .wa-auto-reply-note { color: #b9aec8; }

@@ -7,12 +7,13 @@ const { spawn } = require('child_process');
 const DIR = path.join(__dirname, '..', 'auto-reply');
 const CONFIG_PATH = path.join(DIR, 'config.json');
 const PID_PATH = path.join(DIR, 'worker.pid');
+const { loadMergedConfig, saveSplitConfig } = require('../auto-reply/runtime');
 
 function readConfig() {
-  return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+  return loadMergedConfig(CONFIG_PATH);
 }
 function writeConfig(config) {
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf8');
+  saveSplitConfig(CONFIG_PATH, config);
 }
 function pidAlive(pid) {
   const n = Number(pid) || 0;
@@ -53,7 +54,7 @@ function status() {
     stockImages: materials.images,
     stockPdfs: materials.pdfs,
     stockPreferPdf: !!(config.qualify && config.qualify.stockPreferPdf !== false),
-    stockSendAll: !!(config.qualify && Number(config.qualify.maxStockImages) === 0),
+    stockCap: require('../auto-reply/logic').stockCap(config.qualify?.maxStockImages),
   };
 }
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
@@ -89,7 +90,18 @@ async function startWorker() {
   }
   return { started: false, error: 'worker 未成功启动，请查看 auto-reply/auto-reply.log' };
 }
+let changing=false;
 async function setEnabled(userId, sessionToken, enabled) {
+  if (changing) throw new Error('开关操作正在进行');
+  changing=true;
+  try {
+    const result=await changeEnabled(userId,sessionToken,enabled);
+    require('./db').run("INSERT INTO reply_switch_log(user_id,enabled,at) VALUES(?,?,datetime('now','localtime'))",userId,enabled?1:0);
+    return result;
+  } finally { changing=false; }
+}
+async function changeEnabled(userId, sessionToken, enabled) {
+  require('./db').run('CREATE TABLE IF NOT EXISTS reply_switch_log(id INTEGER PRIMARY KEY,user_id INTEGER,enabled INTEGER,at TEXT)');
   if (!fs.existsSync(CONFIG_PATH)) throw new Error('找不到 auto-reply/config.json');
   if (enabled && !sessionToken) throw new Error('当前登录会话无效，请重新登录');
   const config = readConfig();
@@ -98,6 +110,7 @@ async function setEnabled(userId, sessionToken, enabled) {
     config.sessionCookie = String(sessionToken);
     config.botUserId = Number(userId) || 0;
     config.startFromNow = true;
+    if (!readConfig().enabled) config.resumeAfterId=Number(require('./db').get('SELECT MAX(id) n FROM wa_messages').n)||0;
   }
   writeConfig(config);
   await stopWorker();
@@ -111,4 +124,4 @@ async function setEnabled(userId, sessionToken, enabled) {
   return status();
 }
 
-module.exports = { status, setEnabled, startWorker, stopWorker, readConfig, writeConfig };
+module.exports = { changing:()=>changing, status, setEnabled, startWorker, stopWorker, readConfig, writeConfig };

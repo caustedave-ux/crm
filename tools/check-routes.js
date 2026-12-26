@@ -21,6 +21,7 @@ const BASE = 'http://127.0.0.1:' + PORT;
 const TOKEN = 'smoke-' + Date.now().toString(36);
 const SRC_DB = path.join(ROOT, 'data', 'crm.db');
 const TMP_DB = path.join(os.tmpdir(), 'crm-smoke-' + Date.now() + '.db');
+const excel = require(path.join(ROOT, 'src', 'excel'));
 
 if (!fs.existsSync(SRC_DB)) {
   console.error('找不到 data/crm.db，无法做冒烟测试');
@@ -29,7 +30,12 @@ if (!fs.existsSync(SRC_DB)) {
 fs.copyFileSync(SRC_DB, TMP_DB);
 
 process.env.CRM_DB = TMP_DB;
+process.env.CRM_AUTO_REPLY_STATE_DB = TMP_DB + '.auto-reply-state.db';
+// The temporary server must never reconnect the real device or run the live send queue.
+process.env.CRM_WA_AUTH_DIR = TMP_DB + '.wa-auth';
 const { get, all, run } = require(path.join(ROOT, 'src', 'db'));
+run("UPDATE wa_accounts SET status='paused'");
+run('UPDATE wa_site_link_jobs SET enabled=0');
 
 // 测试用账号：优先管理员
 const user = get("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1") || get('SELECT * FROM users ORDER BY id LIMIT 1');
@@ -114,7 +120,7 @@ async function waitReady(timeoutMs) {
 (async () => {
   const child = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
-    env: Object.assign({}, process.env, { PORT: String(PORT), CRM_DB: TMP_DB }),
+    env: Object.assign({}, process.env, { PORT: String(PORT), CRM_DB: TMP_DB, CRM_AUTO_REPLY_STATE_DB: process.env.CRM_AUTO_REPLY_STATE_DB }),
     stdio: 'ignore',
   });
 
@@ -123,6 +129,9 @@ async function waitReady(timeoutMs) {
     try { fs.unlinkSync(TMP_DB); } catch (e) {}
     try { fs.unlinkSync(TMP_DB + '-wal'); } catch (e) {}
     try { fs.unlinkSync(TMP_DB + '-shm'); } catch (e) {}
+    try { fs.unlinkSync(TMP_DB + '.auto-reply-state.db'); } catch (e) {}
+    try { fs.unlinkSync(TMP_DB + '.auto-reply-state.db-wal'); } catch (e) {}
+    try { fs.unlinkSync(TMP_DB + '.auto-reply-state.db-shm'); } catch (e) {}
   };
 
   try {
@@ -193,6 +202,41 @@ async function waitReady(timeoutMs) {
         rows.push({ route: 'POST /knowledge/:id ownership', status: forbiddenEdit.status === 302 && unchanged.title === kbTitle + ' Updated' ? 200 : 'ERR', note: '他人文章拒绝编辑' });
       }
     }
+
+    const adId = String(Date.now());
+    const form = new FormData();
+    form.set('from', '2026-12-01');
+    form.set('to', '2026-12-01');
+    form.set('file', new Blob([
+      'Ad ID,Reporting starts,Reporting ends,Amount spent (USD)\n' + adId + ',2026-12-01,2026-12-01,12.50\n',
+    ], { type: 'text/csv' }), 'meta-spend.csv');
+    const adImport = await fetch(BASE + '/ad-performance/import', {
+      method: 'POST', redirect: 'manual', headers: { Cookie: 'crm_sid=' + TOKEN }, body: form,
+    });
+    const savedSpend = get('SELECT amount FROM wa_ad_spend WHERE user_id=? AND source_id=? AND spend_date=? AND currency=?', user.id, adId, '2026-12-01', 'USD');
+    let adImportNote = adImport.headers.get('location') || '花费记录未保存';
+    if (!savedSpend && adImportNote.startsWith('/ad-performance')) {
+      const importPage = await fetch(BASE + adImportNote, { headers: { Cookie: 'crm_sid=' + TOKEN } });
+      const html = await importPage.text();
+      const alert = html.match(/alert-danger[^>]*>([\s\S]*?)<button/);
+      if (alert) adImportNote += ' ' + alert[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+    rows.push({ route: 'POST /ad-performance/import', status: adImport.status === 302 && savedSpend && Number(savedSpend.amount) === 12.5 ? 200 : 'ERR', note: adImportNote });
+    const exportQuery = '?from=2026-12-01&to=2026-12-01';
+    const spendXlsx = await fetch(BASE + '/ad-performance/spend.xlsx' + exportQuery, { headers: { Cookie: 'crm_sid=' + TOKEN } });
+    const exportedRows = spendXlsx.ok ? await excel.readRows(Buffer.from(await spendXlsx.arrayBuffer())) : [];
+    const xlsxOk = spendXlsx.status === 200 && exportedRows.length === 1 && exportedRows[0]['广告 ID'] === adId && Number(exportedRows[0]['花费金额']) === 12.5;
+    rows.push({ route: 'GET /ad-performance/spend.xlsx', status: xlsxOk ? 200 : 'ERR', note: '按日期导出并校验广告 ID、花费金额' });
+    const spendCsv = await fetch(BASE + '/ad-performance/spend.csv' + exportQuery, { headers: { Cookie: 'crm_sid=' + TOKEN } });
+    const csvBody = spendCsv.ok ? await spendCsv.text() : '';
+    rows.push({ route: 'GET /ad-performance/spend.csv', status: spendCsv.status === 200 && csvBody.includes(adId) && csvBody.includes('12.5') ? 200 : 'ERR', note: 'CSV 含导入的日级花费' });
+    const performanceXlsx = await fetch(BASE + '/ad-performance/export.xlsx' + exportQuery, { headers: { Cookie: 'crm_sid=' + TOKEN } });
+    const performanceRows = performanceXlsx.ok ? await excel.readRows(Buffer.from(await performanceXlsx.arrayBuffer()), 0) : [];
+    const performanceRow = performanceRows.find(row => row['广告 ID'] === adId);
+    rows.push({ route: 'GET /ad-performance/export.xlsx', status: performanceXlsx.status === 200 && performanceRow && performanceRow['广告会话数'] !== undefined && String(performanceRow['广告花费']).includes('12.50') ? 200 : 'ERR', note: '无聊天会话的广告也导出花费和统计字段' });
+    const performanceCsv = await fetch(BASE + '/ad-performance/export.csv' + exportQuery, { headers: { Cookie: 'crm_sid=' + TOKEN } });
+    const performanceCsvBody = performanceCsv.ok ? await performanceCsv.text() : '';
+    rows.push({ route: 'GET /ad-performance/export.csv', status: performanceCsv.status === 200 && performanceCsvBody.includes(adId) && performanceCsvBody.includes('USD 12.50') ? 200 : 'ERR', note: '导出按广告汇总的效果和花费字段' });
 
     const bad = rows.filter(r => r.status === 404 || r.status === 'ERR' || r.status === 'AUTH' || (typeof r.status === 'number' && r.status >= 500));
     const width = Math.max(...rows.map(r => r.route.length)) + 2;

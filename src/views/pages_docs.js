@@ -662,27 +662,26 @@ function settingsPage(ctx) {
     const aiClearHtml = aiKey ? "<label class=\"form-check mt-2\"><input class=\"form-check-input\" type=\"checkbox\" name=\"clear_ai_key\" value=\"1\"><span class=\"form-check-label small\">清除已保存的 API Key</span></label>" : "";
     parts.push(githubUpdateCard());
     const aiCfg = require('../aiProvider').status();
-    const doubaoKeySet = aiCfg.doubaoConfigured;
-    const doubaoModelVal = dbx.getSetting("doubao_model") || "";
-    const aiPrefer = aiCfg.prefer || "doubao";
-    parts.push(card({ title: "AI 接入（豆包 / DeepSeek）", body: `<form method="post" action="/settings/ai-provider">
-      <div class="row g-3">
-        <div class="col-md-4">${fld({ label: "优先使用", name: "ai_provider", type: "select", value: aiPrefer, options: [{ v: "doubao", l: "豆包（火山方舟）" }, { v: "deepseek", l: "DeepSeek" }] })}</div>
-        <div class="col-md-8">${fld({ label: "豆包 模型 / 接入点 ID", name: "doubao_model", value: doubaoModelVal, placeholder: "ep-2026… 或 doubao-seed-1-6-…（留空用默认）" })}</div>
-        <div class="col-md-8">${fld({ label: "豆包 API Key（火山方舟）", name: "doubao_api_key", type: "password", value: "", placeholder: doubaoKeySet ? "已配置（••••），输入新值可替换；留空保持不变" : "在火山方舟控制台 → API Key 里创建" })}</div>
-        <div class="col-md-4 d-flex align-items-end"><button class="btn btn-primary w-100"><i class="bi bi-check-lg"></i> 保存 AI 接入</button></div>
-      </div>
-      ${doubaoKeySet ? "<label class=\"form-check mt-2\"><input class=\"form-check-input\" type=\"checkbox\" name=\"clear_doubao_key\" value=\"1\"><span class=\"form-check-label small\">清除已保存的豆包 Key</span></label>" : ""}
-      <div class="form-text mt-2">当前生效：<b>${esc(aiCfg.ok ? aiCfg.label + ' · ' + aiCfg.model : '未配置（AI 功能不可用）')}</b>。豆包走火山方舟 OpenAI 兼容接口（ark.cn-beijing.volces.com/api/v3），Key 与模型都在 <a href="https://console.volcengine.com/ark" target="_blank" rel="noopener">火山方舟控制台</a> 获取；没填豆包 Key 时自动回落到下面的 DeepSeek。工作台对话、月度简报、「跟进中心 → AI 要点/话术」都用这一套。</div>
-    </form>` }));
-    parts.push(card({ title: "DeepSeek 设置（备用 AI）", body: `<form method="post" action="/settings/ai">
+    parts.push(card({ title: "DeepSeek 设置（WhatsApp、行业简报、AI 外贸工作台等）", body: `<form method="post" action="/settings/ai">
       <div class="row g-3">
         <div class="col-md-8">${fld({ label: "DeepSeek API Key", name: "api_key", type: "password", value: "", placeholder: aiKey ? "已配置（sk-••••••••），输入新值可替换；留空保持不变" : "sk-…" })}</div>
-        <div class="col-md-4">${fld({ label: "模型", name: "model", value: dbx.getSetting("ai_model") || "deepseek-chat" })}</div>
       </div>
       ${aiClearHtml}
-      <button class="btn btn-primary mt-3"><i class="bi bi-check-lg"></i> 保存 DeepSeek 设置</button>
-      <div class="form-text mt-1">系统全部 AI 共用这一个 Key 和模型：WhatsApp 草稿、行业简报、AI 外贸工作台、CRM 数据助理（AI 助手）。翻译已改为谷歌免费机翻，不需要这里的 Key。模型默认 deepseek-chat。</div>
+      <button class="btn btn-primary mt-3"><i class="bi bi-check-lg"></i> 验证并保存 API Key</button>
+      <div class="form-text mt-1">系统会先验证模型，再保存 <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">DeepSeek API Key</a>。${aiCfg.model ? " 当前识别到的模型：" + esc(aiCfg.model) + "。" : ""} WhatsApp 手动起草和摘要继续使用 DeepSeek。</div>
+    </form>` }));
+    const replyModes = require('../../auto-reply/replyProvider').modes;
+    parts.push(card({ title: 'Codex 助理设置 · WhatsApp 自动回复', body: `<form method="post" action="/settings/ai">
+      <div class="mb-3 d-flex flex-wrap gap-2">
+        <span class="badge text-bg-${ctx.codexReady?.ready ? 'success' : 'warning'}">CC Switch · ${ctx.codexReady?.ready ? esc(ctx.codexReady.provider + ' / ' + ctx.codexReady.model) : '未检测到可用 Codex 配置'}</span>
+        <span class="badge text-bg-${aiKey ? 'success' : 'secondary'}">DeepSeek · ${aiKey ? '已配置' : '未配置'}</span>
+      </div>
+      <div class="row g-3">
+        <div class="col-md-7">${fld({ label: '询盘判定、追问和跟进', name: 'wa_reply_provider', type: 'select', value: dbx.getSetting('wa_reply_provider', 'auto'), options: Object.entries(replyModes).map(([v,l]) => ({v,l})) })}</div>
+        <div class="col-md-5">${fld({ label: 'Codex 模型（可选）', name: 'codex_model', value: dbx.getSetting('codex_model',''), placeholder: 'CLI 默认模型' })}</div>
+      </div>
+      <div class="form-text mt-2">自动模式通过本机 Codex CLI 使用 CC Switch 当前选中的服务商和模型，失败时切换到 DeepSeek。两者均不可用时暂停该次发送。切换 CC Switch 服务商后，新请求自动读取当前配置。</div>
+      <button class="btn btn-primary mt-3"><i class="bi bi-check-lg"></i> 保存回复设置</button>
     </form>` }));
     parts.push(...waCards);
     const logoHtml = company.logo ? `<img src="${esc(company.logo)}" id="logoPreview" class="mb-2" style="max-height:60px;border:1px solid #2e2e44;border-radius:6px;padding:4px">` : '<div id="logoPreview" class="text-muted small mb-2">未上传 Logo</div>';

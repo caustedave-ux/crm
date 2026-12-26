@@ -408,12 +408,25 @@ function importMessages(opts) {
       }
     }
     if (existing && existing.activity_id) {
-      const act = get('SELECT id FROM activities WHERE id=?', existing.activity_id);
+      const act = get('SELECT id,content,images,archived FROM activities WHERE id=? AND customer_id=? AND user_id=?',
+        existing.activity_id, opts.customerId, user.id || 0);
       if (act) {
+        // 跨天同步不能把已合并的原跟进、图片或手工备注冲掉。
+        const previous = String(act.content || '');
+        const marker = '\n\n────────\n【原跟进记录】\n';
+        const pos = previous.lastIndexOf(marker);
+        const preserved = pos < 0 ? content : content + previous.slice(pos);
+        const saved = [];
+        try { const old = JSON.parse(act.images || '[]'); if (Array.isArray(old)) saved.push(...old); } catch (_) {}
+        const imageList = JSON.stringify([...new Set([...saved, ...imgs])]);
+        if (existing.content_hash && existing.content_hash !== hashOf(previous)) {
+          ids.push(Number(act.id));
+          continue; // 人工编辑过的正文优先，避免自动覆盖。
+        }
         run('UPDATE activities SET subject=?,content=?,activity_date=?,type=?,images=? WHERE id=?',
-          subject, content, last.ts, 'WhatsApp', imagesJson, existing.activity_id);
+          subject, preserved, last.ts, 'WhatsApp', imageList, existing.activity_id);
         run('UPDATE wa_imports SET msg_count=?,content_hash=?,source=?,updated_at=? WHERE id=?',
-          group.length, hashOf(content), String(opts.source || ''), now, existing.id);
+          group.length, hashOf(preserved), pos < 0 ? String(opts.source || '') : existing.source, now, existing.id);
         activityId = existing.activity_id;
         updated++;
         ids.push(Number(activityId));

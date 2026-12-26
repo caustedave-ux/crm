@@ -65,7 +65,7 @@ function customerTiersPage(ctx) {
   const rowsHtml = pageRows.map(({ customer: c, metrics, score, tier: currentTier, source, reason }) => {
     const actionStatus = actionMap[c.id] && actionMap[c.id].status;
     const actionLabel = currentTier === 'A'
-      ? (actionStatus === 'pending' ? '本周待沟通' : '每周固定沟通')
+      ? (actionStatus === 'pending' ? '本周待沟通' : actionStatus === 'completed' ? '本周已联系' : '每周固定沟通')
       : currentTier === 'B'
         ? (actionStatus === 'pending' ? '本月待发简报' : '每月定制简报')
         : currentTier === 'C' ? '进入群发名单' : '停止主动联系';
@@ -112,9 +112,9 @@ function customerTiersPage(ctx) {
   }) : '';
 
   const content = `
-    ${pageHead('客户分层', '按贡献值自动划分 A/B/C/D，并用固定节奏把经营动作落到跟进中心', `<form method="post" action="/customer-tiers/recalculate" class="d-inline"><button class="btn btn-outline-primary"><i class="bi bi-arrow-repeat"></i> 立即重算</button></form> <a class="btn btn-outline-success" href="/briefings"><i class="bi bi-newspaper"></i> 行业简报</a> <a class="btn btn-outline-secondary" href="/customers">客户列表</a>`)}
+    ${pageHead('客户分层', 'A 类周度沟通在跟进中心处理，B 类月度简报单独管理', `<form method="post" action="/customer-tiers/recalculate" class="d-inline"><button class="btn btn-outline-primary"><i class="bi bi-arrow-repeat"></i> 立即重算</button></form> <a class="btn btn-outline-success" href="/briefings"><i class="bi bi-newspaper"></i> 行业简报</a> <a class="btn btn-outline-secondary" href="/customers">客户列表</a>`)}
     ${calcError ? `<div class="alert alert-danger">分层计算失败：${esc(calcError)}</div>` : ''}
-    ${actionRun.created || actionRun.cancelled ? `<div class="alert alert-info py-2 small">本次已生成 ${actionRun.created} 条周期跟进，自动关闭 ${actionRun.cancelled} 条因分层变化失效的系统任务。人工创建的记录不会被删除。</div>` : ''}
+    ${actionRun.created || actionRun.cancelled ? `<div class="alert alert-info py-2 small">本次已生成 ${actionRun.created} 条周期任务，自动关闭 ${actionRun.cancelled} 条因分层变化失效的系统任务。人工创建的记录不会被删除。</div>` : ''}
     <div class="row g-3 mb-4">
       ${['A','B','C','D'].map(t => `<div class="col-6 col-xl-3"><a class="card border-0 shadow-sm h-100 text-decoration-none text-body" href="/customer-tiers?tier=${t}"><div class="card-body"><div class="d-flex justify-content-between"><span class="badge text-bg-${t === 'A' ? 'danger' : t === 'B' ? 'warning' : t === 'C' ? 'info' : 'dark'}">${t}类</span><span class="text-muted small">${tierMeta[t].action}</span></div><div class="display-6 fw-bold mt-2">${counts[t]}</div><div class="text-muted small">${tierMeta[t].note}</div></div></a></div>`).join('')}
     </div>

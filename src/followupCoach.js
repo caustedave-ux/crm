@@ -120,7 +120,7 @@ async function generate(userId, customerId, opts) {
     '请按系统要求输出 JSON：总结要点、卡点、回复话术。',
   ].filter(Boolean).join('\n');
 
-  const text = await ai.chat({
+  const { text, model } = await ai.chatResult({
     system: sysPrompt(),
     user: userText.slice(0, 26000),
     maxTokens: 900,
@@ -132,12 +132,11 @@ async function generate(userId, customerId, opts) {
   if (!parsed) throw new Error('AI 返回格式无法解析，请稍后重试');
   const data = normalize(parsed);
   if (!data.scripts.length) throw new Error('AI 没有返回话术，请重试');
-  const st = ai.status();
   const t = require('./util').nowStr();
   run(`INSERT INTO ai_followup_notes(user_id,customer_id,provider,model,content,created_at) VALUES(?,?,?,?,?,?)
     ON CONFLICT(user_id,customer_id) DO UPDATE SET provider=excluded.provider, model=excluded.model, content=excluded.content, created_at=excluded.created_at`,
-    userId, customerId, st.provider || '', st.model || '', JSON.stringify(data), t);
-  return Object.assign({ cached: false, provider: st.provider, model: st.model, created_at: t,
+    userId, customerId, 'deepseek', model, JSON.stringify(data), t);
+  return Object.assign({ cached: false, provider: 'deepseek', model, created_at: t,
     hasChat: !!ctx.chatText, customer: c.company_name }, data);
 }
 

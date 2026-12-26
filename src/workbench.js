@@ -92,7 +92,6 @@ function mapPoints(user) {
 }
 
 function callDeepSeek(system, userText, maxTokens) {
-  // 统一走 aiProvider：优先豆包（火山方舟），没配豆包 Key 时自动回落 DeepSeek（2026-11-28）
   return require('./aiProvider').chat({
     system, user: userText, maxTokens: maxTokens || 1200, temperature: 0.3, timeoutMs: 90000,
   });

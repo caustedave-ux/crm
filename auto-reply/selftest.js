@@ -236,7 +236,7 @@ t('收尾开关关闭 → 满次数就停', () => {
   assert.strictEqual(d.due, false);
 });
 
-console.log('== v2.3 目录规则：不直接发全套、老客户直给、报量转人工 ==');
+console.log('== 目录规则：不直接发全套、已绑定仅人工处理、报量转人工 ==');
 t('Facebook 收尾使用固定主页和客户语言', () => {
   assert.strictEqual(L.facebookInvitation('en').split('\n')[1], 'https://www.facebook.com/caustechina/');
   assert.match(L.facebookInvitation('fr-FR'), /^Suivez notre page Facebook/);
@@ -252,33 +252,37 @@ t('只有连续答非所问的低信息询盘可以用 Facebook 收尾', () => {
   assert.strictEqual(L.shouldCloseOffTopic(verdict, { ...decision, notify: true }, null), false);
   assert.strictEqual(L.shouldCloseOffTopic(verdict, { ...decision, action: 'send_material' }, null), false);
 });
-t('要目录的新客户判精准 → 追问，不发全套', () => {
+t('要目录的客户已判定 high → 发送 catalogue 素材', () => {
   const d = L.decideQualification({ precision: 'high', purpose: 'catalog', confidence: 0.9, signals: { existingCustomer: false } }, null, cfg2);
-  assert.strictEqual(d.action, 'ask');
-});
-t('要目录的老客户判精准 → 直接发素材', () => {
-  const d = L.decideQualification({ precision: 'high', purpose: 'catalog', confidence: 0.9, signals: { existingCustomer: true } }, null, cfg2, { customerBound: true });
   assert.strictEqual(d.action, 'send_material');
+  assert.strictEqual(d.status, 'qualified');
 });
-t('要目录的老客户信息不足 → 也不追问，直接发素材', () => {
-  const d = L.decideQualification({ precision: 'unknown', purpose: 'catalog', confidence: 0.3, signals: { existingCustomer: true } }, null, cfg2, { customerBound: true });
-  assert.strictEqual(d.action, 'send_material');
+t('绑定客户无论精准度、需求或模型判定，都仅人工处理', () => {
+  for (const precision of ['high', 'unknown', 'low']) for (const purpose of ['catalog', 'quote', 'stock', 'other']) {
+    for (const existingCustomer of [true, false]) {
+      const d = L.decideQualification({ precision, purpose, confidence: 0.99, signals: { existingCustomer } }, null, cfg2, { customerBound: true });
+      assert.strictEqual(d.action, 'hold');
+      assert.strictEqual(d.notify, undefined);
+    }
+  }
 });
-t('AI 说是老客户但会话未绑定客户 → 不直发，仍走追问（M4）', () => {
+t('AI 说是老客户但会话未绑定客户且已判定 high → 发送 catalogue', () => {
   const d = L.decideQualification({ precision: 'high', purpose: 'catalog', confidence: 0.9, signals: { existingCustomer: true } }, null, cfg2, { customerBound: false });
-  assert.strictEqual(d.action, 'ask');
+  assert.strictEqual(d.action, 'send_material');
 });
-t('要目录的新客户报了采购量 → 转人工', () => {
-  const d = L.decideQualification({ precision: 'high', purpose: 'catalog', confidence: 0.9, signals: { quantityGiven: true } }, null, cfg2);
-  assert.strictEqual(d.action, 'hold'); assert.strictEqual(d.status, 'review');
+t('要目录的未判 high 客户报了采购量 → 转人工', () => {
+  const d = L.decideQualification({ precision: 'unknown', purpose: 'catalog', confidence: 0.5, signals: { quantityGiven: true } }, null, cfg2);
+  assert.strictEqual(d.action, 'hold'); assert.strictEqual(d.status, 'review'); assert.strictEqual(d.notify, true);
 });
 t('要目录的新客户答了 2 轮（上限 2 的旧配置）→ 到上限转人工', () => {
   const d = L.decideQualification({ precision: 'unknown', purpose: 'catalog', confidence: 0.3, signals: {} }, { ask_rounds: 2 }, cfg2);
   assert.strictEqual(d.action, 'hold'); assert.strictEqual(d.status, 'review');
 });
-t('要样品/视频看厂 → 转人工', () => {
-  const d = L.decideQualification({ precision: 'high', purpose: 'catalog', confidence: 0.9, signals: { wantsSampleOrTour: true } }, null, cfg2);
-  assert.strictEqual(d.action, 'hold'); assert.strictEqual(d.status, 'review');
+t('要样品/视频看厂 → 无论目的为何一律强制转人工并强提醒', () => {
+  for (const purpose of ['catalog', 'quote', 'stock', 'other']) {
+    const d = L.decideQualification({ precision: 'high', purpose, confidence: 0.9, signals: { wantsSampleOrTour: true } }, null, cfg2);
+    assert.strictEqual(d.action, 'hold'); assert.strictEqual(d.status, 'review'); assert.strictEqual(d.notify, true);
+  }
 });
 t('报价客户报了采购量 → 仍按原来发素材（目录规则只管 catalog）', () => {
   const d = L.decideQualification({ precision: 'high', purpose: 'quote', confidence: 0.91, signals: { quantityGiven: true } }, null, cfg2);
@@ -298,11 +302,12 @@ const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf
 t('WhatsApp 页面包含自动回复总开关', () => assert(waPage.includes('/whatsapp/auto-reply/toggle') && waPage.includes('自动回复总开关')));
 t('总开关仅管理员可操作', () => assert(routes.includes("ctx.user.role !== 'admin'") && routes.includes('只有管理员可以修改自动回复总开关')));
 t('发送前再次检查置顶', () => assert(worker.includes('发送前被置顶，放弃') && worker.includes('logic.isPinned(freshChat)')));
-t('现货图片默认全部发送', () => assert.strictEqual(Number(cfg.qualify.maxStockImages), 0));
+t('现货图片硬上限五张', () => { for (const n of [0,5,100,undefined]) assert.strictEqual(L.stockCap(n),5); assert.strictEqual(L.stockCap(2),2); });
 t('现货目录优先发送 PDF', () => assert.strictEqual(cfg.qualify.stockPreferPdf, true));
 t('仅现货 PDF 时不再混发图片', () => assert(worker.includes('pdfs.length ? pdfs : pdfs.concat(images)')));
-t('每日自动批次上限 150', () => assert.strictEqual(Number(cfg.dailyLimit), 150));
-t('每日唯一客户上限 120', () => assert.strictEqual(Number(cfg.dailyUniqueCustomers), 120));
+t('每日自动批次上限 300', () => assert.strictEqual(Number(cfg.dailyLimit), 300));
+t('每日唯一客户上限 200', () => assert.strictEqual(Number(cfg.dailyUniqueCustomers), 200));
+t('主动跟进最多占每日批次 30%', () => assert.strictEqual(Number(cfg.followupDailySharePercent), 30));
 t('每日素材包上限 20', () => assert.strictEqual(Number(cfg.qualify.dailyMaterialPackages), 20));
 t('每日文件上限 300', () => assert.strictEqual(Number(cfg.qualify.dailyFiles), 300));
 t('每日唯一客户按 chat_key 去重', () => assert(worker.includes('COUNT(DISTINCT chat_key)')));
@@ -347,10 +352,10 @@ t('明确拒接 14 天内不再跟进', () => assert(worker.includes('setNotInte
 t('跟进状态表存在', () => assert(worker.includes('CREATE TABLE IF NOT EXISTS followup')));
 t('跟进配置项齐全', () => {
   assert.strictEqual(cfg.followup.enabled, true);
-  assert.strictEqual(Number(cfg.followup.minSilenceHours), 24);
-  assert.strictEqual(Number(cfg.followup.maxSilenceHours), 72);
-  assert.strictEqual(Number(cfg.followup.maxFollowups), 2);
-  assert.strictEqual(cfg.followup.sendClosing, true);
+  assert.strictEqual(Number(cfg.followup.minSilenceHours), 8);
+  assert.strictEqual(Number(cfg.followup.maxSilenceHours), 12);
+  assert.strictEqual(Number(cfg.followup.maxFollowups), 1);
+  assert.strictEqual(cfg.followup.sendClosing, false);
 });
 t('破冰打法文件有场景标签行', () => assert(/^- \[catalog\] /m.test(icebreakers) && /^- \[followup\] /m.test(icebreakers) && /^- \[closing\] /m.test(icebreakers)));
 t('挑款按 positioning 字段，不按材质推断', () => {
@@ -359,7 +364,7 @@ t('挑款按 positioning 字段，不按材质推断', () => {
   assert(qualify.includes('positioning'));
 });
 t('qualify 接入破冰打法并能生成跟进', () => assert(qualify.includes('icebreakers.md') && qualify.includes('generateFollowup') && qualify.includes('icebreakerLines')));
-t('判定提示词按场景只取 1–2 条打法', () => assert(qualify.includes('icebreakerLines(sceneOfText(ctx.customerText), 2)')));
+t('判定提示词按场景只取 1–2 条打法', () => assert(qualify.includes('icebreakerLines(sceneOfText(ctx.recentCustomerText || ctx.customerText), 2)')));
 
 console.log('== v3.0 挖到具体需求才转人工 + 强弹窗通知 ==');
 const cfg6 = { maxQualifyRounds: 6, minHighConfidence: 0.82, minLowConfidence: 0.85 };
@@ -397,27 +402,25 @@ t('已挖信息摘要：带证据', () => {
   assert.ok(s.includes('有中国进口经验'));
   assert.ok(s.includes('客户说要 500 箱'));
 });
-t('要目录判精准 + 报采购量 → 转人工且弹强通知', () => {
+t('要目录已判 high → 发 catalogue（不再拦截）', () => {
   const d = L.decideQualification({ precision: 'high', purpose: 'catalog', confidence: 0.9, signals: { quantityGiven: true } }, null, cfg6);
-  assert.strictEqual(d.action, 'hold');
-  assert.strictEqual(d.notify, true);
+  assert.strictEqual(d.action, 'send_material');
+  assert.strictEqual(d.status, 'qualified');
 });
 t('要目录信息不足 + 报采购量 → 转人工且弹强通知（M2：unknown 分支同款 hold 也带 notify）', () => {
   const d = L.decideQualification({ precision: 'unknown', purpose: 'catalog', confidence: 0.3, signals: { quantityGiven: true } }, null, cfg6);
   assert.strictEqual(d.action, 'hold');
   assert.strictEqual(d.notify, true);
 });
-t('要目录判精准 + 问满 6 轮且真给过具体需求 → 转人工且弹强通知', () => {
+t('要目录已判 high（即使问满 6 轮）→ 发 catalogue', () => {
   const d = L.decideQualification({ precision: 'high', purpose: 'catalog', confidence: 0.9, signals: { productSpecific: true, destinationGiven: true } }, { ask_rounds: 6 }, cfg6);
-  assert.strictEqual(d.action, 'hold');
-  assert.strictEqual(d.notify, true);
-  assert.ok(d.reason.includes('已挖到'));
+  assert.strictEqual(d.action, 'send_material');
 });
-t('要目录判精准 + 问满 6 轮但只给过一个信号 → 转人工但不弹强通知，理由如实写未给具体需求（M2）', () => {
-  const d = L.decideQualification({ precision: 'high', purpose: 'catalog', confidence: 0.9, signals: { productSpecific: true } }, { ask_rounds: 6 }, cfg6);
+t('要目录未判 high 且问满 6 轮 → 转人工且附已挖到摘要', () => {
+  const d = L.decideQualification({ precision: 'unknown', purpose: 'catalog', confidence: 0.5, signals: { productSpecific: true } }, { ask_rounds: 6 }, cfg6);
   assert.strictEqual(d.action, 'hold');
   assert.strictEqual(d.notify, undefined);
-  assert.ok(d.reason.includes('仍未给具体需求'));
+  assert.ok(d.reason.includes('已挖到'));
 });
 t('问满 6 轮仍不明（没给具体需求）→ 转人工但不弹强通知', () => {
   const d = L.decideQualification({ precision: 'unknown', purpose: 'other', confidence: 0.25 }, { ask_rounds: 6 }, cfg6);
@@ -426,11 +429,34 @@ t('问满 6 轮仍不明（没给具体需求）→ 转人工但不弹强通知'
 });
 t('判定提示词写明挖到具体需求为止、最多 6 轮', () => {
   assert(qualify.includes('挖到具体需求') && qualify.includes('最多 6 轮'));
-  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.7');
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.14');
+  assert(qualify.includes('Importer / Wholesaler') && qualify.includes('5 cartons'));
+  assert(qualify.includes('身份待核实') && qualify.includes('身份真实'));
+  assert(worker.includes('chat.ad_body') && worker.includes('adContext: adBits.join'));
 });
-t('worker 有 notifyHandoff 且只在给出具体需求时调用', () => {
+t('主动跟进仅面向高精准明确产品需求，一轮不发收尾', () => {
+  assert(worker.includes("qualificationSignals.purchaseIntent !== 'clear'"));
+  assert(worker.includes('qualificationSignals.productSpecific || qualificationSignals.existingCustomer'));
+  const followup = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8')).followup;
+  assert.strictEqual(followup.minSilenceHours, 8);
+  assert.strictEqual(followup.maxSilenceHours, 12);
+  assert.strictEqual(followup.maxFollowups, 1);
+  assert.strictEqual(followup.sendClosing, false);
+  const settings = {
+    minSilenceHours: followup.minSilenceHours, maxSilenceHours: followup.maxSilenceHours,
+    maxFollowups: followup.maxFollowups, sendClosing: followup.sendClosing,
+  };
+  assert.strictEqual(L.followupDue({ silenceHours: 7.9, followupsSent: 0 }, settings).due, false);
+  assert.strictEqual(L.followupDue({ silenceHours: 8, followupsSent: 0 }, settings).due, true);
+  assert.strictEqual(L.followupDue({ silenceHours: 12, followupsSent: 0 }, settings).due, true);
+  assert.strictEqual(L.followupDue({ silenceHours: 12.1, followupsSent: 0 }, settings).due, false);
+  assert.strictEqual(L.followupDue({ silenceHours: 48, followupsSent: 1 }, settings).due, false);
+});
+t('具体需求和连续判定失败使用不同的人工通知', () => {
   assert(worker.includes('notifyHandoff') && worker.includes("POST /api/notifications") && worker.includes('decision.notify'));
-  assert(worker.includes("type: 'qualified_handoff'"));
+  assert(worker.includes("type: failed ? 'ai_reply_failed' : 'qualified_handoff'"));
+  assert(worker.includes('decision.notify && cfg.enabled && await notifyHandoff('));
+  assert(worker.includes('failures >= 2') && worker.includes('连续三次判定失败，未向客户发送消息'));
   assert(worker.includes('/whatsapp/session?chat='));
 });
 t('主库有 notifications 表', () => {
@@ -449,6 +475,28 @@ t('布局有右下角弹窗轮询（25 秒、常驻、去跟进/知道了）', (
   assert(layout.includes('去跟进') && layout.includes('知道了'));
   assert(layout.includes("localStorage.getItem('crm_wa_sound')"));
 });
+t('判定失败弹窗区分具体需求，旧通知中的纯标点昵称回退到会话编号', () => {
+  assert(layout.includes("n.type === 'ai_reply_failed'"));
+  assert(layout.includes("failed ? '自动回复失败' : '客户给出具体需求'"));
+  assert(layout.includes("failed ? '去回复' : '去跟进'"));
+  assert(layout.includes('WhatsApp 会话 #') && worker.includes('WhatsApp 会话 #'));
+  assert(layout.includes('WhatsApp 待人工处理'));
+});
+t('跟进先答客户问题，并优先使用已确认的上下文与目录链接', () => {
+  assert(qualify.includes('先直接回答客户最新提出的问题'));
+  assert(qualify.includes('不要让客户重复发已经看清'));
+  assert(qualify.includes('已核实的目录链接'));
+  assert(qualify.includes('不要把两项信息拼成一个问句'));
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.14');
+});
+t('付款安全疑虑停止自动回复和主动跟进', () => {
+  for (const text of [
+    'How secure is my payment because you are not under a B2B platform?',
+    'Is payment protected?', 'pay me naira', '付款凭证在哪里？',
+  ]) assert(require('./logic').PAYMENT_SECURITY_RE.test(text), text);
+  assert(!require('./logic').PAYMENT_SECURITY_RE.test('Can I pay by bank transfer?'));
+  assert(worker.includes('PAYMENT_SECURITY_RE.test(ctx.transcript'));
+});
 t('铃铛下拉挂未读通知数', () => {
   assert(layout.includes('客户给出具体需求') && layout.includes('notifUnread'));
 });
@@ -458,10 +506,7 @@ t('L2：点“去跟进”也标已读（M12：未读上限放宽到 50、弹窗
 });
 
 console.log('== v3.1 bug 修复：游标重试 / 额度 hold 不弹通知 / 文件接手误判 / 轮数与去重 ==');
-t('H1：游标只推进到连续成功的最后一条，失败停下次重跑', () => {
-  assert(worker.includes('advancedTo') && worker.includes("metaSet('cursor', advancedTo)"));
-  assert(worker.includes('游标停在') && worker.includes('下次重跑'));
-});
+t('H1：轮询统一读取持久化待办', () => assert(worker.includes('collectInbound(crm,queue') && worker.includes('queue.due()')));
 t('H1：processChat/processQualified 返回成功与否', () => {
   assert(worker.includes('async function processChat(item)') && worker.includes('return processQualified(item, chat, chatKey, msgId, customerText, hitSensitive)'));
 });
@@ -488,7 +533,7 @@ t('L5：HARD_STOP 日志写实际命中的模式，取不到写“高风险内�
   assert(worker.includes('hardHit') && worker.includes("customerText.match(logic.HARD_STOP_RE)"));
 });
 t('L12：回复与跟进串行跑，不再无 await 并发', () => {
-  assert(worker.includes('tick().then(() => followupTick())'));
+  assert(/await tick\(\);\s+await followupTick\(\);/.test(worker));
   assert(!worker.includes('tick(); followupTick();'));
 });
 t('L4：qualify 置信度百分制除以 100，不再大于 1 就按 1.0（L10 归一化口径一致）', () => {
@@ -501,6 +546,137 @@ t('M4：worker 调 decideQualification 时传会话绑定状态', () => {
 t('L11：破冰打法转人工节点与 v4 一致，不再写“答了 2 个及以上问题”', () => {
   assert(!icebreakers.includes('答了 2 个及以上问题'));
   assert(icebreakers.includes('追问到 6 轮上限仍未给具体需求'));
+});
+
+console.log('== v2.9 DeepSeek 升级：产品库/知识库检索 + 累计记忆 + 代理容错 ==');
+const C = require('./context');
+const Q = require('./qualify');
+t('多语种五金关键词映射到产品与知识库检索词', () => {
+  const ptTerms = C.extractSearchTerms('Preciso de fechaduras e dobradiças');
+  assert(ptTerms.includes('lock') && ptTerms.includes('hinge'));
+  const frTerms = C.extractSearchTerms('Bonjour, serrures et poignées SL8545');
+  assert(frTerms.includes('lock') && frTerms.includes('handle') && frTerms.includes('sl8545'));
+  const arTerms = C.extractSearchTerms('ابحث عن أقفال أبواب');
+  assert(arTerms.includes('lock'));
+});
+t('上下文检索器匹配真实产品与知识库（含定位过滤）', () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const mem = new DatabaseSync(':memory:');
+  mem.exec(`
+    CREATE TABLE product_categories(id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE products(id INTEGER PRIMARY KEY, name TEXT, name_en TEXT, model TEXT, unit TEXT, price REAL, currency TEXT, material TEXT, finish TEXT, moq REAL, moq_unit TEXT, lead_time_days INTEGER, pcs_per_ctn REAL, stock REAL, positioning TEXT, specs TEXT, description TEXT, notes TEXT, category_id INTEGER, status TEXT, updated_at TEXT);
+    CREATE TABLE knowledge_articles(id INTEGER PRIMARY KEY, title TEXT, category TEXT, tags TEXT, content TEXT, product_id INTEGER, updated_at TEXT);
+  `);
+  mem.prepare('INSERT INTO product_categories(id,name) VALUES(1,?)').run('门锁五金');
+  mem.prepare(`INSERT INTO products(id,name,name_en,model,unit,price,currency,material,finish,moq,moq_unit,lead_time_days,pcs_per_ctn,stock,positioning,specs,description,notes,category_id,status,updated_at)
+    VALUES(1,'豪华执手锁','Luxury Handle Lock','SL8545','PCS',0,'USD','锌合金','SN',100,'PCS',25,20,50,'高端款','85x45mm','','',1,'在售','2026-12-01')`).run();
+  mem.prepare(`INSERT INTO products(id,name,name_en,model,unit,price,currency,material,finish,moq,moq_unit,lead_time_days,pcs_per_ctn,stock,positioning,specs,description,notes,category_id,status,updated_at)
+    VALUES(2,'经济款合页','Economy Hinge','XH43','PCS',0,'USD','铁','GP',500,'PCS',15,100,200,'高流通款','4x3x2.5','','',1,'在售','2026-12-01')`).run();
+  mem.prepare(`INSERT INTO knowledge_articles(id,title,category,tags,content,product_id,updated_at)
+    VALUES(1,'门锁换装怎么量 backset、中心距和锁芯','选型指南','lock,handle,SL8545','下单前先核对中心距 85mm 与 backset 45mm。',NULL,'2026-12-01')`).run();
+  const block = C.formatBusinessContext(mem, 'Quero fechadura SL8545 para mercado高端精品');
+  assert(block.includes('SL8545'));
+  assert(!block.includes('XH43'));
+  assert(block.includes('选型指南'));
+});
+t('DeepSeek 判定启用 JSON 模式、累计记忆与代理重试通道', () => {
+  assert(qualify.includes('chatCompletion(key, {') && qualify.includes('json: opts.json'));
+  assert(qualify.includes('getHttpDispatcher(proxyUrl)'));
+  assert(qualify.includes('严禁使用“Just checking in”'));
+  const lines = Q.conversationContext({
+    customerProfile: 'Test Buyer',
+    numberRegion: '尼日利亚 (+234)',
+    hasOutgoing: true,
+    knownFacts: '产品已具体；目的地已给',
+    businessContext: '【产品线概览】共 10 款',
+    previousReplies: ['We carry rim locks and lock bodies in 24pcs/ctn.'],
+    transcript: '客户：how many cartons MOQ?',
+    previousQuestions: ['Which city is delivery for?'],
+  }).join('\n');
+  assert(lines.includes('已知累计线索（严禁重复询问这些内容）：产品已具体；目的地已给'));
+  assert(lines.includes('【产品线概览】共 10 款'));
+  assert(lines.includes('我方最近发过的回复（避免复用相同开头与句式）'));
+});
+t('WhatsApp 端内置顶（wa_pinned_at）与关联会话置顶均拦截自动回复', () => {
+  assert.strictEqual(L.isPinned({ wa_pinned_at: '2026-12-07 10:00:00' }), true);
+  assert.strictEqual(L.isPinned({ pinned_at: '', wa_pinned_at: '' }), false);
+  assert(worker.includes('isRelatedPinned(chat)') && worker.includes('isRelatedPinned(freshChat)') && worker.includes('isRelatedPinned(recheck)'));
+  assert(worker.includes('wa_pinned_at'));
+});
+
+t('公司地址从义乌登记资料填入，拦截误报并保留客户地址', () => {
+  const { verifiedCompanyAddress, renderCompanyLocation } = require('../src/waCompanyLocation');
+  const address = verifiedCompanyAddress('International Trade Mart, Yiwu, Zhejiang, China');
+  assert.equal(renderCompanyLocation('Our address is [[COMPANY_ADDRESS]].', address), 'Our address is ' + address + '.');
+  assert.equal(renderCompanyLocation('我方位于[[COMPANY_CITY]]。', address, 'zh'), '我方位于中国浙江省义乌市。');
+  assert.equal(renderCompanyLocation('Nous sommes basés à [[COMPANY_CITY]].', address), 'Nous sommes basés à Yiwu, Zhejiang, China.');
+  for (const bad of [
+    'Our factory and showroom are in Guangdong, China.',
+    'Our showroom is in Foshan, China.',
+    'Our factory is in Wenzhou, Zhejiang.',
+    'Nous sommes basés en Chine, à Foshan.',
+    '工厂在广东中山，出货港口走中山或深圳都方便。',
+    'Our address is 123 Fake Road, Yiwu.',
+    'Our factory is in [[COMPANY_CITY]].',
+  ]) assert.equal(renderCompanyLocation(bad, address), null, bad);
+  for (const good of [
+    'Noted your Guangzhou warehouse for sea cargo.',
+    'Your warehouse: Foshan.',
+    '您的工厂在广州。我们在准备报价。',
+    '在广州的货代已确认。',
+  ]) assert.equal(renderCompanyLocation(good, address), good);
+  assert.equal(verifiedCompanyAddress('Guangdong, China'), '');
+  assert.equal(renderCompanyLocation('Our address is [[COMPANY_ADDRESS]].', ''), null);
+});
+
+t('unsafeDraft 放行知识库已核实目录链接、CRM 参考价与 8 位 HS 编码，仍拦截未核实外链/价格/电话', () => {
+  const ctx = '【匹配到的真实产品】\n- 门锁 [8801]｜参考价:USD3.25\n【CRM 知识库参考】\n- [产品资料｜目录] 官网目录 https://causte.com/catalog.pdf';
+  const allowed = L.extractAllowedContext(ctx);
+  assert.deepStrictEqual(allowed.allowedUrls, ['causte.com/catalog.pdf']);
+  assert.deepStrictEqual(allowed.allowedPrices, [3.25]);
+  assert.strictEqual(L.unsafeDraft('Here is our catalog: https://causte.com/catalog.pdf', allowed), '');
+  assert.strictEqual(L.unsafeDraft('Reference price is USD 3.25, HS code 83014000.', allowed), '');
+  assert.strictEqual(L.unsafeDraft('Visit https://evil.com/phish', allowed), '含外部链接');
+  assert.strictEqual(L.unsafeDraft('Reference price is USD 9.99', allowed), '含疑似价格');
+  assert.strictEqual(L.unsafeDraft('Call me at +86 13800138000', allowed), '含疑似联系电话');
+  assert.strictEqual(L.unsafeDraft('HS code 83014000 for 500 pcs'), '');
+});
+
+t('runtime 配置分离：config.json 不存明文 sessionCookie，且可合并读取 .runtime.json', () => {
+  const os = require('os');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-rt-'));
+  const cfgPath = path.join(tmpDir, 'config.json');
+  const rt = require('./runtime');
+  rt.saveSplitConfig(cfgPath, { enabled: true, sessionCookie: 'secret_sid_123', botUserId: 3, resumeAfterId: 99 });
+  const rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  assert.strictEqual(rawCfg.sessionCookie, '');
+  assert.strictEqual(rawCfg.resumeAfterId, undefined);
+  const merged = rt.loadMergedConfig(cfgPath);
+  assert.strictEqual(merged.sessionCookie, 'secret_sid_123');
+  assert.strictEqual(merged.botUserId, 3);
+  assert.strictEqual(merged.resumeAfterId, 99);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+t('12-25 审计修复：拦一次多问、拦已报数量仍反问、拦未谈运输先问货代、统一 200 pcs MOQ 与按日导出', () => {
+  // 一次两问硬拦截
+  assert.strictEqual(L.hasBlockedQuestion('Have you imported from China before? Do you have a shipping agent?', []), true);
+  // 客户已报 10000 sets，禁止再问数量
+  assert.strictEqual(L.hasBlockedQuestion('How many sets do you need?', [], { customerText: 'I need 10000 sets' }), true);
+  assert.strictEqual(L.hasBlockedQuestion('How many sets do you need?', [], { quantityGiven: true }), true);
+  assert.strictEqual(L.hasBlockedQuestion('Are you targeting premium or mass market?', [], { quantityGiven: true }), false);
+  // 未聊到物流前禁止主动问货代/中国仓库
+  assert.strictEqual(L.hasBlockedQuestion('Do you have a shipping agent in China?', [], { allowShippingQuestion: false }), true);
+  assert.strictEqual(L.hasBlockedQuestion('Do you have a shipping agent in China?', [], { allowShippingQuestion: true }), false);
+  // MOQ 统一 200 pcs/model + 5 cartons 转人工核对
+  assert(qualify.includes('200 pcs / model') && qualify.includes('5 箱广告活动款'));
+  // 按日审计导出接口存在
+  const arStats = require('../src/autoReplyStats');
+  assert.strictEqual(typeof arStats.dailyAudit, 'function');
+  assert.strictEqual(typeof arStats.auditCsv, 'function');
+  const csvRes = arStats.auditCsv('2099-01-01');
+  assert.strictEqual(csvRes.date, '2099-01-01');
+  assert(csvRes.csv.includes('AI回复原文'));
 });
 
 if (!process.exitCode) console.log('\n全部 ' + pass + ' 项通过 ✓');

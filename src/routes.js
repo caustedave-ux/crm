@@ -21,8 +21,13 @@ const pagesAi = require('./views/pages_ai');
 const { buildContext } = require('./aiContext');
 const pagesMap = require('./views/pages_map'); // 客户星空统计页
 const pagesWa = require('./views/pages_wa');   // WhatsApp 实时会话
+const pagesAds = require('./views/pages_ads');
+const { adInboxPage } = require('./views/pages_ad_inbox');
+const adPerformance = require('./adPerformance');
 const pagesLogistics = require('./views/pages_logistics'); // 物流跟踪
 const wa = require('./wa');
+const waCompose = require('./waCompose');
+const { BLOCKED_ERROR } = require('./waBlocklist');
 const waSiteLink = require('./waSiteLink');
 const waCustomerVerification = require('./waCustomerVerification');
 const customerTiers = require('./customerTiers');
@@ -189,6 +194,117 @@ function registerRoutes(app, router) {
     }
   });
   router.get('/stats', (ctx) => ctx.res.send(pagesMap.starmapPage(ctx)));
+  router.get('/ad-inbox', (ctx) => ctx.res.send(adInboxPage(ctx)));
+  router.get('/ad-performance', (ctx) => ctx.res.send(pagesAds.adPerformancePage(ctx)));
+  function adSpendExportRange(ctx) {
+    const from = String(ctx.query.from || '').trim() || '0000-01-01';
+    const to = String(ctx.query.to || '').trim() || todayStr();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) return null;
+    return { from, to };
+  }
+  function adPerformanceExportData(ctx) {
+    const range = adSpendExportRange(ctx);
+    if (!range) return null;
+    const report = adPerformance.buildReport(ctx.user.id, range.from, range.to);
+    const spendRows = adPerformance.listSpend(ctx.user.id, range.from, range.to);
+    const money = amount => Number(amount || 0).toFixed(2);
+    const percent = (numerator, denominator) => denominator ? (numerator * 100).toFixed(1) + '%' : '—';
+    const currencyTotals = row => Object.entries(row.spend).map(([currency, amount]) => currency + ' ' + money(amount)).join(' / ') || '未导入';
+    const acquisitionCost = row => Object.entries(row.spend).map(([currency, amount]) => row.effective ? currency + ' ' + money(amount / row.effective) : currency + ' —').join(' / ') || '未导入花费';
+    const headers = ['广告名称', '广告 ID', '广告系列', '广告组', '广告会话数', '有效询盘数', '有效询盘率', '精准客户数', '精准客户率', '正式报价数', '报价率', '成交数', '成交率', '绑定客户数', '有效询盘绑定率', '广告花费', '有效客户成本', '花费状态', '首日已回复', '首日再回话', '首日再回话率'];
+    const rows = report.rows.map(row => [row.display_name, row.source_id, row.campaign_name, row.ad_set_name,
+      row.total, row.effective, percent(row.effective, row.total), row.precise, percent(row.precise, row.effective),
+      row.quoted, percent(row.quoted, row.precise), row.won, percent(row.won, row.quoted), row.bound,
+      percent(row.bound, row.effective), currencyTotals(row), acquisitionCost(row),
+      Object.keys(row.spend).length ? '已导入' : '未导入', row.replied, row.returned, percent(row.returned, row.replied)]);
+    return { ...range, report, spendRows, headers, rows };
+  }
+  router.get('/ad-performance/export.xlsx', async (ctx) => {
+    const data = adPerformanceExportData(ctx);
+    if (!data) return ctx.res.json(400, { error: '导出日期范围无效' });
+    const spendRows = data.spendRows.map(row => [row.spend_date, row.ad_name, row.source_id, row.campaign_name, row.ad_set_name, row.currency, Number(row.amount) || 0]);
+    const explanation = spendRows.length
+      ? [['导出范围', `${data.from} 至 ${data.to}`], ['广告效果数据', '按 WhatsApp 广告首次归因日期统计'], ['广告花费数据', '来自已导入的 Meta 日级花费记录']]
+      : [['导出范围', `${data.from} 至 ${data.to}`], ['广告效果数据', '按 WhatsApp 广告首次归因日期统计'], ['广告花费数据', '该日期范围内暂无已导入的 Meta 日级花费记录']];
+    const buffer = await excel.buildXlsx([
+      { name: '广告效果', headers: data.headers, rows: data.rows },
+      { name: 'Meta日花费', headers: ['日期', '广告名称', '广告 ID', '广告系列', '广告组', '币种', '花费金额'], rows: spendRows },
+      { name: '导出说明', headers: ['项目', '内容'], rows: explanation },
+    ]);
+    ctx.res.writeHead(200, {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="meta-ad-performance-${data.from}-${data.to}.xlsx"`,
+    });
+    ctx.res.end(buffer);
+  });
+  router.get('/ad-performance/export.csv', (ctx) => {
+    const data = adPerformanceExportData(ctx);
+    if (!data) return ctx.res.json(400, { error: '导出日期范围无效' });
+    const quote = value => {
+      let text = String(value ?? '');
+      if (/^[=+@\-\t\r]/.test(text)) text = "'" + text;
+      return '"' + text.replace(/"/g, '""') + '"';
+    };
+    const csv = '\uFEFF' + [data.headers, ...data.rows].map(row => row.map(quote).join(',')).join('\r\n');
+    ctx.res.writeHead(200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="meta-ad-performance-${data.from}-${data.to}.csv"`,
+    });
+    ctx.res.end(csv);
+  });
+  router.get('/ad-performance/spend.xlsx', async (ctx) => {
+    const range = adSpendExportRange(ctx);
+    if (!range) return ctx.res.json(400, { error: '导出日期范围无效' });
+    const rows = adPerformance.listSpend(ctx.user.id, range.from, range.to)
+      .map(row => [row.spend_date, row.ad_name, row.source_id, row.campaign_name, row.ad_set_name, row.currency, Number(row.amount) || 0]);
+    const buffer = await excel.buildXlsx([{ name: 'Meta广告花费', headers: ['日期', '广告名称', '广告 ID', '广告系列', '广告组', '币种', '花费金额'], rows }]);
+    ctx.res.writeHead(200, {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="meta-ad-spend-${range.from}-${range.to}.xlsx"`,
+    });
+    ctx.res.end(buffer);
+  });
+  router.get('/ad-performance/spend.csv', (ctx) => {
+    const range = adSpendExportRange(ctx);
+    if (!range) return ctx.res.json(400, { error: '导出日期范围无效' });
+    const quote = value => {
+      let text = String(value ?? '');
+      if (/^[=+@\-\t\r]/.test(text)) text = "'" + text;
+      return '"' + text.replace(/"/g, '""') + '"';
+    };
+    const rows = adPerformance.listSpend(ctx.user.id, range.from, range.to).map(row => [
+      row.spend_date, row.ad_name, row.source_id, row.campaign_name, row.ad_set_name, row.currency, Number(row.amount) || 0,
+    ]);
+    const csv = '\uFEFF' + [['日期', '广告名称', '广告 ID', '广告系列', '广告组', '币种', '花费金额'], ...rows]
+      .map(row => row.map(quote).join(',')).join('\r\n');
+    ctx.res.writeHead(200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="meta-ad-spend-${range.from}-${range.to}.csv"`,
+    });
+    ctx.res.end(csv);
+  });
+  router.post('/ad-performance/import', async (ctx) => {
+    const date = value => {
+      const normalized = String(value || '').trim();
+      return /^\d{4}-\d{2}-\d{2}$/.test(normalized) ? normalized : '';
+    };
+    const from = date(ctx.body.from), to = date(ctx.body.to);
+    const back = '/ad-performance' + (from && to ? '?from=' + from + '&to=' + to : '');
+    const file = ctx.files && ctx.files.file;
+    if (!file || !Buffer.isBuffer(file.data)) return fail(ctx, '请选择 Meta 广告花费 CSV 或 XLSX 文件', back);
+    const filename = String(file.filename || file.name || '').toLowerCase();
+    if (!/\.(csv|xlsx)$/.test(filename)) return fail(ctx, '文件格式只支持 CSV 或 XLSX', back);
+    if (file.data.length > 20 * 1024 * 1024) return fail(ctx, '文件不能超过 20MB', back);
+    try {
+      const rows = await excel.readTabularRows(file.data, filename);
+      if (!rows.length) return fail(ctx, '文件中没有可导入的数据行', back);
+      const result = adPerformance.importSpend(ctx.user.id, rows);
+      if (result.errors.length) return fail(ctx, '未导入任何记录：' + result.errors.slice(0, 3).join('；'), back);
+      return ok(ctx, '已导入或更新 ' + result.imported + ' 条广告日花费记录', back);
+    } catch (error) {
+      return fail(ctx, '文件解析失败：' + String(error.message || error).slice(0, 180), back);
+    }
+  });
   router.get('/map', (ctx) => ctx.res.redirect('/stats')); // 旧世界地图入口跳转至统计
   router.get('/api/crm/starmap', (ctx) => {
     // 统计视图：按实施方案展示全部客户全景（周会大屏/全公司概览）
@@ -226,6 +342,32 @@ function registerRoutes(app, router) {
     ctx.res.json(200, { customers });
   });
   router.get('/dashboard', (ctx) => ctx.res.send(pagesCore.dashboardPage(ctx)));
+  router.post('/api/auto-reply/followup-queue', (ctx) => {
+    if (ctx.user.role!=='admin') return ctx.res.json(403,{ok:false,error:'仅管理员可操作自动回复跟进队列'});
+    const {openState,enqueueMissed}=require('./autoReplyFollowupQueue');
+    let state;
+    try {
+      state=openState();
+      const result=enqueueMissed(state,dbx.db,ctx.user.id,ctx.body,nowStr());
+      return ctx.res.json(200,result);
+    }catch(e){return ctx.res.json(500,{ok:false,error:'写入跟进队列失败：'+String(e.message||e).slice(0,160)});}
+    finally{state?.close();}
+  });
+  router.get('/api/auto-reply/audit', (ctx) => {
+    if (ctx.user.role !== 'admin') return ctx.res.json(403, { ok: false, error: '仅管理员可查看自动回复审计日志' });
+    const data = require('./autoReplyStats').dailyAudit(ctx.query.date);
+    return ctx.res.json(200, { ok: true, ...data });
+  });
+  router.get('/api/auto-reply/audit.csv', (ctx) => {
+    if (ctx.user.role !== 'admin') return ctx.res.json(403, { ok: false, error: '仅管理员可导出自动回复审计日志' });
+    const { date, csv } = require('./autoReplyStats').auditCsv(ctx.query.date);
+    ctx.res.writeHead(200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="auto-reply-audit-${date}.csv"`,
+      'Cache-Control': 'no-store',
+    });
+    ctx.res.end(csv);
+  });
   router.post('/dashboard/todo', (ctx) => {
     const text = String(ctx.body.text || '').trim();
     if (text) { run('INSERT INTO todos(text,done,created_at) VALUES(?,0,?)', text, nowStr()); }
@@ -251,6 +393,11 @@ function registerRoutes(app, router) {
   router.get('/suppliers/:sid/products/new', (ctx) => ctx.res.send(pagesCore.supplierProductFormPage(ctx)));
   router.get('/supplier-products/:id/edit', (ctx) => ctx.res.send(pagesCore.supplierProductFormPage(ctx)));
   router.get('/followups', (ctx) => ctx.res.send(pagesCore.followupsPage(ctx)));
+  router.get('/api/customers/:id/followups', (ctx) => {
+    const html = pagesCore.followupHistory(ctx);
+    if (html === null) return ctx.res.json(404, { ok: false, error: '客户不存在或无权访问' });
+    return ctx.res.json(200, { ok: true, html });
+  });
   router.get('/knowledge', (ctx) => ctx.res.send(pagesKnowledge.knowledgePage(ctx)));
   router.get('/knowledge/new', (ctx) => ctx.res.send(pagesKnowledge.knowledgeFormPage(ctx)));
   router.get('/knowledge/:id/edit', (ctx) => {
@@ -310,7 +457,10 @@ function registerRoutes(app, router) {
   router.get('/templates', (ctx) => ctx.res.send(pagesDocs.templatesPage(ctx)));
   router.get('/templates/new', (ctx) => ctx.res.send(pagesDocs.templateFormPage(ctx)));
   router.get('/templates/:id/edit', (ctx) => ctx.res.send(pagesDocs.templateFormPage(ctx)));
-  router.get('/settings', (ctx) => ctx.res.send(pagesDocs.settingsPage(ctx)));
+  router.get('/settings', (ctx) => {
+    if (ctx.user.role === 'admin') ctx.codexReady = require('./codexAssistant').configStatus();
+    ctx.res.send(pagesDocs.settingsPage(ctx));
+  });
 
   // ---------- 供应商供应产品 ----------
   router.post('/suppliers/:id/products/new', (ctx) => {
@@ -366,12 +516,12 @@ function registerRoutes(app, router) {
   router.post('/customer-tiers/recalculate', (ctx) => {
     customerTiers.refreshTiers(ctx.user.id, { force: true });
     const result = customerTiers.ensureTierActions(ctx.user.id);
-    ok(ctx, '客户分层已重新计算；新建 ' + result.created + ' 条周期跟进，关闭 ' + result.cancelled + ' 条过期自动任务', '/customer-tiers');
+    ok(ctx, '客户分层已重新计算；新建 ' + result.created + ' 条周期任务，关闭 ' + result.cancelled + ' 条过期自动任务', '/customer-tiers');
   });
   router.post('/customer-tiers/:id/override', (ctx) => {
     try {
       const result = customerTiers.setTierOverride(ctx.user.id, ctx.params.id, ctx.body.tier_override, ctx.body.do_not_contact === '1');
-      ok(ctx, '客户分层已更新；新建 ' + result.created + ' 条周期跟进，关闭 ' + result.cancelled + ' 条自动任务', '/customer-tiers');
+      ok(ctx, '客户分层已更新；新建 ' + result.created + ' 条周期任务，关闭 ' + result.cancelled + ' 条自动任务', '/customer-tiers');
     } catch (e) {
       fail(ctx, e.message, '/customer-tiers');
     }
@@ -473,7 +623,7 @@ function registerRoutes(app, router) {
     try {
       briefings.saveBriefing(ctx.user.id, ctx.params.id, ctx.body);
       await briefings.sendBriefing(ctx.user.id, ctx.params.id);
-      ok(ctx, '行业简报已通过 WhatsApp 发送，本月 B 类跟进已自动完成', '/briefings/' + ctx.params.id);
+      ok(ctx, '行业简报已通过 WhatsApp 发送，已写入客户跟进历史', '/briefings/' + ctx.params.id);
     } catch (e) { fail(ctx, '发送失败：' + e.message, '/briefings/' + ctx.params.id); }
   });
   // ---------- 客户 ----------
@@ -559,7 +709,10 @@ function registerRoutes(app, router) {
   router.post('/activities/:id/delete', (ctx) => {
     const a = get('SELECT * FROM activities WHERE id=? AND user_id=?', ctx.params.id, ctx.user.id);
     if (a) {
-      run('DELETE FROM activities WHERE id=?', a.id);
+      dbx.transaction(() => {
+        run("UPDATE tier_actions SET status='cancelled',completed_at=? WHERE activity_id=? AND user_id=? AND status='pending'",nowStr(),a.id,ctx.user.id);
+        run('DELETE FROM activities WHERE id=? AND user_id=?',a.id,ctx.user.id);
+      });
       const back = String(ctx.body.return_to || '') === '/followups' ? '/followups' : '/customers/' + a.customer_id;
       ok(ctx, '记录已删除', back);
     } else ctx.res.redirect('/customers');
@@ -717,7 +870,20 @@ function registerRoutes(app, router) {
   router.get('/whatsapp', (ctx) => ctx.res.redirect('/whatsapp/session'));
 
   // ---------- WhatsApp 内置会话（Baileys） ----------
-  router.get('/whatsapp/session', (ctx) => ctx.res.send(pagesWa.sessionPage(ctx)));
+  router.get('/whatsapp/session', async (ctx) => {
+    await waCompose.ready;
+    ctx.res.send(pagesWa.sessionPage(ctx));
+  });
+  router.get('/whatsapp/blocklist', (ctx) => ctx.res.send(pagesWa.blocklistPage(ctx)));
+  router.post('/whatsapp/blocklist/unblock', async (ctx) => {
+    const back = '/whatsapp/blocklist';
+    const entry = get(`SELECT b.* FROM wa_blocklist b JOIN wa_accounts a ON a.id=b.account_id
+      WHERE a.user_id=? AND b.jid=?`, ctx.user.id, String(ctx.body.jid || ''));
+    if (!entry) return fail(ctx, '黑名单联系人不存在或已解除拉黑', back);
+    const result = await wa.setContactBlocked(ctx.user.id, entry.jid, entry.phone, false);
+    if (!result.ok) return fail(ctx, result.error, back);
+    ok(ctx, '已解除拉黑', back);
+  });
   router.get('/whatsapp/site-link', (ctx) => ctx.res.send(pagesWa.siteLinkPage(ctx)));
   router.post('/whatsapp/site-link/settings', (ctx) => {
     const back = '/whatsapp/site-link';
@@ -741,6 +907,24 @@ function registerRoutes(app, router) {
     const summary = '已发送 ' + result.sent + ' 个会话' + (result.skipped ? '，跳过 ' + result.skipped + ' 个' : '');
     if (result.error) return fail(ctx, summary + '。' + result.error, back);
     return ok(ctx, summary, back);
+  });
+
+  router.get('/whatsapp/spring-campaign', async (ctx) => {
+    if(ctx.user.role!=='admin')return ctx.res.send(pagesCore.notFoundPage(ctx,'仅管理员可查看此活动'));
+    const campaign=require('./springFestivalCampaign');
+    const state=require('./autoReplyFollowupQueue').openState();
+    try { const data=await campaign.snapshot(state,dbx.db,ctx.user.id); return ctx.res.send(pagesWa.springCampaignPage(ctx,data)); }
+    catch(e){return ctx.res.send(pagesCore.notFoundPage(ctx,'春节活动状态读取失败：'+String(e.message||e).slice(0,120)));}
+    finally{state.close();}
+  });
+  router.post('/whatsapp/spring-campaign/start', async (ctx) => {
+    if(ctx.user.role!=='admin')return fail(ctx,'仅管理员可启动春节通知活动','/whatsapp/session');
+    const state=require('./autoReplyFollowupQueue').openState();
+    try{
+      const result=await require('./springFestivalCampaign').start(state,dbx.db,ctx.user.id,nowStr());
+      return ok(ctx,result.already?'春节活动已经锁定，未创建重复队列':'已锁定 '+result.audience+' 个会话并加入 Worker 计划队列（每天最多 50 个）。置顶排除 '+result.excludedPinned+' 个，群聊排除 '+result.excludedGroup+' 个，旧活动结果未确认排除 '+result.excludedUnconfirmed+' 个。','/whatsapp/spring-campaign');
+    }catch(e){return fail(ctx,'春节活动启动失败：'+String(e.message||e).slice(0,160),'/whatsapp/spring-campaign');}
+    finally{state.close();}
   });
 
   // WhatsApp 自动回复总开关（管理员）：开启时自动写入当前会话并启动独立 worker。
@@ -816,8 +1000,8 @@ function registerRoutes(app, router) {
   router.post('/whatsapp/proxy-test', async (ctx) => {
     setSetting('wa_proxy', String(ctx.body.proxy || '').trim());
     const r = await wa.testProxy();
-    ok(ctx, r.ok ? ('连通正常：HTTP ' + r.status + '，' + r.ms + 'ms（' + r.via + '）') : ('连不通：' + r.error + '（' + r.via + '）'),
-      waBack(ctx));
+    if (!r.ok) return fail(ctx, 'WhatsApp WebSocket 连接失败，请检查代理出口。' + r.error, waBack(ctx));
+    ok(ctx, 'WhatsApp WebSocket 握手成功，耗时 ' + r.ms + ' 毫秒。设备登录状态请看「我的 WhatsApp」。', waBack(ctx));
   });
 
   // 会话可见性：账号本人，或绑定的客户归属本人
@@ -836,6 +1020,23 @@ function registerRoutes(app, router) {
     return get(`SELECT c.* FROM wa_chats c WHERE c.id=? AND c.account_id IN
       (SELECT id FROM wa_accounts WHERE user_id=?)`, id, userId);
   }
+
+  function visibleChatMessage(chat, userId, messageId) {
+    const { scope, params } = wa.chatMessageArgs(chat, userId);
+    return get(`SELECT * FROM wa_messages WHERE id=? AND ${scope}`, messageId, ...params);
+  }
+
+  router.post('/whatsapp/chat/:id/blocklist', async (ctx) => {
+    const chat = ownedChat(ctx.params.id, ctx.user.id);
+    if (!chat) return fail(ctx, '会话不存在或无权操作', '/whatsapp/session');
+    const back = '/whatsapp/session?chat=' + chat.id;
+    const action = ctx.body.action;
+    if (action !== 'block' && action !== 'unblock') return fail(ctx, '无效的黑名单操作', back);
+    if (chat.is_group) return fail(ctx, '仅支持拉黑 WhatsApp 单聊联系人', back);
+    const result = await wa.setContactBlocked(ctx.user.id, chat.jid, chat.phone, action === 'block');
+    if (!result.ok) return fail(ctx, result.error, back);
+    ok(ctx, action === 'block' ? '已加入 WhatsApp 黑名单' : '已解除拉黑', back);
+  });
 
   // WhatsApp 客户分类：仅“新询盘”允许手动标记，其余分类由跟进和单据自动计算。
   router.post('/whatsapp/chat/:id/category', (ctx) => {
@@ -933,7 +1134,13 @@ function registerRoutes(app, router) {
     }
     run('UPDATE wa_chats SET customer_id=?, sync_followup=CASE WHEN ? IS NULL THEN 0 ELSE 1 END, updated_at=? WHERE id=?',
       cid, cid, nowStr(), chat.id);
-    if (cid) wa.copyAdAttributionToCustomer(cid, chat);
+    if (cid) {
+      wa.copyAdAttributionToCustomer(cid, chat);
+      if (!chat.is_group) {
+        const synced = wa.syncChatFollowup(chat.id);
+        if (!synced.ok && synced.error !== '这个会话还没有消息') return fail(ctx, '绑定成功，跟进同步未完成：' + synced.error, '/whatsapp/session?chat=' + chat.id);
+      }
+    }
     ok(ctx, cid ? '已绑定客户' : '已取消绑定', '/whatsapp/session?chat=' + chat.id);
   });
 
@@ -983,8 +1190,24 @@ function registerRoutes(app, router) {
       if (!r.ok) return fail(ctx, '自动同步开启失败：' + r.error, '/whatsapp/session?chat=' + chat.id);
       extra = '，已同步 ' + r.messages + ' 条消息';
     }
-    ok(ctx, next ? '已开启自动同步跟进' + extra : '已关闭自动同步，历史跟进不会删除', '/whatsapp/session?chat=' + chat.id);
+    ok(ctx, next ? '已开启聊天正文同步' + extra : '已关闭聊天正文同步，发信时间仍用于更新已有沟通提醒', '/whatsapp/session?chat=' + chat.id);
   });
+
+  async function prepareManualSend(ctx, chat, text, firstFile) {
+    if (wa.isBlockedChat(chat)) return { error: BLOCKED_ERROR, status: 409 };
+    if (!text) return { text };
+    if (/^audio\//i.test(firstFile?.contentType || '')) return { error: '语音附件不支持附言，请将文字单独发送。未发送' };
+    await waCompose.ready;
+    const mode = String(ctx.body.send_language || 'auto').trim();
+    const prepared = await waCompose.prepare(text, mode, () => wa.customerLanguage(chat, ctx.user.id), wa.callTranslate);
+    if (prepared.translated) {
+      const fresh = ownedChat(chat.id, ctx.user.id);
+      if (!fresh || fresh.account_id !== chat.account_id || fresh.jid !== chat.jid || wa.isBlockedChat(fresh)) {
+        return { error: '会话已变更或不可发送，请刷新后重试。未发送', status: 409 };
+      }
+    }
+    return prepared;
+  }
 
   router.post('/whatsapp/send', async (ctx) => {
     // 会话页用 Ajax 提交，避免发送一条消息就整页刷新；旧浏览器仍保留表单跳转兜底。
@@ -1003,23 +1226,28 @@ function registerRoutes(app, router) {
       return fail(ctx, '消息内容为空', '/whatsapp/session?chat=' + chat.id);
     }
     const quoteId = parseInt(ctx.body.quote_id, 10) || 0;
-    const quotedRow = quoteId
-      ? get('SELECT * FROM wa_messages WHERE id=? AND account_id=? AND chat_jid=?', quoteId, chat.account_id, chat.jid)
-      : null;
+    const quotedRow = quoteId ? visibleChatMessage(chat, ctx.user.id, quoteId) : null;
     if (quoteId && !quotedRow) {
       if (wantsJson) return ctx.res.json(400, { ok: false, error: '被引用的消息不存在或不属于当前会话' });
       return fail(ctx, '被引用的消息不存在或不属于当前会话', '/whatsapp/session?chat=' + chat.id);
     }
+    const autoReply = String(ctx.body.auto_reply || '').trim() === '1';
+    const prepared = autoReply ? { text } : await prepareManualSend(ctx, chat, text, one);
+    if (prepared.error) {
+      if (wantsJson) return ctx.res.json(prepared.status || 422, { ok: false, error: prepared.error });
+      return fail(ctx, prepared.error, '/whatsapp/session?chat=' + chat.id);
+    }
     let r;
     if (hasAttachment) {
-      r = await wa.sendMedia(ctx.user.id, chat.jid, Object.assign({}, one, { caption: text }), quotedRow);
+      r = await wa.sendMedia(ctx.user.id, chat.jid, { ...one, caption: prepared.text, originalCaption: prepared.original }, quotedRow, autoReply);
     } else {
-      r = await wa.sendText(ctx.user.id, chat.jid, text, quotedRow);
+      r = await wa.sendText(ctx.user.id, chat.jid, prepared.text, quotedRow, autoReply, prepared.original);
     }
     if (wantsJson) {
       return ctx.res.json(r.ok ? 200 : 502, {
         ok: !!r.ok,
         chat_id: chat.id,
+        message_id: autoReply && r.ok ? Number(r.messageId)||undefined : undefined,
         error: r.ok ? '' : (r.error || '发送失败'),
       });
     }
@@ -1041,11 +1269,12 @@ function registerRoutes(app, router) {
     }
     const text = String(ctx.body.text || '').trim();
     const quoteId = parseInt(ctx.body.quote_id, 10) || 0;
-    const quotedRow = quoteId
-      ? get('SELECT * FROM wa_messages WHERE id=? AND account_id=? AND chat_jid=?', quoteId, chat.account_id, chat.jid)
-      : null;
+    const quotedRow = quoteId ? visibleChatMessage(chat, ctx.user.id, quoteId) : null;
     if (quoteId && !quotedRow) return ctx.res.json(400, { ok: false, error: '被引用的消息不存在或不属于当前会话' });
-    const units = files.map((file, index) => Object.assign({}, file, { caption: index === 0 ? text : '' }));
+    const prepared = await prepareManualSend(ctx, chat, text, files[0]);
+    if (prepared.error) return ctx.res.json(prepared.status || 422, { ok: false, error: prepared.error });
+    const units = files.map((file, index) => index === 0
+      ? { ...file, caption: prepared.text, originalCaption: prepared.original } : { ...file, caption: '' });
     const results = await wa.sendMediaBatch(ctx.user.id, chat.jid, units, quotedRow);
     const sent = results.filter(item => item && item.ok).length;
     ctx.res.json(200, {
@@ -1060,6 +1289,7 @@ function registerRoutes(app, router) {
   router.get('/api/wa/draft', async (ctx) => {
     const chat = ownedChat(ctx.query.chat_id, ctx.user.id);
     if (!chat) return ctx.res.json(400, { ok: false, error: '会话不存在或无权操作' });
+    if (wa.isBlockedChat(chat)) return ctx.res.json(409, { ok: false, error: BLOCKED_ERROR });
     try {
       const r = await wa.draftReply(ctx.user.id, chat.id);
       ctx.res.json(r.ok ? 200 : 400, r);
@@ -1085,10 +1315,9 @@ function registerRoutes(app, router) {
   router.post('/api/wa/translate', async (ctx) => {
     const text = String(ctx.body.text || '').trim();
     const target = String(ctx.body.target || '').trim();
-    const allowed = ['en', 'fr', 'ar', 'es', 'ru'];
     if (!text) return ctx.res.json(400, { ok: false, error: '请先输入要翻译的内容' });
     if (text.length > 4000) return ctx.res.json(400, { ok: false, error: '单次翻译最多 4000 字' });
-    if (!allowed.includes(target)) return ctx.res.json(400, { ok: false, error: '不支持的目标语言' });
+    if (!waCompose.supported(target) || target === 'zh') return ctx.res.json(400, { ok: false, error: '不支持的目标语言' });
     try {
       const r = await wa.callTranslate(text, target);
       return ctx.res.json(r.ok ? 200 : 400, r);
@@ -1097,12 +1326,23 @@ function registerRoutes(app, router) {
     }
   });
 
+  router.post('/api/wa/transcribe/:id', (ctx) => {
+    const message = get(`SELECT m.id,m.kind,m.media_path,m.transcription_status,m.transcription,m.translated
+      FROM wa_messages m JOIN wa_chats c ON c.account_id=m.account_id AND c.jid=m.chat_jid
+      WHERE m.id=? AND (${wa.visibleChatsSql()})`, ctx.params.id, ctx.user.id, ctx.user.id);
+    if (!message || message.kind !== 'audio') return ctx.res.json(404, { ok: false, error: '语音消息不存在或无权操作' });
+    if (!message.media_path) return ctx.res.json(400, { ok: false, error: '语音文件尚未保存' });
+    const result = wa.enqueueVoiceTranscription(message.id);
+    if (!result.ok) return ctx.res.json(400, result);
+    return ctx.res.json(202, { ok: true, status: result.status || 'queued' });
+  });
+
   // 单条消息置顶 / 取消置顶：只在本地 CRM 里标记，不改动 WhatsApp 客户端聊天。
   router.post('/api/wa/message-pin', (ctx) => {
     const chat = visibleChat(ctx.body.chat_id, ctx.user.id);
     if (!chat) return ctx.res.json(404, { ok: false, error: '会话不存在或无权操作' });
     const mid = parseInt(ctx.body.message_id, 10) || 0;
-    const row = mid ? get('SELECT id FROM wa_messages WHERE id=? AND account_id=? AND chat_jid=?', mid, chat.account_id, chat.jid) : null;
+    const row = mid ? visibleChatMessage(chat, ctx.user.id, mid) : null;
     if (!row) return ctx.res.json(404, { ok: false, error: '消息不存在' });
     const pin = String(ctx.body.pin) === '1';
     run('UPDATE wa_messages SET pinned_at=? WHERE id=?', pin ? nowStr() : '', row.id);
@@ -1115,18 +1355,32 @@ function registerRoutes(app, router) {
     if (!title || !content) return fail(ctx, '快捷回复名称和内容不能为空', '/whatsapp/session?chat=' + (ctx.body.chat_id || ''));
     if (title.length > 80 || content.length > 4000) return fail(ctx, '快捷回复过长', '/whatsapp/session?chat=' + (ctx.body.chat_id || ''));
     const t = nowStr();
-    run('INSERT INTO wa_quick_replies(user_id,title,content,usage_count,created_at,updated_at) VALUES(?,?,?,0,?,?)',
-      ctx.user.id, title, content, t, t);
+    const max = get('SELECT COALESCE(MAX(sort_order),0) AS m FROM wa_quick_replies WHERE user_id=?', ctx.user.id);
+    const next = (max ? Number(max.m) : 0) + 1;
+    run('INSERT INTO wa_quick_replies(user_id,title,content,usage_count,sort_order,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+      ctx.user.id, title, content, 0, next, t, t);
     ok(ctx, '已保存快捷回复', '/whatsapp/session?chat=' + (ctx.body.chat_id || ''));
   });
 
   router.post('/whatsapp/quick-replies/:id/delete', (ctx) => {
     run('DELETE FROM wa_quick_replies WHERE id=? AND user_id=?', ctx.params.id, ctx.user.id);
+    // 删除后剩余短语按既有顺序重排 sort_order，编号连续、不留空缺
+    const remaining = all('SELECT id FROM wa_quick_replies WHERE user_id=? ORDER BY sort_order ASC, id ASC', ctx.user.id);
+    const t = nowStr();
+    remaining.forEach((row, i) => run('UPDATE wa_quick_replies SET sort_order=?, updated_at=? WHERE id=?', i + 1, t, row.id));
     ok(ctx, '快捷回复已删除', '/whatsapp/session?chat=' + (ctx.body.chat_id || ''));
   });
 
   router.post('/whatsapp/translate/:id', async (ctx) => {
     const wantsJson = String(ctx.req.headers['x-requested-with'] || '').toLowerCase() === 'xmlhttprequest';
+    if (ctx.body.automatic === '1') {
+      const chat = visibleChat(ctx.body.chat_id, ctx.user.id);
+      const message = chat && visibleChatMessage(chat, ctx.user.id, Number(ctx.params.id) || 0);
+      if (!message) return ctx.res.json(404, { ok: false, error: '消息不存在' });
+      if (wa.isBlockedChat(chat)) return ctx.res.json(409, { ok: false, error: '会话已加入黑名单' });
+      const result = await wa.translateChatMessage(message);
+      return ctx.res.json(result.ok ? 200 : 503, result);
+    }
     const m = get(`SELECT m.* FROM wa_messages m WHERE m.id=? AND m.account_id IN (SELECT id FROM wa_accounts WHERE user_id=?)`, ctx.params.id, ctx.user.id);
     if (!m) {
       if (wantsJson) return ctx.res.json(404, { ok: false, error: '消息不存在' });
@@ -1247,23 +1501,21 @@ function registerRoutes(app, router) {
   router.get('/api/wa/poll', (ctx) => {
     const chat = visibleChat(ctx.query.chat_id, ctx.user.id);
     const after = parseInt(ctx.query.after, 10) || 0;
-    const last = chat
-      ? get('SELECT id FROM wa_messages WHERE account_id=? AND chat_jid=? ORDER BY id DESC LIMIT 1', chat.account_id, chat.jid)
-      : null;
-    const mediaSavedRow = chat
-      ? get(`SELECT COUNT(*) AS n FROM wa_messages
-          WHERE account_id=? AND chat_jid=? AND COALESCE(media_path,'')<>''`, chat.account_id, chat.jid)
-      : null;
-    const mediaSaved = mediaSavedRow ? Number(mediaSavedRow.n || 0) : 0;
+    const messageScope = chat ? wa.chatMessageArgs(chat, ctx.user.id) : null;
+    const cursors = messageScope ? get(`SELECT MAX(id) AS last_id, COUNT(NULLIF(media_path,'')) AS media_saved,
+      COALESCE(SUM(CASE WHEN from_me=1 THEN COALESCE(receipt_status,0) ELSE 0 END),0) AS receipt_state,
+      COALESCE(SUM(CASE WHEN kind='audio' THEN COALESCE(transcription_revision,0) ELSE 0 END),0) AS transcription_revision
+      FROM wa_messages WHERE ${messageScope.scope}`, ...messageScope.params) : null;
+    const lastId = Number(cursors?.last_id) || 0;
+    const mediaSaved = Number(cursors?.media_saved) || 0;
     const hasMediaCursor = ctx.query.media_saved !== undefined && ctx.query.media_saved !== '';
     const mediaSavedAfter = hasMediaCursor ? (parseInt(ctx.query.media_saved, 10) || 0) : mediaSaved;
-    const receiptStateRow = chat
-      ? get(`SELECT COALESCE(SUM(CASE WHEN from_me=1 THEN COALESCE(receipt_status,0) ELSE 0 END),0) AS n
-          FROM wa_messages WHERE account_id=? AND chat_jid=?`, chat.account_id, chat.jid)
-      : null;
-    const receiptState = receiptStateRow ? Number(receiptStateRow.n || 0) : 0;
+    const receiptState = Number(cursors?.receipt_state) || 0;
     const hasReceiptCursor = ctx.query.receipt_state !== undefined && ctx.query.receipt_state !== '';
     const receiptStateAfter = hasReceiptCursor ? (parseInt(ctx.query.receipt_state, 10) || 0) : receiptState;
+    const transcriptionRevision = Number(cursors?.transcription_revision) || 0;
+    const hasTranscriptionCursor = ctx.query.transcription_revision !== undefined && ctx.query.transcription_revision !== '';
+    const transcriptionRevisionAfter = hasTranscriptionCursor ? (parseInt(ctx.query.transcription_revision, 10) || 0) : transcriptionRevision;
     const inboxAfter = parseInt(ctx.query.inbox_after, 10) || 0;
     const inboxLast = get(`SELECT MAX(m.id) AS id
       FROM wa_messages m
@@ -1276,10 +1528,12 @@ function registerRoutes(app, router) {
       WHERE m.from_me=0 AND ${wa.visibleChatsSql()}`, ctx.user.id, ctx.user.id);
     const inboxLatestIncomingId = inboxIncomingLast && inboxIncomingLast.id ? Number(inboxIncomingLast.id) : 0;
     ctx.res.json(200, {
-      changed: !!(last && Number(last.id) > after),
-      lastId: last ? Number(last.id) : 0,
+      changed: lastId > after,
+      lastId,
       receipt_changed: !!chat && hasReceiptCursor && receiptState !== receiptStateAfter,
       receiptState,
+      transcription_changed: !!chat && hasTranscriptionCursor && transcriptionRevision !== transcriptionRevisionAfter,
+      transcriptionRevision,
       media_changed: !!chat && hasMediaCursor && mediaSaved !== mediaSavedAfter,
       mediaSaved,
       inbox_changed: inboxLastId > inboxAfter,
@@ -2077,40 +2331,46 @@ function registerRoutes(app, router) {
     run('UPDATE knowledge_articles SET title=?,category=?,tags=?,content=?,product_id=?,updated_at=? WHERE id=?', title, category, tags, content, productId, nowStr(), article.id);
     ok(ctx, '知识条目已更新', '/knowledge?article=' + article.id);
   });
-  // 豆包（火山方舟）接入：Key + 模型（接入点 ID）+ 供应商优先级
-  router.post('/settings/ai-provider', (ctx) => {
+  router.post('/settings/ai', async (ctx) => {
     if (ctx.user.role !== 'admin') return ctx.res.json(403, { error: '仅管理员可设置' });
-    const prefer = String(ctx.body.ai_provider || '').trim();
-    if (prefer) {
-      if (!['doubao', 'deepseek'].includes(prefer)) return fail(ctx, '供应商只能是豆包或 DeepSeek', '/settings');
-      setSetting('ai_provider', prefer);
-    }
-    if (ctx.body.clear_doubao_key === '1') { setSetting('doubao_api_key', ''); }
-    else if (ctx.body.doubao_api_key && String(ctx.body.doubao_api_key).trim()) {
-      const v = String(ctx.body.doubao_api_key).trim();
-      if (!/^[A-Za-z0-9._:-]{8,200}$/.test(v)) return fail(ctx, '豆包 Key 格式不正确', '/settings');
-      setSetting('doubao_api_key', v);
-    }
-    const dm = String(ctx.body.doubao_model || '').trim();
-    if (dm) {
-      if (!/^[A-Za-z0-9._:-]{1,120}$/.test(dm)) return fail(ctx, '豆包模型/接入点 ID 格式不正确', '/settings');
-      setSetting('doubao_model', dm);
-    }
-    ok(ctx, 'AI 接入设置已保存', '/settings');
-  });
-  router.post('/settings/ai', (ctx) => {
-    if (ctx.user.role !== 'admin') return ctx.res.json(403, { error: '仅管理员可设置' });
-    if (ctx.body.codex_model !== undefined) {
+    if (ctx.body.codex_model !== undefined || ctx.body.wa_reply_provider !== undefined) {
+      const mode = ctx.body.wa_reply_provider;
+      if (mode !== undefined && (typeof mode !== 'string' || !Object.hasOwn(require('../auto-reply/replyProvider').modes, mode))) {
+        return fail(ctx, '自动回复模式无效', '/settings');
+      }
       const codexModel = String(ctx.body.codex_model || '').trim();
       if (codexModel && !/^[A-Za-z0-9._:-]{1,100}$/.test(codexModel)) {
         return fail(ctx, 'Codex 模型名只能包含英文、数字、点、下划线、冒号和短横线', '/settings');
       }
-      setSetting('codex_model', codexModel);
+      if (ctx.body.codex_model !== undefined) setSetting('codex_model', codexModel);
+      if (mode !== undefined) setSetting('wa_reply_provider', mode);
+      return ok(ctx, 'Codex 助理设置已保存', '/settings');
     }
-    if (ctx.body.clear_ai_key === '1') { setSetting('ai_api_key', ''); }
-    else if (ctx.body.api_key && String(ctx.body.api_key).trim()) { setSetting('ai_api_key', String(ctx.body.api_key).trim()); }
-    if (ctx.body.model && String(ctx.body.model).trim()) setSetting('ai_model', String(ctx.body.model).trim());
-    ok(ctx, ctx.body.codex_model !== undefined ? 'Codex 助理设置已保存' : 'DeepSeek 设置已保存', '/settings');
+    if (ctx.body.clear_ai_key === '1') {
+      setSetting('ai_api_key', '');
+      return ok(ctx, '已清除 DeepSeek API Key', '/settings');
+    }
+
+    const submitted = String(ctx.body.api_key || '').trim();
+    const key = submitted || String(getSetting('ai_api_key') || '').trim();
+    if (!key) return fail(ctx, '请填写 DeepSeek API Key。', '/settings');
+    if (!/^[!-~]+$/.test(key)) {
+      return fail(ctx, '请粘贴完整的 DeepSeek API Key，去掉空格和其他附加文字。', '/settings');
+    }
+    let model;
+    try {
+      model = await require('./aiProvider').verifyKey(key);
+    } catch (error) {
+      let message = error.message;
+      if (error.name === 'TimeoutError' || error.name === 'AbortError') {
+        message = 'DeepSeek 验证超时，请稍后重试。';
+      } else if (!error.status && !(error instanceof Error && message.startsWith('DeepSeek'))) {
+        message = '无法完成 DeepSeek 验证，请检查网络后重试。';
+      }
+      return fail(ctx, message, '/settings');
+    }
+    if (submitted) setSetting('ai_api_key', submitted);
+    return ok(ctx, 'DeepSeek 验证通过，已识别模型 ' + model + (submitted ? '，API Key 已保存。' : '。'), '/settings');
   });
   // ===== GitHub 应用内自动升级（仅管理员）=====
   const githubUpdate = require('./githubUpdate');

@@ -1,6 +1,6 @@
 {
   "name": "foreigntrade-crm",
-  "version": "2.0.24",
+  "version": "2.0.30",
   "productName": "Dave的AI客服工作台",
   "description": "Dave的AI客服工作台（局域网共享版）- 深色紫色主题 + AI 报价助手 + WhatsApp 三栏 + 跟进看板",
   "main": "server.js",
@@ -17,13 +17,14 @@
     "test:briefings": "node tools/test-briefings.js",
     "test:doc-price": "node tools/test-doc-last-price.js",
     "test:ad-performance": "node tools/test-ad-performance.js",
-    "test:auto-reply": "node auto-reply/selftest.js && node tools/test-reply-provider.js",
+    "test:auto-reply": "node auto-reply/selftest.js && node tools/test-reply-provider.js && node tools/test-bound-replies.js && node tools/test-delivery-queue.js && node tools/test-deep-chat.js && node tools/test-spring-campaign.js",
     "test:codex-assistant": "node tools/test-codex-assistant.js",
     "test:knowledge": "node tools/test-knowledge-base.js"
   },
   "dependencies": {
     "@iarna/toml": "2.2.5",
     "@whiskeysockets/baileys": "7.0.0-rc14",
+    "eld": "2.1.1",
     "exceljs": "^4.4.0",
     "https-proxy-agent": "^9.1.0",
     "libphonenumber-js": "1.13.17",

@@ -388,6 +388,13 @@ CREATE TABLE IF NOT EXISTS wa_chats(
   UNIQUE(account_id, jid)
 );
 CREATE INDEX IF NOT EXISTS idx_wa_chats_account ON wa_chats(account_id, last_msg_at);
+CREATE TABLE IF NOT EXISTS wa_blocklist(
+  account_id INTEGER NOT NULL,
+  jid TEXT NOT NULL,
+  phone TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(account_id, jid)
+);
+CREATE INDEX IF NOT EXISTS idx_wa_blocklist_phone ON wa_blocklist(account_id, phone);
 CREATE TABLE IF NOT EXISTS wa_messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   account_id INTEGER NOT NULL,
@@ -453,6 +460,7 @@ CREATE TABLE IF NOT EXISTS wa_quick_replies(
   title TEXT NOT NULL,
   content TEXT NOT NULL,
   usage_count INTEGER DEFAULT 0,
+  sort_order INTEGER DEFAULT 0,
   created_at TEXT,
   updated_at TEXT
 );
@@ -470,6 +478,17 @@ CREATE TABLE IF NOT EXISTS wa_ad_sources(
   UNIQUE(user_id, source_id)
 );
 CREATE INDEX IF NOT EXISTS idx_wa_ad_sources_user ON wa_ad_sources(user_id, source_id);
+CREATE TABLE IF NOT EXISTS wa_ad_spend(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  source_id TEXT NOT NULL,
+  spend_date TEXT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  amount REAL NOT NULL DEFAULT 0,
+  imported_at TEXT NOT NULL,
+  UNIQUE(user_id, source_id, spend_date, currency)
+);
+CREATE INDEX IF NOT EXISTS idx_wa_ad_spend_user_date ON wa_ad_spend(user_id, spend_date, source_id);
 CREATE TABLE IF NOT EXISTS logistics_shipments(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER,
@@ -731,6 +750,8 @@ function migrate() {
   ensureColumn('documents', 'supplier_id', "INTEGER");
   ensureColumn('documents', 'stock_in_applied', "INTEGER DEFAULT 0");
   ensureColumn('activities', 'images', "TEXT DEFAULT ''");
+  // WhatsApp 快捷短语：sort_order 决定编号顺序，删除后剩余项按顺序重排，编号不留空
+  ensureColumn('wa_quick_replies', 'sort_order', "INTEGER DEFAULT 0");
   // WhatsApp 收件箱：会话级自动跟进、未读时间和消息媒体元数据
   ensureColumn('wa_chats', 'sync_followup', "INTEGER DEFAULT 1");
   ensureColumn('wa_chats', 'last_inbound_at', "TEXT");
@@ -739,8 +760,9 @@ function migrate() {
   // WhatsApp 会话备注：只属于当前聊天，不覆盖客户档案和跟进记录。
   ensureColumn('wa_chats', 'remark', "TEXT DEFAULT ''");
   ensureColumn('wa_chats', 'remark_updated_at', "TEXT");
-  // 会话置顶：记录置顶时间，空字符串表示未置顶
+  // 会话置顶：记录置顶时间，空字符串表示未置顶；wa_pinned_at 记录 WhatsApp 客户端同步来的置顶状态
   ensureColumn('wa_chats', 'pinned_at', "TEXT DEFAULT ''");
+  ensureColumn('wa_chats', 'wa_pinned_at', "TEXT DEFAULT ''");
   ensureColumn('wa_chats', 'avatar_path', "TEXT DEFAULT ''");
   ensureColumn('wa_chats', 'avatar_updated_at', "TEXT");
   ensureColumn('wa_chats', 'ad_source_id', "TEXT DEFAULT ''");
@@ -762,11 +784,16 @@ function migrate() {
   ensureColumn('wa_messages', 'ad_body', "TEXT DEFAULT ''");
   ensureColumn('wa_messages', 'ad_media_type', "TEXT DEFAULT ''");
   ensureColumn('wa_messages', 'ad_thumbnail_url', "TEXT DEFAULT ''");
+  ensureColumn('wa_messages', 'ad_thumbnail_path', "TEXT DEFAULT ''");
   ensureColumn('wa_messages', 'ad_ctwa_clid', "TEXT DEFAULT ''");
   ensureColumn('wa_messages', 'ad_ref', "TEXT DEFAULT ''");
   ensureColumn('wa_messages', 'ad_data', "TEXT DEFAULT ''");
   ensureColumn('wa_messages', 'media_name', "TEXT DEFAULT ''");
   ensureColumn('wa_messages', 'media_mime', "TEXT DEFAULT ''");
+  ensureColumn('wa_messages', 'transcription', "TEXT DEFAULT ''");
+  ensureColumn('wa_messages', 'transcription_status', "TEXT DEFAULT ''");
+  ensureColumn('wa_messages', 'transcription_error', "TEXT DEFAULT ''");
+  ensureColumn('wa_messages', 'transcription_revision', "INTEGER DEFAULT 0");
   ensureColumn('wa_messages', 'sender_jid', "TEXT DEFAULT ''");
   ensureColumn('wa_messages', 'quoted_msg_id', "TEXT DEFAULT ''");
   ensureColumn('wa_messages', 'quoted_preview', "TEXT DEFAULT ''");
@@ -774,6 +801,7 @@ function migrate() {
   ensureColumn('wa_messages', 'receipt_status', "INTEGER DEFAULT 0");
   ensureColumn('wa_messages', 'delivered_at', "TEXT DEFAULT ''");
   ensureColumn('wa_messages', 'read_at', "TEXT DEFAULT ''");
+  ensureColumn('wa_messages', 'is_auto_reply', "INTEGER DEFAULT 0");
   ensureColumn('wa_messages', 'receipt_updated_at', "TEXT DEFAULT ''");
 // 单条消息置顶（2026-11-28）：记录置顶时间，空串表示未置顶；置顶消息在会话顶部单独列一条，不随滚动消失。
 ensureColumn('wa_messages', 'pinned_at', "TEXT DEFAULT ''");
@@ -1069,6 +1097,7 @@ function ensureDefaultTemplates() {
 }
 
 function seedBase() {
+  run("DELETE FROM settings WHERE key IN ('doubao_api_key','doubao_model','ai_provider','ai_model')");
   const { hashPassword } = require('./auth');
   // 演示数据仅首次生成，已有真实数据后绝不再补（防止覆盖/误加）
   if (!getSetting('setup_seeded') && get('SELECT COUNT(*) c FROM customers').c > 0) setSetting('setup_seeded', '1');

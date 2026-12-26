@@ -4,6 +4,7 @@ const { setTimeout: wait } = require('node:timers/promises');
 const { all, get, run, transaction } = require('./db');
 const { nowStr } = require('./util');
 const wa = require('./wa');
+const { blockedChatSql } = require('./waBlocklist');
 const { normalizePhone } = require('./waImport');
 const { isRefusal } = require('../auto-reply/logic');
 
@@ -27,6 +28,7 @@ let timer;
 const candidatesSql = `
   FROM wa_chats c
   WHERE c.account_id=? AND c.customer_id IS NULL AND COALESCE(c.is_group,0)=0
+    AND NOT (${blockedChatSql()})
     AND (c.jid LIKE '%@s.whatsapp.net' OR c.jid LIKE '%@lid')
     AND NULLIF(c.last_msg_at,'') IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM wa_site_link_sends s WHERE s.account_id=c.account_id AND s.jid=c.jid
@@ -264,5 +266,5 @@ function stop() {
 
 module.exports = {
   MESSAGE, MESSAGE_LIMIT, BATCH_LIMIT, GAP_MS, RESEND_DAYS, DEFAULT_AUTO_LIMIT, DEFAULT_AUTO_GAP,
-  MAX_DAILY_LIMIT, MAX_GAP_SECONDS, preview, sendBatch, configure, normalizeMessages, randomMessage, start, stop,
+  MAX_DAILY_LIMIT, MAX_GAP_SECONDS, blockedNumbers, preview, sendBatch, configure, normalizeMessages, randomMessage, start, stop,
 };

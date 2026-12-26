@@ -78,4 +78,65 @@ function todayStats() {
   return out;
 }
 
-module.exports = { todayStats };
+function normalizeAuditDate(dateStr) {
+  const s = String(dateStr || '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : todayStr();
+}
+
+function dailyAudit(dateStr) {
+  const day = normalizeAuditDate(dateStr);
+  const out = {
+    date: day,
+    summary: { total: 0, sentBatches: 0, customers: 0, messages: 0, files: 0, asks: 0, materials: 0, holds: 0, skips: 0, unqualified: 0, errors: 0, dry: 0, defer: 0 },
+    rows: [],
+  };
+  if (!fs.existsSync(STATE_PATH)) return out;
+  let db;
+  try {
+    db = new DatabaseSync(STATE_PATH, { readOnly: true });
+    db.exec('PRAGMA busy_timeout=1500');
+    const rows = db.prepare(`SELECT id, msg_db_id, chat_key, chat_name, action, reason, draft, message_count, file_count, at
+      FROM sent_log WHERE substr(at,1,10)=? ORDER BY id ASC`).all(day);
+    out.rows = rows;
+    const customerSet = new Set();
+    for (const r of rows) {
+      out.summary.total++;
+      if (r.action === 'sent') {
+        out.summary.sentBatches++;
+        if (r.chat_key) customerSet.add(r.chat_key);
+        out.summary.messages += Number(r.message_count) || 0;
+        out.summary.files += Number(r.file_count) || 0;
+        if (/qualify_ask/.test(r.reason || '')) out.summary.asks++;
+        if (/material:/.test(r.reason || '')) out.summary.materials++;
+      } else if (r.action === 'hold') out.summary.holds++;
+      else if (r.action === 'skip') out.summary.skips++;
+      else if (r.action === 'unqualified') out.summary.unqualified++;
+      else if (r.action === 'error') out.summary.errors++;
+      else if (r.action === 'dry') out.summary.dry++;
+      else if (r.action === 'defer') out.summary.defer++;
+    }
+    out.summary.customers = customerSet.size;
+  } catch (e) {
+    out.error = e.message;
+  } finally {
+    try { if (db) db.close(); } catch (e) {}
+  }
+  return out;
+}
+
+function csvCell(v) {
+  const s = String(v == null ? '' : v).replace(/\r?\n/g, ' ');
+  return /[",]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+function auditCsv(dateStr) {
+  const audit = dailyAudit(dateStr);
+  const header = ['日期时间', '会话Key', '客户名', '触发消息ID', '动作', '原因', 'AI回复原文', '发送消息数', '发送文件数'];
+  const lines = [header.map(csvCell).join(',')];
+  for (const r of audit.rows) {
+    lines.push([r.at, r.chat_key, r.chat_name, r.msg_db_id, r.action, r.reason, r.draft, r.message_count, r.file_count].map(csvCell).join(','));
+  }
+  return { date: audit.date, csv: '\uFEFF' + lines.join('\r\n') };
+}
+
+module.exports = { todayStats, dailyAudit, auditCsv };

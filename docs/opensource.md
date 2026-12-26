@@ -1,6 +1,86 @@
 # 开源选型记录
 
+## 按近期 WhatsApp 对话校正常见译文
+
+复查近 30 天当前账号的聊天文本，只从重复出现的通用短句提取校正规则，不保存客户身份信息。继续使用 [ELD](https://github.com/nitotm/efficient-language-detector-js) 2.1.1（Apache-2.0，133 星，2026-11-05 更新，2 个开放议题）与现有免费 Google、离线 CTranslate2 翻译链。用不换行空格和全角标点归一化后，仅匹配完整短句或受约束业务模板，明确支持“产品咨询、货代、最低价格、生产周期”，以及法语/葡萄牙语问候、法语价格和阿拉伯语摩洛哥方言。未经完整匹配的句子继续走原翻译服务。
+
+## 会话语言不明时默认英语
+
+复核 GitHub、npm 和 Awesome Node.js 的 franc，沿用 [ELD](https://github.com/nitotm/efficient-language-detector-js) 2.1.1（JavaScript，Apache-2.0，133 星，2026-11-05 推送，2 个开放议题和拉取请求）。保留检测结果，发送栏、发送前校验和翻译后复核共用英语默认值，手选语言优先。
+
+## 分离月度简报与客户联系提醒
+
+复查 GitHub、npm、Awesome Node.js 的 google-libphonenumber 和 SQLite 相关组件。沿用 [libphonenumber-js](https://github.com/catamphetamine/libphonenumber-js) 1.13.17（JavaScript，MIT，3010 星，2026-11-10 推送，38 个开放议题及拉取请求）及 Node 内置 SQLite（公有领域）。按账号、客户、周期和关联任务归档旧自动卡片，保留简报工作台，发送成功后再记录沟通，无需引入 ORM。
+
+## 关闭聊天同步后的跟进逾期校正
+
+检索 GitHub、npm、Awesome Node.js，对比 google-libphonenumber，沿用 [libphonenumber-js](https://github.com/catamphetamine/libphonenumber-js) 1.13.17（JavaScript，MIT，3010 星，2026-11-10 推送，38 个开放议题和拉取请求）与 SQLite（公有领域）。复用已有号码校验和同账号匹配，按我方真实发送时间核对周度任务及三天自动提醒，关闭同步的会话不导入正文。
+
+## 跟进中心按客户汇总与展开历史
+
+查看 GitHub、npm 及 Awesome CSS，复用项目已有的 [Bootstrap Collapse](https://github.com/twbs/bootstrap) 5.3.3（JavaScript，MIT，175,230 星，2026-12-21 更新，339 个开放议题和拉取请求）与 SQLite 窗口函数（公有领域）。按客户编号筛选、排序和统计，点击后按当前账号加载完整时间线，保留每条记录及其独立操作。
+
+## WhatsApp 中英文输入自动匹配客户语言
+
+常用短句校正覆盖当前全部 27 种目标语言。沿用现有本地贸易单位匹配方式，增加整句判断，在调用免费在线翻译或本机 M2M100 之前统一处理发货语气、日期、简答和报价字段。不匹配含附加条件的句子。
+
+复核 npm 的 [ELD](https://github.com/nitotm/efficient-language-detector-js) 2.1.1（JavaScript，Apache-2.0）及 Awesome Node.js 的 franc（MIT），沿用下方选型与 CTranslate2（MIT）。将草稿语言和客户语言分开判断，传递源语言给在线和离线翻译，支持原文发送并保护已有的中文显示功能。
+
+## WhatsApp 中文输入按客户语言发送
+
+查阅 Awesome Node.js、GitHub 和 npm，对比 JavaScript 库 franc-min（MIT，4,430 星，2024-06-12 更新，7 个开放议题）、tinyld（MIT，481 星，2023-05-17 更新，4 个开放议题）和 [ELD](https://github.com/nitotm/efficient-language-detector-js) 2.1.1（Apache-2.0，133 星，2026-11-05 更新，2 个开放议题）。选 ELD 的本地检测和可靠度判断，结合外贸短句识别当前会话的客户语言。人工发送复用免费翻译与 CTranslate2（MIT），语言不明确或译文异常时保留草稿。
+
+## 2026-12-22 WhatsApp 双向消息显示中文译文
+
+查阅 Awesome Node.js、GitHub 和 npm，比较 normit 命令行翻译与现有 [Undici](https://github.com/nodejs/undici) 7.30.1（JavaScript，MIT，7,849 星，12 月 21 日有提交与议题活动）。沿用现有免费翻译与 CTranslate2（MIT）离线备用。收发双方的外语正文和媒体附言进入视口时翻译，按账号复用译文，不更改发送内容和回执。
+
+## 2026-12-19 WhatsApp 包装单位与数量连写
+
+查阅 Awesome Node.js 的 mathjs、npm 和 GitHub 上的 [convert-units](https://github.com/convert-units/convert-units) 2.3.4（MIT，TypeScript，855 星，12 月 3 日提交，12 月 14 日有议题更新）。此处只需翻译箱、件等贸易单位并保留数量，无需换算。沿用 CTranslate2（MIT）和现有数量保护逻辑，Node 与 Python 共用 waTradeUnits.json，纯数量短句在本机直接处理，混合语句保留型号与原数值。
+
+## 2026-12-19 已绑定 WhatsApp 客户由人工接手
+
+检索 [Awesome Node.js](https://github.com/sindresorhus/awesome-nodejs) 中的 SQLite 方案，并核对 [Baileys](https://github.com/WhiskeySockets/Baileys) 的 GitHub 和 npm。现用 7.0.0-rc14 版为 MIT、TypeScript，查询时 12,020 星，12 月 18 日提交，12 月 19 日仍有议题活动。沿用项目已有的 WhatsApp 地址标准化和 node:sqlite，按同账号号码及绑定记录判断，覆盖即时消息、跟进、素材和限速重试。无需额外引入 Sequelize。
+
+## 2026-12-18 WhatsApp 翻译限流与离线恢复
+
+Google 免费接口实测返回 429。查询 GitHub、npm 和 Awesome Node.js 后保留 undici 7.30.1（MIT）代理。比较 [Argos Translate](https://github.com/argosopentech/argos-translate)（Python，MIT，约 6.7k 星，11 月 28 日提交，12 月 4 日有议题活动）与 [CTranslate2](https://github.com/OpenNMT/CTranslate2)（C++、Python，MIT，约 4.8k 星，12 月 18 日提交，12 月 17 日有议题活动）。采用后者搭配 [M2M100](https://huggingface.co/facebook/m2m100_418M)（MIT），一个 int8 模型完成多语种互译。复用同账号历史译文，Google 超时或限流后改用本地 CPU，不使用付费接口。
+
+本机 Python 3.12 环境位于 D:\Codex\venvs\wa-translate，按需加载 ctranslate2 4.9.4、sentencepiece 0.2.3、lingua-language-detector 2.2.0 和 opencc-python-reimplemented 0.1.7。迁移时从 [固定模型版本](https://huggingface.co/jncraton/m2m100_418M-ct2-int8/tree/7c1b2620a4e58dacecbd8bf89cfd6da7eb9eb7b0) 取 config.json、model.bin、shared_vocabulary.json、sentencepiece.bpe.model 和 README.md 放到 D:\Codex\models\wa-m2m100-418m-int8。model.bin 的 SHA256 为 d6703dd9f920ff896e45c3d97b490761bed5944937b90bbe6a7245f5652542d4。可用 CRM_TRANSLATE_PYTHON 和 CRM_TRANSLATE_MODEL 指定解释器文件和模型目录。运行 node tools/test-wa-translation.js --offline 验证。
+
+## 2026-12-17 WhatsApp 回复上下文与安全校准
+
+检查 [Awesome Node.js](https://github.com/sindresorhus/awesome-nodejs)、GitHub 与 npm。LangChain.js（MIT，18,398 星，查询时最近提交 2026-12-16）和 Botpress（MIT，15,026 星，查询时最近提交 2026-12-16）均为活跃项目，但属于额外对话编排框架，不能直接改善现有 WhatsApp 会话中重复提问、忽略客户已答事项和付款安全误答的问题。沿用当前 CRM 的 `auto-reply/qualify.js` 与 `auto-reply/logic.js`，继续使用已部署的 Zod 输出校验，不增加依赖。调整答复优先级、目录链接引用和一问一答规则，并对付款安全疑虑停止自动跟进，转交人工确认。
+
+## 2026-12-15 WhatsApp 判定输出与人工通知
+
+检索 [Awesome Node.js](https://github.com/sindresorhus/awesome-nodejs)、GitHub 与 npm 的 JSON Schema / 结构化输出校验方案。两个候选均为 TypeScript、MIT。查询时 [Zod](https://github.com/colinhacks/zod) 44,556 星，最近提交 12 月 15 日，162 个开放议题及 PR，最近更新 12 月 14 日。[Ajv](https://github.com/ajv-validator/ajv) 8.20.0 有 14,901 星，最近提交 4 月 24 日，431 个开放议题及 PR，最近更新 12 月 14 日（均为 2026 年 UTC）。沿用仓库已有的 [Zod 4.6.7](https://www.npmjs.com/package/zod/v/4.6.7)，直接从判定和跟进结构生成两种模型共用的格式约束，无需新增依赖或另写一套校验。原有三次判定内按出错字段提示重试，失败通知与具体需求分开显示。
+
+## 2026-12-13 Facebook 广告询盘话术校准
+
+只读抽样 2026-11-14 至 2026-12-12 的 1,444 个有 Meta 广告归因的 WhatsApp 会话。自述 importer/wholesaler 开场的首日再回话率为 18.8%，仅比价开场为 29.5%。将“角色自述不等于身份核验”和按广告类型提问落实到 qualify.js。worker 将广告正文作为单独的低可信上下文传入模型。真实产品库缺少可用的结构化 MOQ/大货交期，因此提示词只能在本次广告正文支持时引用广告承诺。高精准且有明确意向、具体产品的会话限时跟进一次；超过 12 小时不追发。按 Chatwoot 社区版（MIT）标签和交接思路复用现有 CRM，不引入新客服系统。
+
+## 2026-12-13 WhatsApp 模型自动切换
+
+沿用 [OpenAI Codex CLI](https://github.com/openai/codex)（Apache-2.0），通过本机 CLI 调用 CC Switch 当前选定的服务商和模型。用 [@iarna/toml](https://github.com/iarna/iarna-toml) 2.2.5（ISC）读取 CC Switch 生成的 Codex TOML 配置，用仓库已有的 [Zod](https://github.com/colinhacks/zod) 4.6.7（MIT）生成 JSON Schema 并校验两种模型的输出。
+
+无需额外登录或改写 CC Switch 账号。每次调用都从当前 Codex 配置读取服务商、模型和必要凭据，仅在 D 盘临时目录生成隔离配置，结束后清理。管理员在系统设置选择自动、仅 Codex 或仅 DeepSeek。后续设置对下一次请求生效，模型名可留空。自动回复总开关与资格判定开关沿用原配置。
+
+自动模式优先请求 CC Switch 所选 Codex 模型，最多等待 45 秒。不可用或结果未通过校验时调用 DeepSeek，60 秒后允许下一次尝试 Codex。切换仅在生成阶段发生。两端都会按需接收询盘上下文，CLI 需要联网。连续三次判定失败则记录转人工并尝试提醒。查看 auto-reply/auto-reply.log 的 AI 和 WARN 记录确认实际使用的模型。
+
 按 [AGENTS.md](../AGENTS.md) 的约定，每个功能动工前先调研开源实现，这里记一行：需求 → 候选 → 选中项 + 原因 → 改动点。
+
+## 2026-12-07 · WhatsApp 自动回复接入产品库/知识库与 DeepSeek JSON 容错升级
+
+对比引入本地向量检索库（如 MiniSearch / LanceDB）与沿用现有 `node:sqlite` 只读查询 + 多语种五金关键词映射 + `undici`（MIT）代理重试，选择后者，零新增外部依赖、不写主库、适配单机局域网部署。DeepSeek 调用启用原生 `json_object` 输出并提高自然度温度参数，网络抖动时可自动切换 HTTP 代理或回落豆包通道；上下文注入累计线索、近期我方回复、多语种匹配产品与知识库条目。改动位于 `auto-reply/context.js`、`auto-reply/worker.js`、`auto-reply/qualify.js` 与 `auto-reply/selftest.js`。
+
+## 2026-12-01 · WhatsApp 语音识别并翻译成中文
+
+对比 [faster-whisper](https://github.com/SYSTRAN/faster-whisper)（MIT，27,150 stars，最近提交 2026-11-12，34 个 open issues）和 [OpenAI Whisper](https://github.com/openai/whisper)（MIT，113,887 stars，最近提交 2026-08-31，194 个 open issues），选择前者。它基于 CTranslate2，Windows CPU int8 推理更适合这台本地 CRM，兼容 WhatsApp 常见 OGG/Opus 文件，无需上传语音到识别云服务。常驻单并发 Python 工作进程复用一次 small 多语言模型，沿用系统现有 Google 翻译函数输出中文。新收到语音自动处理，历史语音在聊天内手动触发，结果保存为原文和中文译文。模型与 Python 环境位于 D 盘。仓库数据于 2026-12-01 核验。
+
+## 2026-12-01 · WhatsApp 在线但收不到消息
+
+对照 [Baileys #2858](https://github.com/WhiskeySockets/Baileys/issues/2858) 和 [PR #2883](https://github.com/WhiskeySockets/Baileys/pull/2883)，复用 Baileys 7.0.0-rc14（MIT）的 buildAckStanza 和 sendNode，为该版本缺失的顶层状态通知发送确认。接收诊断根据当前连接的客户消息记录显示接收状态，并提供状态通知确认计数。改动位于 src/wa.js。
 
 ## 2026-12-01 · WhatsApp 聊天附件去重
 
@@ -16,7 +96,7 @@
 
 ## 2026-11-30 · WhatsApp 附件上传失败
 
-复用 Baileys 7.0.0-rc14（MIT）的媒体连接刷新和加密文件上传接口，并继续使用现有 HTTPS/SOCKS 代理。媒体服务器均失败时只刷新连接并重试一次上传，页面显示对应失败原因。改动涉及 src/wa.js 和 src/views/pages_wa.js。
+复用 Baileys 7.0.0-rc14（MIT）的媒体连接刷新和加密文件上传接口，并继续使用现有 HTTPS/SOCKS 代理。大附件上传空闲超时提高至两分钟，媒体服务器均失败时只刷新连接并重试一次上传，页面显示对应失败原因。改动涉及 src/wa.js 和 src/views/pages_wa.js。
 
 ## 2026-11-28 · WhatsApp 信息营销
 
@@ -351,6 +431,8 @@ WhatsApp 会话、消息和关联业务记录复用 SQLite 内置的 [ORDER BY](
 - 客户自动匹配、手动绑定或从 WhatsApp 新建客户时，广告首触信息自动写入客户档案。
 - `wa_ad_sources`：按账号和广告 ID 保存业务易读名称、广告系列、广告组和备注，同一广告 ID 的其他客户统一显示。
 - `src/views/pages_wa.js`：会话广告条显示广告名称、广告 ID、广告系列、广告组、`ref`、首次进入时间、落地页与复制 ID 操作。
+- 首条广告来信内的来源标签复用 Baileys 的广告归因（MIT）和 Bootstrap 的排版（MIT）。评估候选 Chatwoot 后，沿用当前 CRM 会话视图即可显示广告名称、链接和 ID，并从顶部广告条跳转到原消息。
+- 首条广告来信的图片复用 Baileys（MIT）内嵌缩略图、现有本地媒体去重和 Bootstrap（MIT）排版。存量记录可使用 Meta CDN 缩略图链接。
 - `src/views/pages_core.js`：客户档案显示广告客户标记和完整首触来源。
 - `tools/test-wa-inbox.js`：新增广告回传提取、三层落库、首触保护、自动绑定客户和广告名称映射接口测试。
 - `docs/whatsapp-ad-attribution.md`：归因字段、规则和使用说明。
@@ -630,6 +712,28 @@ WhatsApp 会话、消息和关联业务记录复用 SQLite 内置的 [ORDER BY](
 - 2026-11-25 订单与报价导出 PNG。复用现有 [Puppeteer Core](https://github.com/puppeteer/puppeteer)（Apache-2.0）、本机浏览器及单据 HTML 模板，按当前登录用户验证归属后按需生成高清图片。订单沿用已保存的正式单据模板，报价采用客户版式且只包含售价与产品信息。实现位于 `src/documentPdf.js`、`src/quoteImage.js` 和对应导出路由。
 - 2026-11-25 WhatsApp 指标卡跳转。评估了 Bootstrap 5（MIT，约 175,130 stars，2026-11-24 更新，237 个 open issues）和 htmx 2（0BSD，约 49,661 stars，2026-11-20 更新，325 个 open issues）。复用 CRM 已内置的 Bootstrap 链接样式和服务端分页，支持今日来信、今日活跃会话和到期跟进，移除近 7 天报价卡。改动涉及 src/views/pages_wa.js、src/views/pages_core.js 和 static/css/style.css。
 
+- 2026-12-01 WhatsApp 会话黑名单。对比 [Chatwoot](https://github.com/chatwoot/chatwoot) 收件箱（核心 MIT，约 40,874 stars，2026-12-01 更新，1,663 个 open issues）与现用 [Baileys](https://github.com/WhiskeySockets/Baileys)（MIT，约 11,800 stars，2026-12-01 更新，360 个 open issues）。复用 Baileys 7.0.0-rc14 的拉黑与同步接口，以及现有 Bootstrap 和 SQLite。改动覆盖单聊操作、账号黑名单管理、历史保留及 CRM 发送拦截。
+- 2026-12-02 WhatsApp 收件排查。复用现有 [Baileys](https://github.com/WhiskeySockets/Baileys)（MIT）的消息解包和设备同步，补齐收件类型、重连计数和历史批次入库。用现有 SQLite 查询在账号权限范围内展示已确认同号的会话记录。
+- 2026-12-06 外贸成交视频转字幕与话术整理。比较 [OpenAI Whisper](https://github.com/openai/whisper)（MIT）和已在本机部署的 [faster-whisper](https://github.com/SYSTRAN/faster-whisper)（MIT，约 27,280 stars，2026-11-25 更新），复用 faster-whisper Small 和 FFmpeg 离线转写，并抽查烧录字幕。以现有 `auto-reply/icebreakers.md` 和 `qualify.js` 加载整理后的沟通方法。
+- 2026-12-07 WhatsApp 引用消息返回。参考 [Telegram Desktop](https://github.com/telegramdesktop/tdesktop)（GPL-3.0）的消息导航，采用项目现有 [Bootstrap](https://github.com/twbs/bootstrap)（MIT）按钮样式与浏览器滚动，在 `src/views/pages_wa.js` 加入按引用跳转顺序返回的入口。
+- 2026-12-08 WhatsApp 会话自动翻译。比较 [Argos Translate](https://github.com/argosopentech/argos-translate)（MIT，约 6,715 stars，2026-11-28 更新，186 个 open issues）、[LibreTranslate](https://github.com/LibreTranslate/LibreTranslate)（AGPL-3.0，约 17,933 stars，2026-12-01 更新，137 个 open issues）及现用 Google 翻译通道。复用现有翻译、代理和译文缓存，通过浏览器 IntersectionObserver 在外语来信进入视口时排队翻成简体中文。
+
+- 2026-12-10 系统显示名称更新为「Dave的AI客服工作台」。沿用现有服务端模板和 [Bootstrap](https://github.com/twbs/bootstrap)（MIT）布局，登录页、顶栏和工作台共享 `package.json` 的显示名称。
+
+- 2026-12-11 WhatsApp AI 草稿与摘要认证提示。比较 [OpenAI Node.js SDK](https://github.com/openai/openai-node)（Apache-2.0）与 Node.js 内置 fetch（基于 [Undici](https://github.com/nodejs/undici)，MIT）。复用现有 `src/aiProvider.js`，按系统设置选择豆包或 DeepSeek，并对 HTTP 401/403 提示检查相应设置。
+
+- 2026-12-11 AI 接入仅保留 DeepSeek，按 API Key 自动识别模型。沿用前项的 Undici（MIT），使用 [DeepSeek 官方模型列表](https://api-docs.deepseek.com/api/list-models)，主服务与机器人共用模型查询和生成请求。
+
+- 2026-12-11 DeepSeek API Key 保存验证。沿用 Undici（MIT）和统一请求模块，保存前用官方模型列表和固定短句检查认证与生成。
+
+- 2026-12-13 WhatsApp 自动回复公司地址。评估 Mustache（MIT），沿用已有 SQLite（公有领域）公司资料及原生字符串占位符替换。即时回复、主动跟进和草稿统一使用义乌市及登记地址，并检查生成文本中的我方地址表述。
+
+- 2026-12-13 根据账号历史回复调整自动回复语气。比较 Natural（MIT）和已有 SQLite（公有领域）查询，采用本地筛选、频次统计和场景示例，沿用 qualify.js 与 icebreakers.md 的加载方式。
+
+- 2026-12-13 Meta 广告按 ID 统计转化与有效客户成本。复用现有 [ExcelJS](https://github.com/exceljs/exceljs)（MIT，项目依赖版本 4.4.x）解析 Ads Manager CSV/XLSX，不增加依赖；在现有 WhatsApp 首触归因、自动回复资格库、报价与成交单据上按用户和广告 ID 汇总，并支持日级花费幂等导入与按日期范围导出。
+
+- 2026-12-14 WhatsApp 登录恢复与代理诊断。对比 [Baileys](https://github.com/WhiskeySockets/Baileys) 7.0.0-rc14 与 7.2.1（MIT），两版对现有设备登录和服务器 failure 的处理一致。沿用当前版本及已安装的 [ws](https://github.com/websockets/ws) 8.22.0（MIT）验证 WebSocket 握手，区分握手失败和登录阶段返回 500。复用已有退避重连并隔离路由测试的设备目录。
+
 ## 2026-11-28 · 获客工作台下线
 
 **需求**：用户确认不再使用获客工作台，要求从系统彻底移除。
@@ -637,3 +741,28 @@ WhatsApp 会话、消息和关联业务记录复用 SQLite 内置的 [ORDER BY](
 **改动**：删除侧栏入口、工作台技能卡片、客户国家分布页的「去获客工作台」按钮；删除 `GET /leadgen` 路由与 `src/leadgen-bridge.js`；删除独立目录 `lead-gen/`（线索库先备份到 `docs/归档/`）；客户国家分布页不再聚合线索数；`src/waCustomerVerification.js` 原依赖 `lead-gen/src/sources.js` 的 `parseBing`，改为内置同名解析函数。
 
 
+
+## 2026-12-14 · Facebook 广告询盘与 WhatsApp 跟进
+
+- 检索词包括广告询盘、待回复队列、WhatsApp CRM inbox、Bootstrap responsive tables。查阅 GitHub、npm 和 [Awesome CSS Frameworks](https://github.com/troxler/awesome-css-frameworks)。
+- 选用本地 [Bootstrap 5.3.3](https://github.com/twbs/bootstrap)（MIT，HTML / CSS / JS，175,190 星，最近提交 12 月 14 日，321 个开放议题及 PR，12 月 13 日仍有更新）和现有 Node SQLite（SQLite 为公有领域），复用表单、导航、服务端筛选和分页，保留现有许可证标头，不新增依赖。对比 [Grid.js](https://github.com/grid-js/gridjs)（MIT，TypeScript，4,691 星，最近提交 1 月 29 日，97 个开放议题及 PR，12 月 13 日仍有更新），当前列表不需要另装客户端表格库。数据为调研时 GitHub 公开快照。
+- 复用 CRM 的广告归因、禁联、拒绝判断与 ExcelJS 导出。工作台默认按最近来信合并同号，历史效果表按首次归因日期和广告 ID 保留会话口径，排除普通帖子和群聊。首日指标与 7 日需求识别优先使用匹配广告消息的实际时间，找不到时用归因时间。首日再回话按客户、我方、客户的顺序判断，含自动消息，未满一天的记录会继续变化。报价成交漏斗仍以精准客户为前提。
+
+## 2026-12-14 · WhatsApp 跟进核对与周期任务归并
+
+- 检索 WhatsApp 跟进、完整号码匹配、phone number normalization、SQLite transactions。参考 [Awesome Node.js](https://github.com/sindresorhus/awesome-nodejs) 及 GitHub、npm 的项目资料。对比 [Google libphonenumber](https://github.com/google/libphonenumber)（Apache-2.0，Java / C++ / JS，18,403 星，12 月 11 日提交，129 个开放议题及 PR，12 月 14 日有更新）和已安装的 [libphonenumber-js](https://github.com/catamphetamine/libphonenumber-js) 1.13.17（MIT，JS，项目上次记录 3,005 星、38 个开放议题，11 月 10 日提交，议题样本更新于 9 月 25 日）。复用后者与 SQLite（公有领域），保持本地运行。
+- 按账号、完整国际号码和规范化名称核对 A/C 两份档案，保留原绑定。按周一至周日的我方实际消息核销 A 类周任务，旧提醒归并与已联系分开计数，仅收敛系统标准三天提醒。每日聊天留在时间线，未排期聊天不当作待办。手工补记不打开自动同步。用 npm run test:tiers、test:wa、test:briefings、test:ad-performance 和 check 验证。
+
+## 2026-12-21 FOEVE 官网知识归档
+
+- 需求为官网内容提取、分类检索与已有商品关联。核对 [Awesome Node.js](https://github.com/sindresorhus/awesome-nodejs)、npm 和 GitHub。2026-12-21 查询时，JS / TS 项目 [parse5](https://github.com/inikulin/parse5) 3949 星、45 个开放议题及 PR，[markdown-it](https://github.com/markdown-it/markdown-it) 22087 星、11 个，[Cheerio](https://github.com/cheeriojs/cheerio) 30573 星、88 个，三者均 MIT，当天有推送。复用网站 parse5 7.3.0 和 CRM markdown-it 14.3.3，省去 Cheerio 新依赖。SQLite 为公有领域。
+- 112 个公开页面按用途合并，画册另按 32 页做索引。仅向知识表增加 69 条，沿用已有七类。以编号与品类双重匹配关联四个分体执手，未改商品、客户或自动回复配置。先在临时副本验收，再以事务写入，核对原有 14 条及来源。工作记录位于 D 盘 Codex 工作区 foeve-crm-knowledge-20261221。
+
+- 2026-12-24 WhatsApp 延迟投递与运行巡检。检索 GitHub、npm 及 awesome-nodejs 后对比 BullMQ 6.9.1（MIT，9697 星，12 月 24 日更新，529 个开放议题，需 Redis）与现有 Node.js 24（MIT，122559 星，12 月 24 日更新，1356 个开放议题）及 SQLite（公有领域，镜像 11444 星，12 月 23 日更新，26 个开放议题）。选用 [node:sqlite](https://nodejs.org/api/sqlite.html) 的事务和唯一键，在本机 state.db 保存会话任务、重试及人工提醒。沿用 CRM 通知和统计，无新增依赖。参考 [BullMQ](https://github.com/taskforcesh/bullmq) 和 [SQLite](https://sqlite.org/copyright.html)。
+- 2026-12-24 漏回会话入跟进与深聊阶段。沿用现有 Node.js 原生路由、SQLite 自动回复状态库、Bootstrap 视图和 notifications 弹窗，不增加依赖。人工加入写入幂等待跟进标记，由现有 Worker 执行冷却及批次/客户额度；深聊阶段从客户消息和现有产品目录计算，置顶不判定。新增隔离队列与阶段测试。
+- 2026-12-24 春节通知活动。复用现有 WhatsApp Worker、SQLite 状态库、CRM 语言检测器和通知/发送通道，不接入旧长期未活跃名单或新第三方服务。活动名单单独锁定，按 30 天客户活跃、绑定、置顶、群聊、黑名单、发送结果未确认逐项筛选；每会话一次幂等，并受原每日限额、30%跟进分配和 50/日活动上限控制。文案使用用户提供的四语五版。
+
+- 2026-12-25 义乌店面地址。查阅 awesome-nodejs、npm 和 GitHub。Mustache.js 4.2.0（MIT，16721 星，2024-06-14 推送，125 个开放议题及 PR）适合通用模板。这里复用 Node.js（MIT，122600 星，2026-12-24 推送，1342 个开放议题及 PR）及 SQLite（公有领域），扩展现有地址占位符，单独读取 bot.yiwu_shop_address。保留公司单据地址与工厂位置核验。
+
+### 产品信息列表与详情统一
+- 产品检索、折叠操作和响应式资料页。检索 GitHub、npm 和 awesome-bootstrap 的 product catalog、collapse、responsive table。对比 [Bootstrap 5.3.3](https://github.com/twbs/bootstrap)（MIT，175668 星，2026-12-24 推送，347 个未关闭议题和 PR）和 [Tabler 1.8.6](https://github.com/tabler/tabler)（MIT，42313 星，2026-12-25 推送，61 个未关闭议题和 PR）。沿用本地 Bootstrap CSS、Collapse、Icons 与服务端模板，避免引入第二套后台主题。将英文分组与排序改为下拉框，折叠高级筛选、导入和行操作，用 CSS 容器查询适配窄屏。

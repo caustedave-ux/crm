@@ -35,6 +35,8 @@ auto-reply/materials/
 # ===== 运行时生成的真实业务数据（含客户姓名/聊天/订单，绝不公开）=====
 docs/每日跟进/
 auto-reply/worker.pid
+auto-reply/.runtime.json
+auto-reply/auto-reply.log.*
 
 # ===== 调试/探针临时文件（下划线开头）=====
 _*.txt
