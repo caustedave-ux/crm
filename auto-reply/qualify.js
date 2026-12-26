@@ -61,6 +61,8 @@ function sceneOfText(text) {
   if (/货代|仓库|运费|运输|进口|\b(?:freight|shipping|shipper|forwarder|warehouse|import(?:ing|ed)?|transitaire|entrepôt|flete|almacén)\b|شحن|استيراد|مستودع/iu.test(s)) return 'shipping';
   if (/报价|价格|quote|quotation|price|pricing/.test(s)) return 'quote';
   if (/现货|库存|stock|ready|available|in\s*stock/.test(s)) return 'stock';
+  if (/oem|odm|贴牌|定制|彩盒|中性包装|白盒|\b(?:logo|brand|branding|white\s*box|custom\s*pack)\b/.test(s)) return 'oem';
+  if (/智能锁|酒店锁|发卡器|门禁卡|\b(?:smart\s*lock|hotel\s*lock|fingerprint|encoder|rfid|key\s*card|tuya|ttlock)\b/.test(s)) return 'smart_lock';
   if (/(?:早上好|晚上好|你好吗|最近怎么样|辛苦了|周末愉快|新年快乐|圣诞快乐|节日快乐|天气|忙吗)|\b(?:how are you|how(?:'s| is) (?:it going|your day|everything|business)|hope you(?:'re| are) (?:well|doing well|good)|good morning|good afternoon|good evening|happy (?:weekend|new year|holiday|friday|monday)|merry christmas|nice to meet you|my friend|brother|bro|haha|lol|busy today|thank you so much|bless you)\b|كيف حالك|صباح الخير|مساء الخير|ça va|comment allez-vous|tudo bem|como vai|¿cómo estás/iu.test(s)) return 'small_talk';
   return 'general';
 }
