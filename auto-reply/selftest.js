@@ -696,6 +696,8 @@ t('后端兜底与春节活动发送前均拦截置顶与同号关联置顶会�
   const campSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'springFestivalCampaign.js'), 'utf8');
   assert(waSrc.includes('isPinnedChat(db, chat)'));
   assert(campSrc.includes('isPinnedChat(crm,chat)'));
+  // 自动回复发送后默认进未读（含 echo 竞态兜底）
+  assert(waSrc.includes('unread=MAX(COALESCE(unread,0), 1)'));
 });
 
 if (!process.exitCode) console.log('\n全部 ' + pass + ' 项通过 ✓');

@@ -804,7 +804,10 @@ function storeMessage(accountId, msg, opts) {
     const adThumbnailPath = exists?.ad_thumbnail_path || saveAdThumbnail(accountId, ad.thumbnail);
     if (exists) {
       if (original) run('UPDATE wa_messages SET translated=? WHERE id=? AND from_me=1 AND text=?', original, exists.id, text);
-      if (opts && opts.autoReply) run('UPDATE wa_messages SET is_auto_reply=1 WHERE id=? AND from_me=1', exists.id);
+      if (opts && opts.autoReply) {
+        run('UPDATE wa_messages SET is_auto_reply=1 WHERE id=? AND from_me=1', exists.id);
+        run('UPDATE wa_chats SET unread=MAX(COALESCE(unread,0), 1), updated_at=? WHERE account_id=? AND jid=?', nowStr(), accountId, jid);
+      }
       if (pn && jid.endsWith('@lid')) {
         run("UPDATE wa_chats SET phone=? WHERE account_id=? AND jid=? AND COALESCE(phone,'')=''", pn, accountId, jid);
       }
@@ -853,9 +856,13 @@ function storeMessage(accountId, msg, opts) {
       lastMsgText: body.slice(0, 120),
       ad,
     });
-    // 本地未读只统计实时收到的消息；历史同步和本人发出的消息不能制造红点。
+    // 本地未读：本人人工发出清零；自动回复发出默认保留/置为未读（>=1）待人工查阅。
     if (fromMe && opts?.live) {
-      run('UPDATE wa_chats SET unread=0, updated_at=? WHERE id=?', nowStr(), chatId);
+      if (opts.autoReply) {
+        run('UPDATE wa_chats SET unread=MAX(COALESCE(unread,0), 1), updated_at=? WHERE id=?', nowStr(), chatId);
+      } else {
+        run('UPDATE wa_chats SET unread=0, updated_at=? WHERE id=?', nowStr(), chatId);
+      }
     } else if (!fromMe && opts?.markUnread) {
       run("UPDATE wa_chats SET unread=COALESCE(unread,0)+1, last_inbound_at=MAX(COALESCE(last_inbound_at,''),?), updated_at=? WHERE id=?",
         ts, nowStr(), chatId);
