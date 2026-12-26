@@ -677,7 +677,7 @@ t('12-25 审计修复：拦一次多问、拦已报数量仍反问、拦未谈�
   assert.strictEqual(typeof arStats.auditCsv, 'function');
   const csvRes = arStats.auditCsv('2099-01-01');
   assert.strictEqual(csvRes.date, '2099-01-01');
-  assert(csvRes.csv.includes('AI回复原文'));
+  assert(csvRes.csv.includes('message_text_original') && csvRes.csv.includes('sender_type') && csvRes.csv.includes('is_pinned'));
 });
 
 t('后端兜底与春节活动发送前均拦截置顶与同号关联置顶会话', () => {

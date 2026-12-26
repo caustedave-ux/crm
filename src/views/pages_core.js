@@ -351,7 +351,7 @@ function dashboardPage(ctx) {
     ? '<span class="badge text-bg-primary">总开关：开</span>'
     : '<span class="badge text-bg-light border">总开关：关</span>';
   const auditBtn = ctx.user.role === 'admin'
-    ? `<span class="d-inline-flex align-items-center gap-1"><input type="date" class="form-control form-control-sm" id="arAuditDate" value="${esc(ts)}" style="width:136px"><button type="button" class="btn btn-sm btn-outline-secondary" onclick="window.location='/api/auto-reply/audit.csv?date='+encodeURIComponent(document.getElementById('arAuditDate').value||'${esc(ts)}')"><i class="bi bi-download"></i> 导出审计CSV</button></span>`
+    ? `<span class="d-inline-flex align-items-center gap-1 flex-wrap"><input type="date" class="form-control form-control-sm" id="arAuditFrom" value="${esc(ts)}" title="开始日期（单日导出只填开始日期或首尾相同）" style="width:132px"><span class="small text-muted">至</span><input type="date" class="form-control form-control-sm" id="arAuditTo" value="${esc(ts)}" title="结束日期" style="width:132px"><button type="button" class="btn btn-sm btn-outline-secondary" onclick="var f=document.getElementById('arAuditFrom').value||'${esc(ts)}',t=document.getElementById('arAuditTo').value||f;window.location='/api/auto-reply/audit.csv?from='+encodeURIComponent(f)+'&to='+encodeURIComponent(t)"><i class="bi bi-download"></i> 导出发送记录</button></span>`
     : '';
   const arCard = card({
     title: `每日自动回复总结 <span class="badge text-bg-light border ms-1">${ts}</span>`,

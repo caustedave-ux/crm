@@ -355,15 +355,15 @@ function registerRoutes(app, router) {
   });
   router.get('/api/auto-reply/audit', (ctx) => {
     if (ctx.user.role !== 'admin') return ctx.res.json(403, { ok: false, error: '仅管理员可查看自动回复审计日志' });
-    const data = require('./autoReplyStats').dailyAudit(ctx.query.date);
+    const data = require('./autoReplyStats').dailyAudit({ date: ctx.query.date, from: ctx.query.from, to: ctx.query.to }, dbx.db);
     return ctx.res.json(200, { ok: true, ...data });
   });
   router.get('/api/auto-reply/audit.csv', (ctx) => {
     if (ctx.user.role !== 'admin') return ctx.res.json(403, { ok: false, error: '仅管理员可导出自动回复审计日志' });
-    const { date, csv } = require('./autoReplyStats').auditCsv(ctx.query.date);
+    const { filename, csv } = require('./autoReplyStats').auditCsv({ date: ctx.query.date, from: ctx.query.from, to: ctx.query.to }, dbx.db);
     ctx.res.writeHead(200, {
       'Content-Type': 'text/csv; charset=utf-8',
-      'Content-Disposition': `attachment; filename="auto-reply-audit-${date}.csv"`,
+      'Content-Disposition': `attachment; filename="${filename}"`,
       'Cache-Control': 'no-store',
     });
     ctx.res.end(csv);
