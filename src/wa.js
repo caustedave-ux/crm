@@ -15,7 +15,7 @@ const { normalizePhone, importMessages } = require('./waImport');
 const aiProvider = require('./aiProvider');
 const { LOCATION_ERROR, shopAddress, verifiedCompanyAddress, companyLocationPrompt, renderCompanyLocation } = require('./waCompanyLocation');
 const { BLOCKED_ERROR, contactJid, contactPhone } = require('./waBlocklist');
-const { isCustomerBound, BOUND_REASON } = require('./waCustomerBinding');
+const { isCustomerBound, isPinnedChat, BOUND_REASON, PINNED_REASON } = require('./waCustomerBinding');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 // 允许用环境变量指向别处：跑测试/演练时不要动真实登录态
@@ -2294,9 +2294,13 @@ async function waitForMediaSendSlot(uid) {
   if (startAt > now) await sleep(startAt - now);
 }
 
-function skipAutoReply(accountId, jid) {
+function skipAutoReplyReason(accountId, jid) {
+  const db = require('./db').db;
   const chat = get('SELECT * FROM wa_chats WHERE account_id=? AND jid=?', accountId, jid);
-  return !chat || isCustomerBound(require('./db').db, chat);
+  if (!chat) return BOUND_REASON;
+  if (isCustomerBound(db, chat)) return BOUND_REASON;
+  if (isPinnedChat(db, chat)) return PINNED_REASON;
+  return '';
 }
 
 async function sendText(userId, jid, text, quotedRow, autoReply = false, original = '') {
@@ -2306,7 +2310,8 @@ async function sendText(userId, jid, text, quotedRow, autoReply = false, origina
   const acc = get('SELECT * FROM wa_accounts WHERE user_id=?', uid);
   if (!acc) return { ok: false, error: '找不到当前 WhatsApp 账号' };
   if (isBlockedContact(acc.id, jid)) return { ok: false, error: BLOCKED_ERROR };
-  if (autoReply && skipAutoReply(acc.id, jid)) return { ok: false, error: BOUND_REASON };
+  const skipReason = autoReply ? skipAutoReplyReason(acc.id, jid) : '';
+  if (skipReason) return { ok: false, error: skipReason };
   // 人工发送节流：最短 1 秒 + 随机抖动，避免出现"机器连发"的特征
   const gap = 1000 + Math.floor(Math.random() * 400);
   const prev = lastTextSendAt.get(uid) || 0;
@@ -2374,8 +2379,9 @@ async function sendMedia(userId, jid, file, quotedRow, autoReply = false) {
   }
   let sent;
   try {
-    // 等待媒体发送时客户可能已被绑定。
-    if (autoReply && skipAutoReply(acc.id, jid)) return { ok: false, error: BOUND_REASON };
+    // 等待媒体发送时客户可能已被绑定或置顶。
+    const skipReason = autoReply ? skipAutoReplyReason(acc.id, jid) : '';
+    if (skipReason) return { ok: false, error: skipReason };
     sent = await s.sock.sendMessage(jid, payload, options);
   } catch (error) {
     const cause = error.cause && (error.cause.code || error.cause.message);

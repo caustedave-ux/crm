@@ -679,4 +679,22 @@ t('12-25 审计修复：拦一次多问、拦已报数量仍反问、拦未谈�
   assert(csvRes.csv.includes('AI回复原文'));
 });
 
+t('后端兜底与春节活动发送前均拦截置顶与同号关联置顶会话', () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const { isPinnedChat } = require('../src/waCustomerBinding');
+  const mem = new DatabaseSync(':memory:');
+  mem.exec("CREATE TABLE wa_chats(id INTEGER PRIMARY KEY,account_id,jid,phone,customer_id,is_group DEFAULT 0,pinned_at,wa_pinned_at)");
+  mem.prepare("INSERT INTO wa_chats VALUES(1,1,'8613800138000@s.whatsapp.net','8613800138000',NULL,0,'2026-12-26 10:00:00','')").run();
+  mem.prepare("INSERT INTO wa_chats VALUES(2,1,'99999@lid','+86 138-0013-8000',NULL,0,'','')").run();
+  mem.prepare("INSERT INTO wa_chats VALUES(3,1,'88888@lid','+86 13900139000',NULL,0,'','')").run();
+  assert.strictEqual(isPinnedChat(mem, mem.prepare('SELECT * FROM wa_chats WHERE id=1').get()), true);
+  assert.strictEqual(isPinnedChat(mem, mem.prepare('SELECT * FROM wa_chats WHERE id=2').get()), true);
+  assert.strictEqual(isPinnedChat(mem, mem.prepare('SELECT * FROM wa_chats WHERE id=3').get()), false);
+  mem.close();
+  const waSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'wa.js'), 'utf8');
+  const campSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'springFestivalCampaign.js'), 'utf8');
+  assert(waSrc.includes('isPinnedChat(db, chat)'));
+  assert(campSrc.includes('isPinnedChat(crm,chat)'));
+});
+
 if (!process.exitCode) console.log('\n全部 ' + pass + ' 项通过 ✓');
