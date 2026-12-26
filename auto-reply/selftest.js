@@ -429,7 +429,8 @@ t('问满 6 轮仍不明（没给具体需求）→ 转人工但不弹强通知'
 });
 t('判定提示词写明挖到具体需求为止、最多 6 轮', () => {
   assert(qualify.includes('挖到具体需求') && qualify.includes('最多 6 轮'));
-  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.14');
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.15');
+  assert(qualify.includes('自然闲聊与破冰') && icebreakers.includes('[small_talk]'));
   assert(qualify.includes('Importer / Wholesaler') && qualify.includes('5 cartons'));
   assert(qualify.includes('身份待核实') && qualify.includes('身份真实'));
   assert(worker.includes('chat.ad_body') && worker.includes('adContext: adBits.join'));
@@ -487,7 +488,7 @@ t('跟进先答客户问题，并优先使用已确认的上下文与目录链�
   assert(qualify.includes('不要让客户重复发已经看清'));
   assert(qualify.includes('已核实的目录链接'));
   assert(qualify.includes('不要把两项信息拼成一个问句'));
-  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.14');
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.15');
 });
 t('付款安全疑虑停止自动回复和主动跟进', () => {
   for (const text of [
