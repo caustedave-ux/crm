@@ -7,7 +7,7 @@ const fixture = {
   language: 'en', purpose: 'quote', precision: 'unknown', confidence: 0.64,
   signals: {
     purchaseIntent: 'possible', productSpecific: true, quantityGiven: false, destinationGiven: false,
-    tradeTerms: false, importExperience: 'unknown', buyerRole: 'unknown', existingCustomer: false,
+    tradeTerms: false, importExperience: 'unknown', forwarderWarehouse: 'unknown', buyerRole: 'unknown', existingCustomer: false,
     wantsSampleOrTour: false, consecutiveOffTopic: false,
   },
   riskFlags: [], evidence: '仅询问锁芯价格', reply: 'What size of cylinder do you need?',
@@ -98,6 +98,9 @@ const fixture = {
   await formatTest({ ...fixture, confidence: '0.95' }, 'confidence');
   await formatTest({ ...fixture, riskFlags: [' '] }, 'riskFlags');
   await formatTest({ ...fixture, reply: '  ' }, 'reply 为空');
+  // 容错测试：DeepSeek 偶发在 reply 前多出一个 } 导致原始 JSON 语法异常，应自动修复并通过 Zod 校验
+  payload = JSON.stringify(fixture).replace(',"reply":', '},"reply":');
+  assert.equal((await judge()).value.reply, fixture.reply);
   await formatTest({ ...fixture, signals: { ...fixture.signals, existingCustomer: 'false' } }, 'signals.existingCustomer');
   const error = await formatTest({ ...fixture, signals: { ...fixture.signals, buyerRole: 'private' } }, 'signals.buyerRole');
   const schemaFrom = req => JSON.parse(req.system.split('\n').at(-1));

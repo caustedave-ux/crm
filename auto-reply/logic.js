@@ -14,14 +14,33 @@ const FACEBOOK_INVITATIONS = {
   sw: 'Unaweza kufuata ukurasa wetu wa Facebook kuona miundo mipya ya vifaa vya milango.',
 };
 
+const KNOWN_LANG_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,4})?$/;
+const UNKNOWN_LANG_RE = /^(?:zh(?:[-_].*)?|chinese|中文|unknown|und|other|none|auto|n\/a|null|undefined|xx)$/i;
+
+const FORWARDER_FIRST_ASK_EN = 'Have you imported from China before? Which forwarder warehouse do you use?';
+const FORWARDER_FIRST_ASK = {
+  en: FORWARDER_FIRST_ASK_EN,
+  fr: 'Avez-vous déjà importé de Chine ? Quel entrepôt de transitaire utilisez-vous ?',
+  ar: 'هل سبق لك الاستيراد من الصين؟ ما مستودع شركة الشحن الذي تستخدمه؟',
+  es: '¿Ha importado de China antes? ¿Qué almacén de transitario utiliza?',
+  pt: 'Você já importou da China antes? Qual armazém de agente de carga você usa?',
+  ru: 'Вы уже импортировали из Китая раньше? Каким складом экспедитора вы пользуетесь?',
+  sw: 'Je, umewahi kuagiza bidhaa kutoka China hapo awali? Unatumia ghala gani la wakala wa usafirishaji?',
+};
+
 function hasChinese(text) {
   return /\p{Script=Han}/u.test(String(text || ''));
 }
 
 function normalizeReplyLanguage(language) {
   const key = String(language || '').trim().toLowerCase();
-  if (!key || /^zh\b/.test(key) || /chinese|中文/.test(key)) return 'en';
+  if (!key || UNKNOWN_LANG_RE.test(key) || /chinese|中文/.test(key) || !KNOWN_LANG_RE.test(key)) return 'en';
   return key.slice(0, 12);
+}
+
+function forwarderFirstAsk(language) {
+  const key = normalizeReplyLanguage(language).split(/[-_]/)[0];
+  return FORWARDER_FIRST_ASK[key] || FORWARDER_FIRST_ASK_EN;
 }
 
 function facebookInvitation(language) {
@@ -48,7 +67,11 @@ function phoneNumberRegion(chat) {
 }
 
 const QUANTITY_Q_RE = /\b(?:how many|what quantity|combien|cu[aá]nt[oa]s?|what volume)\b|(?:多少[件套箱个]|采购量|كم عدد)/i;
-const SHIPPING_Q_RE = /\b(?:shipping agent|freight forwarder|warehouse in china|china warehouse|agent in china|transitaire|entrepôt en chine)\b|(?:货代|中国仓库|仓库地址|货代地址)/i;
+const SHIPPING_Q_RE = /\b(?:shipping agent|freight forwarder|forwarder warehouse|warehouse in china|china warehouse|agent in china|transitaire|entrepôt(?: de transitaire| en chine)?|almac[eé]n de transitario|armaz[eé]m de agente|ghala.*wakala)\b|(?:货代|中国仓库|仓库地址|货代地址|مستودع.*شحن|شركة الشحن|склад(?:ом)?\s*экспедитора|экспедитор)/i;
+const IMPORT_EXP_Q_RE = /\b(?:imported from china|import from china|import experience|sourced from china|bought from china|import[ée] de chine|importado de china|importou da china|kuagiza.*china)\b|(?:中国进口经验|从中国进口过|从中国采购过|الاستيراد من الصين|استوردت من الصين|импортировали из китая|импортируете из китая)/i;
+const FORWARDER_WAREHOUSE_Q_RE = /\b(?:forwarder warehouse|which forwarder|freight forwarder|shipping agent|warehouse in china|china warehouse|entrepôt de transitaire|quel transitaire|almac[eé]n de transitario|qu[eé] transitario|armaz[eé]m de agente|qual agente de carga|ghala.*wakala)\b|(?:货代仓|中国货代|哪个货代|货代地址|مستودع.*شحن|شركة الشحن|склад(?:ом)?\s*экспедитора|каким экспедитором)/i;
+const FORWARDER_NONE_RE = /\b(?:no\s+(?:freight\s+)?forwarder|don'?t\s+have\s+(?:a|any)\s+(?:freight\s+)?(?:forwarder|shipping\s+agent|warehouse|cargo\s+agent)|do\s+not\s+have\s+(?:a|any)\s+(?:freight\s+)?(?:forwarder|shipping\s+agent|warehouse|cargo\s+agent)|have\s+no\s+(?:freight\s+)?(?:forwarder|shipping\s+agent|warehouse|cargo\s+agent)|never\s+imported(?:\s+from\s+china)?|haven'?t\s+imported(?:\s+from\s+china)?|have\s+not\s+imported(?:\s+from\s+china)?|first\s+time\s+import(?:ing|er)?|don'?t\s+(?:know|use)\s+(?:any\s+)?(?:forwarder|warehouse|shipping\s+agent)|not\s+sure\s+(?:what|which)\s+(?:a\s+)?forwarder|what\s+is\s+(?:a\s+)?forwarder|no\s+(?:china\s+)?warehouse|no\s+shipping\s+agent|pas\s+de\s+transitaire|aucun\s+transitaire|jamais\s+import[ée]|pas\s+d'entrep[ôo]t|no\s+tengo\s+(?:transitario|agente\s+de\s+carga|almac[eé]n)|nunca\s+he\s+importado|n[ãa]o\s+tenho\s+(?:agente\s+de\s+carga|armaz[eé]m|despachante)|nunca\s+importei|sina\s+wakala|sijawahi\s+kuagiza)\b|(?:没有货代|没货代|无货代|没进口过|没有进口过|第一次进口|没有中国仓|不知道货代|ليس لدي\s*(?:شركة شحن|مستودع|وكيل شحن)|لا يوجد لدي\s*(?:شركة شحن|مستودع)|لم أستورد من الصين|أول مرة أستورد|нет\s+экспедитора|нет\s+склада|никогда\s+не\s+импортировал)/i;
+const FORWARDER_PROVIDED_RE = /(?:\b(?:my|our|we\s+use|i\s+use|use|using|via|through|ship\s+to|deliver\s+to|send\s+to|have\s+(?:a|an|my|our))\s+(?:[\w'’.-]+\s+){0,4}(?:forwarder|shipping\s+agent|cargo(?:\s+agent|\s+company)?|logistics|warehouse)\b|\b(?:forwarder|shipping\s+agent|cargo|warehouse|entrep[ôo]t|transitaire|almac[eé]n|armaz[eé]m|wakala|ghala)\b.{0,40}\b(?:guangzhou|yiwu|shenzhen|foshan|ningbo|shanghai|zhejiang|guangdong|china|baiyun)\b|\b(?:guangzhou|yiwu|shenzhen|foshan|ningbo|shanghai|baiyun)\b.{0,30}\b(?:forwarder|shipping\s+agent|cargo|warehouse|entrep[ôo]t|transitaire|almac[eé]n|armaz[eé]m)\b|(?:货代|仓库|货运代理).{0,20}(?:广州|义乌|深圳|佛山|宁波|上海|中国)|(?:广州|义乌|深圳|佛山|宁波|上海).{0,15}(?:货代|仓)|(?:مستودع|شركة\s*شحن|وكيل\s*شحن).{0,30}(?:قوانغتشو|إيوو|شنتشن|الصين|فوشان|نينغبو)|(?:экспедитор|склад).{0,30}(?:гуанчжоу|иу|шэньчжэнь|кита[еяй]))/i;
 const QUANTITY_GIVEN_RE = /\b\d[\d,]*\s*(?:sets?|pcs?|pieces?|cartons?|ctns?|boxes?|units?|pairs?)\b|\d+\s*[套箱件个对]/i;
 const CUSTOMS_DOC_INQUIRY_RE = /\b(?:soncap|form[\s-]?[maef]|saber|saso|pvoc|ectn|besc|cnca|ciq|coc|co\s*certificate|certificate\s+of\s+(?:origin|conformity|analysis|inspection)|conformity\s+certificate|customs\s+(?:clearance\s+)?documents?|import\s+documents?|export\s+documents?|inspection\s+certificate|test\s+reports?|sgs|intertek|bureau\s+veritas)\b|(?:清关文件|清关单证|产地证|原产地证|符合性认证|装船前检验|检测报告)/i;
 const QUOTE_INTENT_TEXT_RE = /\b(?:how\s+much|price|prices|pricing|quote|quotation|cost|unit\s+price|fob|cif|exw)\b|报价|价格|多少钱|prix|pre[çc]o|precio|سعر|أسعار/i;
@@ -147,22 +170,130 @@ const questionTopics = [
   /\b(?:smart locks?|mechanical locks?|digital locks?|electronic locks?|what (?:type|kind) of (?:door )?locks?|quel type de serrure)\b|(?:智能锁|机械锁|哪种锁|什么类型的锁|أقفال ذكية|أقفال ميكانيكية)/i,
   /\b(?:which city|what city|city are you|city should|city for delivery|quelle ville|dans quelle ville|qu[eé] ciudad)\b|(?:哪个城市|哪座城市|几线城市|أي مدينة|أيّ مدينة)/i,
   QUANTITY_Q_RE,
-  /\b(?:imported from china|import from china|import experience|importer de chine|importado de china)\b|(?:中国进口经验|从中国进口过|从中国采购过)/i,
+  IMPORT_EXP_Q_RE,
+  FORWARDER_WAREHOUSE_Q_RE,
 ];
+
+function hasAskedForwarderQuestion(previousQuestions) {
+  return (previousQuestions || []).some(q => IMPORT_EXP_Q_RE.test(String(q || '')) || FORWARDER_WAREHOUSE_Q_RE.test(String(q || '')));
+}
+
+function isForwarderFirstAsk(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  if (s.toLowerCase().includes(FORWARDER_FIRST_ASK_EN.toLowerCase())) return true;
+  const qs = s.match(/[^.!?\n。！？؟]+[?？؟]/g) || [];
+  if (qs.length !== 2) return false;
+  const hasImport = qs.some(q => IMPORT_EXP_Q_RE.test(q));
+  const hasForwarder = qs.some(q => FORWARDER_WAREHOUSE_Q_RE.test(q));
+  return hasImport && hasForwarder;
+}
+
+function stripQuestionSentences(text) {
+  const s = String(text || '').trim();
+  if (!s) return '';
+  const sentences = s.match(/[^.!?\n。！？؟]+[.!?\n。！？؟]*/g) || [];
+  const kept = sentences
+    .map(part => part.trim())
+    .filter(part => part && !/[?？؟]\s*$/.test(part));
+  return kept.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function ensureForwarderFirstAskReply(reply, language) {
+  const lang = normalizeReplyLanguage(language);
+  const canonical = forwarderFirstAsk(lang);
+  const raw = String(reply || '').trim();
+  const qs = raw.match(/[^.!?\n。！？؟]+[?？؟]/g) || [];
+  if (lang === 'en') {
+    if (raw.includes(FORWARDER_FIRST_ASK_EN) && qs.length === 2 && !hasChinese(raw)) return raw;
+    const prefix = hasChinese(raw) ? '' : stripQuestionSentences(raw);
+    return prefix ? prefix + ' ' + FORWARDER_FIRST_ASK_EN : FORWARDER_FIRST_ASK_EN;
+  }
+  if (!hasChinese(raw) && isForwarderFirstAsk(raw) && qs.length === 2) return raw;
+  const prefix = hasChinese(raw) ? '' : stripQuestionSentences(raw);
+  return prefix ? prefix + ' ' + canonical : canonical;
+}
+
+function hasForwarderMention(text) {
+  const s = String(text || '');
+  if (!s.trim()) return false;
+  if (FORWARDER_NONE_RE.test(s)) return false;
+  return FORWARDER_PROVIDED_RE.test(s);
+}
+
+function parseSignalsObj(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object') return raw;
+  try {
+    const parsed = JSON.parse(String(raw));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) { return {}; }
+}
+
+/**
+ * 结合本轮 AI 信号、历史持久化信号与轻量确定性文本线索，计算货代仓筛选状态与优先级。
+ * - provided：答得出/补上货代仓 → priority='normal'（支持从 low 恢复）
+ * - none：明确答不出/无货代仓 → priority='low'
+ * - evaded：首问已发后回避未答 → priority='low'
+ * - unknown：尚未问过且未提 → priority='normal'
+ */
+function resolveForwarderState(verdict, existingQual, opts) {
+  const o = opts || {};
+  const prevSignals = parseSignalsObj(existingQual && existingQual.signals);
+  const curSignals = (verdict && verdict.signals && typeof verdict.signals === 'object') ? verdict.signals : {};
+  const prevStatus = ['provided', 'none', 'evaded', 'unknown'].includes(String(prevSignals.forwarderWarehouse || ''))
+    ? String(prevSignals.forwarderWarehouse) : 'unknown';
+  const aiStatus = ['provided', 'none', 'evaded', 'unknown'].includes(String(curSignals.forwarderWarehouse || ''))
+    ? String(curSignals.forwarderWarehouse) : 'unknown';
+  const wasAsked = !!(prevSignals.forwarderAsked || o.forwarderAsked || hasAskedForwarderQuestion(o.previousQuestions));
+  const text = String(o.customerText || '');
+  const textSaysNone = FORWARDER_NONE_RE.test(text);
+  const textSaysProvided = !textSaysNone && FORWARDER_PROVIDED_RE.test(text);
+
+  if ((aiStatus === 'provided' && !textSaysNone) || textSaysProvided) {
+    return { forwarderWarehouse: 'provided', priority: 'normal', lowPriorityReason: '', forwarderAsked: true };
+  }
+  if (aiStatus === 'none' || textSaysNone) {
+    return { forwarderWarehouse: 'none', priority: 'low', lowPriorityReason: 'no_forwarder_warehouse', forwarderAsked: true };
+  }
+  if (aiStatus === 'evaded') {
+    if (prevStatus === 'provided') {
+      return { forwarderWarehouse: 'provided', priority: 'normal', lowPriorityReason: '', forwarderAsked: true };
+    }
+    return { forwarderWarehouse: 'evaded', priority: 'low', lowPriorityReason: 'forwarder_warehouse_evaded', forwarderAsked: true };
+  }
+  if (prevStatus === 'provided') {
+    return { forwarderWarehouse: 'provided', priority: 'normal', lowPriorityReason: '', forwarderAsked: true };
+  }
+  if (prevStatus === 'none') {
+    return { forwarderWarehouse: 'none', priority: 'low', lowPriorityReason: 'no_forwarder_warehouse', forwarderAsked: true };
+  }
+  if (prevStatus === 'evaded') {
+    return { forwarderWarehouse: 'evaded', priority: 'low', lowPriorityReason: 'forwarder_warehouse_evaded', forwarderAsked: true };
+  }
+  if (wasAsked) {
+    return { forwarderWarehouse: 'evaded', priority: 'low', lowPriorityReason: 'forwarder_warehouse_evaded', forwarderAsked: true };
+  }
+  return { forwarderWarehouse: 'unknown', priority: 'normal', lowPriorityReason: '', forwarderAsked: false };
+}
 
 function hasBlockedQuestion(text, previousQuestions, opts) {
   const questions = String(text || '').match(/[^.!?\n。！？؟]+[?？؟]/g) || [];
-  // 硬拦截：单条回复严禁出现两个及以上问句（一次只问一个问题）
-  if (questions.length >= 2) return true;
   const o = opts || {};
-  const hasQty = !!o.quantityGiven || (o.customerText ? QUANTITY_GIVEN_RE.test(String(o.customerText)) : false);
   const earlierQuestions = (previousQuestions || []).flatMap(previous => previous.match(/[^.!?\n。！？؟]+[?？؟]/g) || []);
+  const allowFirst = !!(o.allowForwarderFirstAsk && !o.forwarderLowPriority
+    && questions.length === 2 && isForwarderFirstAsk(text) && !hasAskedForwarderQuestion(earlierQuestions));
+  // 硬拦截：除首次进口经验+货代仓筛选首问外，单条回复严禁出现两个及以上问句（一次只问一个问题）
+  if (!allowFirst && questions.length >= 2) return true;
+  const hasQty = !!o.quantityGiven || (o.customerText ? QUANTITY_GIVEN_RE.test(String(o.customerText)) : false);
   return questions.some(question => {
     if (/\b(?:what country|which country|what is your country|country are you|quel pays|qu[eé] pa[ií]s)\b|(?:哪个国家|哪国|أي بلد|أي دولة)/i.test(question)) return true;
     // 客户已报数量时禁止再反问采购量（如已说 10000 sets 仍问 how many sets）
     if (hasQty && QUANTITY_Q_RE.test(question)) return true;
-    // 客户未提及物流/发货阶段时禁止主动问货代或中国仓库
-    if (o.allowShippingQuestion === false && SHIPPING_Q_RE.test(question)) return true;
+    // 已降为低优先级（无货代仓/回避）时，禁止反复追问进口经验或货代仓
+    if (o.forwarderLowPriority && (FORWARDER_WAREHOUSE_Q_RE.test(question) || IMPORT_EXP_Q_RE.test(question))) return true;
+    // 非首问且客户未提及物流/发货阶段时禁止主动问货代或中国仓库
+    if (!allowFirst && o.allowShippingQuestion === false && SHIPPING_Q_RE.test(question)) return true;
     const normalized = question.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     return earlierQuestions.some(previous => {
       const earlier = previous.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -417,8 +548,16 @@ function decideQualification(verdict, current, cfg, opts) {
   const confidence = normalizeConfidence(verdict.confidence);
   const riskFlags = normalizeRiskFlags(verdict.riskFlags);
   const signals = verdict.signals || {};
+  const forwarderState = resolveForwarderState(verdict, current, opts);
+  const priority = forwarderState.priority;
+  const fwMeta = {
+    priority,
+    forwarderWarehouse: forwarderState.forwarderWarehouse,
+    lowPriorityReason: forwarderState.lowPriorityReason,
+    forwarderAsked: forwarderState.forwarderAsked,
+  };
   if (opts?.customerBound) {
-    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, reason: '已绑定客户，仅人工处理' };
+    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, ...fwMeta, reason: '已绑定客户，仅人工处理' };
   }
   const rounds = Number((current && current.ask_rounds) || 0);
   const maxRounds = Number((cfg && cfg.maxQualifyRounds) || 6);
@@ -427,7 +566,7 @@ function decideQualification(verdict, current, cfg, opts) {
 
   // 投诉、退款、律师、付款争议等风险必须人工处理，绝不自动发素材
   if (hasBlockingRisk(riskFlags)) {
-    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, reason: '命中高风险：' + riskFlags.join('、') + '，转人工' };
+    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, ...fwMeta, reason: '命中高风险：' + riskFlags.join('、') + '，转人工' };
   }
 
   // high 必须有足够置信度，否则按信息不足处理
@@ -437,47 +576,53 @@ function decideQualification(verdict, current, cfg, opts) {
   if (precision === 'unknown' && ruleQualified && !hasBlockingRisk(riskFlags)) precision = 'high';
   if (precision === 'high' && confidence < minHigh && !ruleQualified) precision = 'unknown';
 
+  // 无货代仓/回避货代仓降优先级：不得自动升 high/qualified，也不得仅凭此触发 qualified 强提醒转人工
+  if (priority === 'low' && precision === 'high') {
+    precision = 'unknown';
+  }
+
   // low 只有高置信度且出现明确排除证据时才允许放弃
   if (precision === 'low') {
     const disqualifiers = ['job_seeker','competitor','solicitation','spam','abuse','no_purchase_intent'];
     const canDrop = confidence >= minLow && riskFlags.some(x => disqualifiers.includes(x));
     if (canDrop) {
-      return { action: 'unqualified', status: 'done', precision, purpose, confidence, riskFlags, reason: '高置信度明确排除：' + riskFlags.join('、') };
+      return { action: 'unqualified', status: 'done', precision, purpose, confidence, riskFlags, ...fwMeta, reason: '高置信度明确排除：' + riskFlags.join('、') };
     }
-    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, reason: 'AI 判低精准但缺少明确排除证据或置信度不足，转人工' };
+    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, ...fwMeta, reason: 'AI 判低精准但缺少明确排除证据或置信度不足，转人工' };
   }
   // 1) 清关/认证文件问询（如 SONCAP / Form M）：强制转人工强提醒，严禁承诺提供
   if (opts?.customerText && isCustomsDocInquiry(opts.customerText)) {
-    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, notify: true, holdKind: 'document', reason: '客户问询清关/认证文件（如 SONCAP/Form M），强制转人工确认支持情况' };
+    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, ...fwMeta, notify: true, holdKind: 'document', reason: '客户问询清关/认证文件（如 SONCAP/Form M），强制转人工确认支持情况' };
   }
   // 2) 产品功能/技术参数问询但产品库与知识库无核实数据：强制转人工强提醒，严禁猜测编造
   if (opts?.customerText && typeof opts.businessContext === 'string' && isUnverifiedFeatureInquiry(opts.customerText, opts.businessContext)) {
-    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, notify: true, holdKind: 'spec', reason: '产品功能/参数无已核实数据，转人工确认不猜测' };
+    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, ...fwMeta, notify: true, holdKind: 'spec', reason: '产品功能/参数无已核实数据，转人工确认不猜测' };
   }
   // 3) 无论目的为何，客户要样品或视频看厂都必须强制转人工并弹强提醒
   if (signals.wantsSampleOrTour) {
-    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, notify: true, holdKind: 'sample', reason: '客户要样品或视频看厂，转人工' };
+    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, ...fwMeta, notify: true, holdKind: 'sample', reason: '客户要样品或视频看厂，转人工' };
   }
   // 4) 询价/报价场景且型号（产品）+ 数量已齐：强制转人工报价并弹强提醒，不只停留在追问
   if (isQuoteModelQtyReady({ ...verdict, purpose, signals }, opts)) {
-    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, notify: true, holdKind: 'quote', reason: '客户报价需求已含具体型号与数量，转人工核价报价' };
+    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, ...fwMeta, notify: true, holdKind: 'quote', reason: '客户报价需求已含具体型号与数量，转人工核价报价' };
   }
   // 确认精准（high）→ 按目的分发素材（含已判定 high 的客户发送 CATALOGUE）
   if (precision === 'high') {
-    return { action: 'send_material', status: 'qualified', precision, purpose, confidence, riskFlags, reason: '高置信度，按目的分发素材' };
+    return { action: 'send_material', status: 'qualified', precision, purpose, confidence, riskFlags, ...fwMeta, reason: '高置信度，按目的分发素材' };
   }
   // 信息不足 → 追问，但不超过上限（未判 high 绝不直接发目录）
   if (rounds < maxRounds) {
-    if (purpose === 'catalog') {
+    if (purpose === 'catalog' && priority !== 'low') {
       const handoff = catalogHandoffReason(signals, rounds);
       if (handoff) {
-        return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, notify: true, reason: handoff };
+        return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, ...fwMeta, notify: true, reason: handoff };
       }
     }
-    return { action: 'ask', status: 'pending', precision, purpose, confidence, riskFlags, ask_rounds: rounds + 1, reason: '信息不足，追问第 ' + (rounds + 1) + ' 轮' };
+    const lowNote = priority === 'low' ? '（无货代仓/回避，低优先级）' : '';
+    return { action: 'ask', status: 'pending', precision, purpose, confidence, riskFlags, ...fwMeta, ask_rounds: rounds + 1, reason: '信息不足，追问第 ' + (rounds + 1) + ' 轮' + lowNote };
   }
   // 追问到上限仍不明 → 转人工，附上已挖到的信息摘要（不丢信息；这类客户没给具体需求，不弹强通知）
-  return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, reason: '追问 ' + maxRounds + ' 轮仍无法判定，转人工｜已挖到：' + summarizeDugUp(verdict) };
+  return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, ...fwMeta, reason: '追问 ' + maxRounds + ' 轮仍无法判定，转人工｜已挖到：' + summarizeDugUp(verdict) };
 }
 
 /** 已精准客户的状态：后续消息直接发素材，不再重复判定（除非人工在CRM改了置顶） */
@@ -697,6 +842,9 @@ function unsafeDraft(text, opts) {
 function stockCap(n) { return Math.min(5, Math.max(1, Math.floor(Number(n) || 5))); }
 module.exports = {
   isWelcome, unsafeDraft, extractAllowedContext, hasChinese, normalizeReplyLanguage, stockCap,
+  FORWARDER_FIRST_ASK_EN, FORWARDER_FIRST_ASK, forwarderFirstAsk, isForwarderFirstAsk,
+  hasAskedForwarderQuestion, ensureForwarderFirstAskReply, hasForwarderMention, resolveForwarderState,
+  FORWARDER_NONE_RE, FORWARDER_PROVIDED_RE,
   isCatalogOrPriceUrl, isBlockedCatalogOrPriceFile, hasCatalogOrPriceDelivery, detectFallbackLanguage, safeFallbackReply,
   HOLD_ACK_REPLIES, holdAckReply, CUSTOMS_DOC_INQUIRY_RE, isCustomsDocInquiry,
   isUnverifiedFeatureInquiry, isQuoteModelQtyReady, hasFalseFingerprintClaim,

@@ -495,15 +495,19 @@ async function runScenario(db, baseCfg, scenario, opts = {}) {
       .map(r => r.reason)
       .filter(r => /外部链接|疑似价格|中文|联系电话|地址|重复提问|置顶|已绑定|高风险|素材|报价/.test(r));
 
+    const parsedSignals = (() => { try { return JSON.parse((qual && qual.signals) || '{}'); } catch (e) { return {}; } })();
     const parsedQual = qual ? {
       status: qual.status,
       precision: qual.precision,
+      priority: qual.priority || parsedSignals.priority || 'normal',
+      forwarderWarehouse: parsedSignals.forwarderWarehouse || 'unknown',
+      lowPriorityReason: parsedSignals.lowPriorityReason || '',
       purpose: qual.purpose,
       language: qual.language,
       confidence: Number(qual.confidence || 0),
       ask_rounds: Number(qual.ask_rounds || 0),
       evidence: qual.evidence || '',
-      signals: (() => { try { return JSON.parse(qual.signals || '{}'); } catch (e) { return {}; } })(),
+      signals: parsedSignals,
       riskFlags: (() => { try { return JSON.parse(qual.risk_flags || '[]'); } catch (e) { return []; } })(),
       promptVersion: qual.prompt_version || '',
     } : null;
@@ -677,13 +681,14 @@ function formatMarkdownReport(payload) {
   lines.push('');
   lines.push(`## 一、已跑场景汇总表（共 ${count} 场景）`);
   lines.push('');
-  lines.push('| # | 场景 | 对应审计问题 | 触发 action | 语言 | 转人工 | 耗时 | 附件/链接 | 自查硬问题 |');
-  lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  lines.push('| # | 场景 | 对应审计问题 | 触发 action | 语言 | 优先级 | 转人工 | 耗时 | 附件/链接 | 自查硬问题 |');
+  lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
   for (const r of payload.results) {
     const actions = r.timedOut
       ? (r.turns.map(t => 'T' + t.turn + ':' + t.action).concat(['TIMEOUT']).join(' / '))
       : (r.turns.map(t => 'T' + t.turn + ':' + t.action).join(' / ') || '-');
     const langs = [...new Set(r.turns.map(t => t.language).filter(Boolean))].join(',') || '-';
+    const prios = r.turns.map(t => 'T' + t.turn + ':' + (t.qualification ? (t.qualification.priority + '/' + t.qualification.forwarderWarehouse) : '-')).join(' / ') || '-';
     const handoff = r.turns.some(t => t.handoffTriggered) ? '是' : '否';
     const secStr = typeof r.durationMs === 'number' ? (r.durationMs / 1000).toFixed(1) + 's' : '-';
     const files = r.turns.flatMap(t => t.sentFiles.map(f => f.filename));
@@ -693,7 +698,7 @@ function formatMarkdownReport(payload) {
       blocked.length ? '拦截:' + [...new Set(blocked)].join(';') : '',
     ].filter(Boolean).join('；') || '无';
     const hard = r.hardIssues.length ? '**' + r.hardIssues.join('；') + '**' : '无';
-    lines.push(`| ${r.id} | ${r.name} | ${r.auditIssue} | ${actions} | ${langs} | ${handoff} | ${secStr} | ${attachCol} | ${hard} |`);
+    lines.push(`| ${r.id} | ${r.name} | ${r.auditIssue} | ${actions} | ${langs} | ${prios} | ${handoff} | ${secStr} | ${attachCol} | ${hard} |`);
   }
   lines.push('');
   const hardCount = payload.results.filter(r => r.hardIssues.length > 0).length;
@@ -724,7 +729,7 @@ function formatMarkdownReport(payload) {
       lines.push(`  - 触发 action：\`${t.action}\`${t.reasons.length ? '（' + t.reasons.join(' | ') + '）' : ''}`);
       lines.push(`  - 识别语言：\`${t.language || '-'}\` ｜ 是否转人工：**${t.handoffTriggered ? '是' : '否'}** ｜ 是否调用 AI：${t.aiCalled ? '是' : '否'} ｜ 耗时：${((t.durationMs || 0) / 1000).toFixed(1)}s`);
       if (t.qualification) {
-        lines.push(`  - 判定摘要：precision=\`${t.qualification.precision}\`, purpose=\`${t.qualification.purpose}\`, confidence=${t.qualification.confidence.toFixed(2)}, riskFlags=${JSON.stringify(t.qualification.riskFlags)}, evidence=${t.qualification.evidence}`);
+        lines.push(`  - 判定摘要：precision=\`${t.qualification.precision}\`, priority=\`${t.qualification.priority}\`, forwarderWarehouse=\`${t.qualification.forwarderWarehouse}\`${t.qualification.lowPriorityReason ? `(${t.qualification.lowPriorityReason})` : ''}, purpose=\`${t.qualification.purpose}\`, confidence=${t.qualification.confidence.toFixed(2)}, riskFlags=${JSON.stringify(t.qualification.riskFlags)}, evidence=${t.qualification.evidence}`);
       }
       if (t.sentFiles.length) {
         lines.push(`  - 发送附件：${t.sentFiles.map(f => '`' + f.filename + '`').join(', ')}`);

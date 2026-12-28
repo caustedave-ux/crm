@@ -135,6 +135,7 @@ function initState() {
       signals TEXT DEFAULT '{}',
       risk_flags TEXT DEFAULT '[]',
       prompt_version TEXT DEFAULT '',
+      priority TEXT DEFAULT 'normal',
       updated_at TEXT
     );
     CREATE TABLE IF NOT EXISTS followup (
@@ -154,6 +155,7 @@ function initState() {
   ensureStateColumn('qualification', 'signals', "TEXT DEFAULT '{}'");
   ensureStateColumn('qualification', 'risk_flags', "TEXT DEFAULT '[]'");
   ensureStateColumn('qualification', 'prompt_version', "TEXT DEFAULT ''");
+  ensureStateColumn('qualification', 'priority', "TEXT DEFAULT 'normal'");
   ensureStateColumn('followup', 'next_followup_at', "TEXT DEFAULT ''");
   ensureStateColumn('followup', 'manual_requested', 'INTEGER DEFAULT 0');
   ensureStateColumn('followup', 'target_msg_id', 'INTEGER DEFAULT 0');
@@ -174,17 +176,17 @@ function getQualification(chatKey) {
   return r || null;
 }
 function saveQualification(chatKey, data) {
-  state.prepare(`INSERT INTO qualification(chat_key,status,precision,purpose,language,evidence,ask_rounds,confidence,signals,risk_flags,prompt_version,updated_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+  state.prepare(`INSERT INTO qualification(chat_key,status,precision,purpose,language,evidence,ask_rounds,confidence,signals,risk_flags,prompt_version,priority,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(chat_key) DO UPDATE SET
       status=excluded.status, precision=excluded.precision, purpose=excluded.purpose,
       language=excluded.language, evidence=excluded.evidence, ask_rounds=excluded.ask_rounds,
       confidence=excluded.confidence, signals=excluded.signals, risk_flags=excluded.risk_flags,
-      prompt_version=excluded.prompt_version, updated_at=excluded.updated_at`).run(
+      prompt_version=excluded.prompt_version, priority=excluded.priority, updated_at=excluded.updated_at`).run(
     chatKey, data.status || 'pending', data.precision || '', data.purpose || '',
     data.language || '', data.evidence || '', Number(data.ask_rounds) || 0,
     Number(data.confidence) || 0, JSON.stringify(data.signals || {}), JSON.stringify(data.riskFlags || []),
-    data.promptVersion || '', nowStr());
+    data.promptVersion || '', data.priority || 'normal', nowStr());
 }
 
 function metaGet(key, def) {
@@ -775,12 +777,22 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
       return false;
     }
     verdict = judge.verdict;
-    // 绑定状态来自 CRM，不采用模型推测；透传客户原话与业务上下文供文件问询/参数无数据/报价齐硬规则判定。
+    // 绑定状态来自 CRM，不采用模型推测；透传客户原话、业务上下文与货代仓首问状态供硬规则与优先级判定。
     decision = logic.decideQualification(verdict, q, cfg.qualify, {
       customerBound: !!chat.customer_id,
       customerText,
       businessContext: context.businessContext || '',
+      previousQuestions: context.previousQuestions || [],
+      forwarderAsked: !!context.forwarderAsked,
     });
+    const mergedSignals = {
+      ...(verdict.signals || {}),
+      forwarderWarehouse: decision.forwarderWarehouse || 'unknown',
+      forwarderAsked: !!(context.forwarderAsked || decision.forwarderAsked),
+      priority: decision.priority || 'normal',
+      lowPriorityReason: decision.lowPriorityReason || '',
+    };
+    verdict.signals = mergedSignals;
     offTopicClosing = logic.shouldCloseOffTopic(verdict, decision, q)
       && !logic.isRefusal(customerText) && (getFollowup(chatKey)?.not_interested_until || '') <= nowStr();
     // 保存判定状态；ask 分支的轮次先不加（M7：回复为空或发送失败不计轮数，成功发出追问后才加 1）
@@ -792,15 +804,16 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
       evidence: verdict.evidence,
       ask_rounds: decision.action === 'ask' ? (q && q.ask_rounds) || 0 : (decision.ask_rounds !== undefined ? decision.ask_rounds : (q && q.ask_rounds) || 0),
       confidence: decision.confidence,
-      signals: verdict.signals,
+      signals: mergedSignals,
       riskFlags: decision.riskFlags || verdict.riskFlags,
       promptVersion: judge.promptVersion,
+      priority: decision.priority || 'normal',
     });
     // 敏感词作为判定附注写入证据
     if (hitSensitive.length) {
       log('INFO', name + ' 命中敏感词（供判定参考）：' + hitSensitive.join('、'));
     }
-    log('JUDGE', name + ' → 精准度=' + decision.precision + ' 置信度=' + Number(decision.confidence || 0).toFixed(2) + ' 目的=' + decision.purpose + ' 风险=' + ((decision.riskFlags || verdict.riskFlags || []).join(',') || '无') + ' AI尝试=' + (judge.attempts || 1) + ' 依据=' + verdict.evidence);
+    log('JUDGE', name + ' → 精准度=' + decision.precision + ' 优先级=' + (decision.priority || 'normal') + ' 货代仓=' + (decision.forwarderWarehouse || 'unknown') + ' 置信度=' + Number(decision.confidence || 0).toFixed(2) + ' 目的=' + decision.purpose + ' 风险=' + ((decision.riskFlags || verdict.riskFlags || []).join(',') || '无') + ' AI尝试=' + (judge.attempts || 1) + ' 依据=' + verdict.evidence);
     // AI 判定客户明确无采购意向 → 14 天内不再跟进
     if ((decision.riskFlags || verdict.riskFlags || []).includes('no_purchase_intent')) {
       setNotInterested(chatKey, 14);
@@ -863,11 +876,22 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
       return false;
     }
     sends.push({ type: 'text', text: verdict.reply });
-    const delivered = await deliver(chat, chatKey, msgId, sends, verdict.reply, 'qualify_ask', { allowedContext });
-    // 只有成功发出追问才计轮数（M7）：回复为空、发送失败都不耗轮数
+    const askTag = decision.priority === 'low' ? 'qualify_ask_low_priority' : 'qualify_ask';
+    const delivered = await deliver(chat, chatKey, msgId, sends, verdict.reply, askTag, { allowedContext });
+    // 只有成功发出追问才计轮数（M7）：回复为空、发送失败都不耗轮数；成功发出首问后同时标记 forwarderAsked=true
     if (delivered && delivered.sent) {
       try {
-        state.prepare('UPDATE qualification SET ask_rounds=ask_rounds+1, updated_at=? WHERE chat_key=?').run(nowStr(), chatKey);
+        const askedNow = !!(logic.isForwarderFirstAsk && logic.isForwarderFirstAsk(verdict.reply));
+        if (askedNow) {
+          const curRow = getQualification(chatKey);
+          let sig = {};
+          try { sig = JSON.parse((curRow && curRow.signals) || '{}'); } catch (e) {}
+          sig.forwarderAsked = true;
+          state.prepare('UPDATE qualification SET ask_rounds=ask_rounds+1, signals=?, updated_at=? WHERE chat_key=?')
+            .run(JSON.stringify(sig), nowStr(), chatKey);
+        } else {
+          state.prepare('UPDATE qualification SET ask_rounds=ask_rounds+1, updated_at=? WHERE chat_key=?').run(nowStr(), chatKey);
+        }
       } catch (e) { log('WARN', '追问轮次+1 失败 ' + name + '：' + (e && e.message)); }
     }
     return !!(delivered && (delivered.sent || delivered.dry || delivered.skipped));
@@ -1015,21 +1039,38 @@ function buildJudgeContext(item, chat, hitSensitive, existingQual) {
   } catch (e) { transcript = '客户最新消息：' + item.text; }
 
   let knownFacts = '';
+  let prevSignals = {};
   if (existingQual) {
     const bits = [];
     if (existingQual.purpose && existingQual.purpose !== 'other') bits.push('已知目的=' + existingQual.purpose);
     if (Number(existingQual.ask_rounds) > 0) bits.push('已追问轮数=' + existingQual.ask_rounds);
     try {
       const s = JSON.parse(existingQual.signals || '{}');
+      prevSignals = s && typeof s === 'object' ? s : {};
       if (s.buyerRole && s.buyerRole !== 'unknown') bits.push('已确认客户角色=' + s.buyerRole);
       if (s.productSpecific) bits.push('产品已具体');
       if (s.destinationGiven) bits.push('目的地已给');
       if (s.quantityGiven) bits.push('数量已给');
       if (s.importExperience && s.importExperience !== 'unknown') bits.push('中国采购经验=' + s.importExperience);
+      if (s.forwarderWarehouse === 'provided') bits.push('货代仓筛选=已提供货代仓（正常优先级，无需重问）');
+      else if (s.forwarderWarehouse === 'none') bits.push('货代仓筛选=无货代仓（已降为低优先级，严禁反复追问进口经验或货代仓）');
+      else if (s.forwarderWarehouse === 'evaded') bits.push('货代仓筛选=回避未答（已降为低优先级，严禁反复追问进口经验或货代仓）');
+      else if (s.forwarderAsked) bits.push('货代仓首问=已问过（严禁重复追问进口经验或货代仓）');
     } catch (e) {}
     if (existingQual.evidence) bits.push('上轮依据=' + String(existingQual.evidence).slice(0, 200));
     knownFacts = bits.join('；');
   }
+  const customerOnlyText = recentCustomerLines.concat(item.text || '').filter(Boolean).join('\n');
+  const prevForwarder = ['provided', 'none', 'evaded', 'unknown'].includes(String(prevSignals.forwarderWarehouse || ''))
+    ? String(prevSignals.forwarderWarehouse) : 'unknown';
+  const forwarderAsked = !!(prevSignals.forwarderAsked || (logic.hasAskedForwarderQuestion && logic.hasAskedForwarderQuestion(previousQuestions)));
+  const customerProvidedForwarder = !!(logic.hasForwarderMention && logic.hasForwarderMention(customerOnlyText));
+  const customerNoForwarder = !!(logic.FORWARDER_NONE_RE && logic.FORWARDER_NONE_RE.test(customerOnlyText));
+  const needsForwarderFirstAsk = !forwarderAsked && prevForwarder === 'unknown'
+    && !customerProvidedForwarder && !customerNoForwarder
+    && !(existingQual && existingQual.status === 'qualified');
+  const forwarderLowPriority = (existingQual && existingQual.priority === 'low')
+    || prevForwarder === 'none' || prevForwarder === 'evaded';
   const businessContext = contextHelper.formatBusinessContext(crm, customerQueryParts.filter(Boolean).join(' '));
   return {
     customerText: item.text,
@@ -1043,6 +1084,9 @@ function buildJudgeContext(item, chat, hitSensitive, existingQual) {
     previousReplies: previousReplies.slice(-5),
     knownFacts,
     businessContext,
+    needsForwarderFirstAsk,
+    forwarderAsked,
+    forwarderLowPriority,
   };
 }
 
@@ -1331,7 +1375,7 @@ async function followupTick() {
   inFollowup = true;
   try {
     metaSet('last_followup_pass', nowStr());
-    const rows = state.prepare(`SELECT chat_key, status, language, risk_flags, updated_at, precision, confidence, signals FROM qualification WHERE status IN ('pending','qualified')`).all();
+    const rows = state.prepare(`SELECT chat_key, status, language, risk_flags, updated_at, precision, confidence, signals, priority FROM qualification WHERE status IN ('pending','qualified')`).all();
     const concurrency = Math.max(1, Math.min(5, Number(cfg.concurrency) || 3));
     let idx = 0;
     const workers = Array.from({ length: Math.min(concurrency, rows.length) }, async () => {
@@ -1356,7 +1400,8 @@ async function processFollowup(q, fcfg) {
     if (manualQueued) state.prepare("UPDATE followup SET manual_requested=0,next_followup_at='',target_msg_id=0,updated_at=? WHERE chat_key=?").run(nowStr(), chatKey);
   };
   const minHighConf = Number(cfg.qualify?.minHighConfidence) || 0.82;
-  if (q.precision !== 'high' || Number(q.confidence) < minHighConf
+  if (q.priority === 'low' || qualificationSignals.priority === 'low'
+    || q.precision !== 'high' || Number(q.confidence) < minHighConf
     || qualificationSignals.purchaseIntent !== 'clear'
     || !(qualificationSignals.productSpecific || qualificationSignals.existingCustomer)) {
     const pending=state.prepare('SELECT manual_requested FROM followup WHERE chat_key=?').get(chatKey);
@@ -1556,7 +1601,7 @@ function afterCustomer(chat,msgId) {
 
 function answeredQuestion(key) {
   const recent=state.prepare("SELECT reason FROM sent_log WHERE chat_key=? AND action='sent' ORDER BY id DESC LIMIT 1").get(key);
-  return recent?.reason?.endsWith('｜qualify_ask') && getQualification(key)?.status==='pending';
+  return /｜qualify_ask(?:_low_priority)?$/.test(String(recent?.reason || '')) && getQualification(key)?.status==='pending';
 }
 
 function recordFailure(j,reason) {
@@ -1757,6 +1802,7 @@ function createTestHarness(opts) {
       signals TEXT DEFAULT '{}',
       risk_flags TEXT DEFAULT '[]',
       prompt_version TEXT DEFAULT '',
+      priority TEXT DEFAULT 'normal',
       updated_at TEXT
     );
     CREATE TABLE IF NOT EXISTS followup (

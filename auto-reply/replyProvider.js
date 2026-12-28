@@ -18,6 +18,7 @@ const verdict = z.object({
     purchaseIntent: z.enum(['clear', 'possible', 'none']),
     productSpecific: signal, quantityGiven: signal, destinationGiven: signal, tradeTerms: signal,
     importExperience: z.enum(['explicit', 'inferred', 'none', 'unknown']),
+    forwarderWarehouse: z.enum(['provided', 'none', 'evaded', 'unknown']),
     buyerRole: z.enum(['importer_distributor', 'retailer', 'end_user', 'peer', 'unknown']),
     existingCustomer: signal, wantsSampleOrTour: signal, consecutiveOffTopic: signal,
   }),
@@ -58,10 +59,17 @@ function parseResult(text, isJudge) {
     const start = body.indexOf('{');
     const end = body.lastIndexOf('}');
     if (start >= 0 && end > start) {
+      const slice = body.slice(start, end + 1);
       try {
-        json = JSON.parse(body.slice(start, end + 1));
+        json = JSON.parse(slice);
       } catch {
-        return { error: 'JSON 解析失败' };
+        // 兼容 DeepSeek 偶发在 evidence/reply 前多写一个右花括号（如 ...},"reply":"..."}）
+        const repaired = slice.replace(/\}\s*,\s*"(evidence|reply)"\s*:/g, ',"$1":');
+        try {
+          json = JSON.parse(repaired);
+        } catch {
+          return { error: 'JSON 解析失败' };
+        }
       }
     } else {
       return { error: 'JSON 解析失败' };

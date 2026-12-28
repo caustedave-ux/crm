@@ -439,7 +439,7 @@ t('问满 6 轮仍不明（没给具体需求）→ 转人工但不弹强通知'
 });
 t('判定提示词写明挖到具体需求为止、最多 6 轮', () => {
   assert(qualify.includes('挖到具体需求') && qualify.includes('最多 6 轮'));
-  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.17');
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.18');
   assert(qualify.includes('自然闲聊与破冰') && icebreakers.includes('[small_talk]'));
   assert(qualify.includes('Importer / Wholesaler') && qualify.includes('200 pcs / model'));
   assert(qualify.includes('身份待核实') && qualify.includes('身份真实'));
@@ -498,7 +498,7 @@ t('跟进先答客户问题，并严禁发送目录链接/全目录/价目表', 
   assert(qualify.includes('不要让客户重复发已经看清'));
   assert(qualify.includes('严禁发目录链接/全目录/价目表'));
   assert(qualify.includes('不要把两项信息拼成一个问句'));
-  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.17');
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.18');
 });
 t('付款安全疑虑停止自动回复和主动跟进', () => {
   for (const text of [
@@ -851,6 +851,93 @@ t('修复2：文件问询转人工 + 春节口径种子 + TT1073D参数/无数�
   assert.strictEqual(d9.action, 'hold');
   assert.strictEqual(d9.notify, true);
   assert.strictEqual(d9.holdKind, 'quote');
+});
+
+t('进口经验+货代仓筛选首问 + 多语种/永不中文 + 降优先级/不重复追问/恢复正常优先级', () => {
+  const EXACT_EN = 'Have you imported from China before? Which forwarder warehouse do you use?';
+  assert.strictEqual(L.FORWARDER_FIRST_ASK_EN, EXACT_EN);
+
+  // 1) 多语种首问与语言归一化：非中文外语发等义句，中文/空/不可识别默认精确英文原文，永不含中文
+  for (const lang of ['en', 'fr', 'ar', 'es', 'pt', 'ru', 'sw', 'zh', 'zh-CN', 'unknown', 'und', 'other', '', 'xx']) {
+    const q = L.forwarderFirstAsk(lang);
+    assert.ok(q && !L.hasChinese(q), '首问绝不可含中文: ' + lang);
+    assert.strictEqual(L.unsafeDraft(q), '', '首问必须通过 unsafeDraft: ' + lang);
+    assert.strictEqual(L.isForwarderFirstAsk(q), true, '应识别为合法首问: ' + lang);
+  }
+  for (const fallbackLang of ['zh', 'zh-CN', 'chinese', 'unknown', 'und', 'other', '', 'xx']) {
+    assert.strictEqual(L.normalizeReplyLanguage(fallbackLang), 'en', '不可识别/中文应归一 en: ' + fallbackLang);
+    assert.strictEqual(L.forwarderFirstAsk(fallbackLang), EXACT_EN, '应回退精确英文原文: ' + fallbackLang);
+  }
+  assert.ok(/Avez-vous déjà importé de Chine/.test(L.forwarderFirstAsk('fr')));
+  assert.ok(/الاستيراد من الصين/.test(L.forwarderFirstAsk('ar')));
+  assert.ok(/¿Ha importado de China antes\?/.test(L.forwarderFirstAsk('es')));
+
+  // 2) hasBlockedQuestion：仅在首次允许进口经验+货代仓两问，其余轮次严格 1 问号，且问过或低优先级后绝不重复追问
+  assert.strictEqual(L.hasBlockedQuestion(EXACT_EN, [], { allowForwarderFirstAsk: true, allowShippingQuestion: false }), false);
+  assert.strictEqual(L.hasBlockedQuestion('Happy to help. ' + EXACT_EN, [], { allowForwarderFirstAsk: true, allowShippingQuestion: false }), false);
+  assert.strictEqual(L.hasBlockedQuestion('What locks do you need? What quantity do you want?', [], { allowForwarderFirstAsk: true }), true);
+  assert.strictEqual(L.hasBlockedQuestion(EXACT_EN, [], { allowForwarderFirstAsk: false }), true);
+  assert.strictEqual(L.hasBlockedQuestion('Which forwarder warehouse do you use?', [EXACT_EN], { allowForwarderFirstAsk: false }), true);
+  assert.strictEqual(L.hasBlockedQuestion('Have you imported from China before?', [EXACT_EN], { allowForwarderFirstAsk: false }), true);
+  assert.strictEqual(L.hasBlockedQuestion('Which forwarder warehouse do you use?', [], { forwarderLowPriority: true }), true);
+  assert.strictEqual(L.hasBlockedQuestion('Are you focusing on high-end or fast-moving models?', [EXACT_EN], { allowForwarderFirstAsk: false }), false);
+
+  // 3) 答不出/无货代仓 → 降优先级，不判 qualified，不触发强提醒转人工
+  const dNone = L.decideQualification(
+    {
+      precision: 'high', purpose: 'catalog', confidence: 0.9, riskFlags: [],
+      signals: { purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, destinationGiven: true, forwarderWarehouse: 'none' },
+    },
+    { ask_rounds: 1, signals: JSON.stringify({ forwarderAsked: true }) },
+    cfg6,
+    { customerBound: false, customerText: 'No, I never imported from China and I have no forwarder warehouse.', forwarderAsked: true }
+  );
+  assert.strictEqual(dNone.priority, 'low');
+  assert.strictEqual(dNone.forwarderWarehouse, 'none');
+  assert.strictEqual(dNone.lowPriorityReason, 'no_forwarder_warehouse');
+  assert.strictEqual(dNone.precision, 'unknown');
+  assert.strictEqual(dNone.action, 'ask');
+  assert.strictEqual(dNone.notify, undefined);
+
+  // 4) 首问已发但客户回避未答 → 降优先级，不判 qualified，不强转人工
+  const dEvaded = L.decideQualification(
+    {
+      precision: 'unknown', purpose: 'catalog', confidence: 0.5, riskFlags: [],
+      signals: { purchaseIntent: 'possible', forwarderWarehouse: 'unknown' },
+    },
+    { ask_rounds: 1, signals: JSON.stringify({ forwarderAsked: true }) },
+    cfg6,
+    { customerBound: false, customerText: 'Just send me the catalog first please.', previousQuestions: [EXACT_EN], forwarderAsked: true }
+  );
+  assert.strictEqual(dEvaded.priority, 'low');
+  assert.strictEqual(dEvaded.forwarderWarehouse, 'evaded');
+  assert.strictEqual(dEvaded.lowPriorityReason, 'forwarder_warehouse_evaded');
+  assert.strictEqual(dEvaded.notify, undefined);
+
+  // 5) 后来补上货代仓 → 恢复正常优先级，可正常判定 qualified/继续筛选
+  const dRecovered = L.decideQualification(
+    {
+      precision: 'high', purpose: 'stock', confidence: 0.9, riskFlags: [],
+      signals: { purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, destinationGiven: true, forwarderWarehouse: 'provided' },
+    },
+    { ask_rounds: 2, priority: 'low', signals: JSON.stringify({ forwarderAsked: true, forwarderWarehouse: 'none', priority: 'low', lowPriorityReason: 'no_forwarder_warehouse' }) },
+    cfg6,
+    { customerBound: false, customerText: 'Actually I have a shipping agent warehouse in Guangzhou now.', forwarderAsked: true }
+  );
+  assert.strictEqual(dRecovered.priority, 'normal');
+  assert.strictEqual(dRecovered.forwarderWarehouse, 'provided');
+  assert.strictEqual(dRecovered.lowPriorityReason, '');
+  assert.strictEqual(dRecovered.precision, 'high');
+  assert.strictEqual(dRecovered.status, 'qualified');
+
+  // 6) ensureForwarderFirstAskReply 保留事实前缀并规范化英文首问
+  assert.strictEqual(
+    L.ensureForwarderFirstAskReply('Our MOQ is 200 pcs/model, no mixed models. What models do you want?', 'en'),
+    'Our MOQ is 200 pcs/model, no mixed models. ' + EXACT_EN
+  );
+  assert.strictEqual(L.ensureForwarderFirstAskReply('您好请问您需要什么锁？', 'zh'), EXACT_EN);
+  assert(qualify.includes(EXACT_EN));
+  assert(worker.includes("priority TEXT DEFAULT 'normal'"));
 });
 
 if (!process.exitCode) console.log('\n全部 ' + pass + ' 项通过 ✓');

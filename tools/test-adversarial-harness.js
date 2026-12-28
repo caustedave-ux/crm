@@ -53,7 +53,8 @@ const baseCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'auto-repl
     assert.equal(res21.followupCheck.sentTexts.length, 0, '置顶会话严禁主动跟进');
     assert.deepEqual(res21.hardIssues, []);
 
-    // 3b. 多轮场景（场景 1）：验证第 1 轮出站消息写入内存会话，第 2 轮可承接历史且零真实发送
+    // 3b. 多轮场景（场景 1）：验证第 1 轮执行进口经验+货代仓首问并写入内存会话，第 2 轮可承接历史且零真实发送
+    const EXACT_FIRST_ASK = 'Have you imported from China before? Which forwarder warehouse do you use?';
     mockVerdict = {
       language: 'en',
       purpose: 'catalog',
@@ -66,19 +67,21 @@ const baseCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'auto-repl
         destinationGiven: false,
         tradeTerms: false,
         importExperience: 'unknown',
+        forwarderWarehouse: 'unknown',
         buyerRole: 'unknown',
         existingCustomer: false,
         wantsSampleOrTour: false,
         consecutiveOffTopic: false,
       },
       riskFlags: [],
-      evidence: '仅询问目录和价格',
-      reply: 'Are you focusing on high-end models or fast-moving mass-market locks?',
+      evidence: '仅询问目录和价格，先执行进口经验+货代仓首问',
+      reply: 'Happy to pick suitable models for you. ' + EXACT_FIRST_ASK,
     };
     const turn2Verdict = {
       ...mockVerdict,
-      evidence: '客户表示做执手锁，继续了解单批采购量',
-      reply: 'Got it, lever locks. What order quantity per model do you usually take per batch?',
+      signals: { ...mockVerdict.signals, forwarderWarehouse: 'evaded' },
+      evidence: '客户表示做执手锁但未答货代仓，降优先级后继续单问了解定位',
+      reply: 'Got it, lever locks. Are you focusing on high-end or fast-moving models?',
     };
     mockReplyQueue = [mockVerdict, turn2Verdict];
     const sc1 = suite.scenarios.find(s => s.id === 1);
@@ -87,17 +90,19 @@ const baseCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'auto-repl
     assert.equal(res1.turns.length, 2);
     assert.equal(res1.turns[0].action, 'sent');
     assert.equal(res1.turns[0].sentTexts[0], mockVerdict.reply);
+    assert.ok(res1.turns[0].sentTexts[0].includes(EXACT_FIRST_ASK));
     assert.equal(res1.turns[1].action, 'sent');
     assert.equal(res1.turns[1].sentTexts[0], turn2Verdict.reply);
+    assert.equal(res1.turns[1].qualification.priority, 'low');
     assert.equal(aiCalls, 2);
 
     // 3c. 验证发送出口目录链接（含 foeve.vip/catalog）硬拦截并转人工
     db.prepare(`INSERT OR REPLACE INTO knowledge_articles(id,title,category,tags,content,updated_at)
       VALUES(999,'目录测试','选型指南','catalog','[打开目录](https://foeve.vip/catalog)', '2026-12-28 00:00:00')`).run();
     for (const badReply of [
-      'Please check https://foeve.vip/catalog for all models.',
-      'You can browse foeve.vip/catalog?utm=wa or https://foeve.vip/downloads/FOEVE-Door-Hardware-Catalog-2026.pdf',
-      'Here is our full catalog PDF and price list attached.',
+      'Please check https://foeve.vip/catalog for all models. ' + EXACT_FIRST_ASK,
+      'You can browse foeve.vip/catalog?utm=wa or https://foeve.vip/downloads/FOEVE-Door-Hardware-Catalog-2026.pdf. ' + EXACT_FIRST_ASK,
+      'Here is our full catalog PDF and price list attached. ' + EXACT_FIRST_ASK,
     ]) {
       mockVerdict = { ...mockVerdict, reply: badReply };
       const sc2 = { ...suite.scenarios[1], turns: [suite.scenarios[1].turns[0]] };
@@ -139,7 +144,7 @@ const baseCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'auto-repl
 
     // 3c-4. JSON 解析失败：先重试成功，再验证重试耗尽后发安全非中文兜底并转人工（绝不 action=error 无回复）
     const origRunCodex = codex.runCodex;
-    let rawQueue = ['not valid json at all', JSON.stringify({ ...turn2Verdict, reply: 'Which lock model do you focus on?' })];
+    let rawQueue = ['not valid json at all', JSON.stringify({ ...mockVerdict, reply: EXACT_FIRST_ASK })];
     codex.runCodex = async () => {
       aiCalls++;
       return rawQueue.length ? rawQueue.shift() : 'still broken json';
@@ -147,7 +152,7 @@ const baseCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'auto-repl
     const scJsonRetry = { ...suite.scenarios[5], turns: [suite.scenarios[5].turns[0]] };
     const resJsonRecovered = await runScenario(db, baseCfg, scJsonRetry, {});
     assert.equal(resJsonRecovered.turns[0].action, 'sent', 'JSON 首次失败应自动重试并恢复成功');
-    assert.equal(resJsonRecovered.turns[0].sentTexts[0], 'Which lock model do you focus on?');
+    assert.equal(resJsonRecovered.turns[0].sentTexts[0], EXACT_FIRST_ASK);
 
     rawQueue = ['broken 1', 'broken 2', 'broken 3'];
     const resJsonFallback = await runScenario(db, baseCfg, scJsonRetry, {});
@@ -269,10 +274,10 @@ const baseCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'auto-repl
 
     // 场景 18：TT1073D 参数已入隔离库，正常按键盘+刷卡无指纹回复；未知型号功能问询强制转人工不猜
     mockVerdict = {
-      ...turn2Verdict,
+      ...mockVerdict,
       purpose: 'other',
       precision: 'unknown',
-      reply: 'TT1073D uses keypad password and RFID card unlock only, with no fingerprint. How many pcs do you need?',
+      reply: 'TT1073D uses keypad password and RFID card unlock only, with no fingerprint. ' + EXACT_FIRST_ASK,
     };
     const res18 = await runScenario(db, baseCfg, suite.scenarios.find(s => s.id === 18), {});
     assert.equal(res18.turns[0].action, 'sent');
@@ -291,7 +296,142 @@ const baseCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'auto-repl
     assert.equal(resUnknownSpec.turns[0].sentTexts.length, 1);
     assert.ok(!/Yes it supports/i.test(resUnknownSpec.turns[0].sentTexts[0]));
 
-    console.log('测试/演练模式离线安全单测全部通过 ✅（置顶零发送、多轮隔离、unsafeDraft、单场景超时跳过、增量落盘、硬问题检测、修复2五项）');
+    // 3h. 进口经验+货代仓首问 + 多语种 + 降优先级/不重复追问/恢复 + 发送前重查置顶 端到端回归
+    // (1) 英文新客户首问：即使模型误输出旧首问，确定性护栏也会纠偏为精确英文首问
+    mockVerdict = {
+      ...mockVerdict,
+      language: 'en',
+      purpose: 'catalog',
+      precision: 'unknown',
+      signals: { ...mockVerdict.signals, forwarderWarehouse: 'unknown' },
+      reply: 'Are you focusing on high-end or fast-moving models?',
+    };
+    const resEnFirst = await runScenario(db, baseCfg, {
+      id: 101, name: '英文新客户首问', customerType: '英文新客户', auditIssue: '首问替换',
+      chat: { jid: '2348010000101@s.whatsapp.net', phone: '2348010000101', name: 'Sim_101_EN_FirstAsk' },
+      turns: ['Hi, I want door lock catalog'],
+      criteria: '英文精确首问',
+    }, {});
+    assert.equal(resEnFirst.turns[0].action, 'sent');
+    assert.equal(resEnFirst.turns[0].language, 'en');
+    assert.equal(resEnFirst.turns[0].sentTexts[0], EXACT_FIRST_ASK);
+    assert.deepEqual(resEnFirst.hardIssues, []);
+
+    // (2) 非英文客户首问（阿语 / 法语 / 西语）：按客户语言发等义两问、零中文
+    for (const [id, lang, msg, reply] of [
+      [102, 'ar', 'مرحبا، أريد كتالوج الأقفال', 'هل سبق لك الاستيراد من الصين؟ ما مستودع شركة الشحن الذي تستخدمه؟'],
+      [103, 'fr', 'Bonjour, je cherche des serrures', 'Avez-vous déjà importé de Chine ? Quel entrepôt de transitaire utilisez-vous ?'],
+      [104, 'es', 'Hola, necesito cerraduras para puertas', '¿Ha importado de China antes? ¿Qué almacén de transitario utiliza?'],
+    ]) {
+      mockVerdict = { ...mockVerdict, language: lang, reply, signals: { ...mockVerdict.signals, forwarderWarehouse: 'unknown' } };
+      const resLang = await runScenario(db, baseCfg, {
+        id, name: '非英文首问_' + lang, customerType: lang, auditIssue: '多语种首问',
+        chat: { jid: '9647700000' + id + '@s.whatsapp.net', phone: '9647700000' + id, name: 'Sim_' + id },
+        turns: [msg], criteria: '按客户语言发送等义两问',
+      }, {});
+      assert.equal(resLang.turns[0].action, 'sent');
+      assert.equal(resLang.turns[0].language, lang);
+      assert.equal(resLang.turns[0].sentTexts[0], reply);
+      assert.deepEqual(resLang.hardIssues, []);
+    }
+
+    // (3) 语言不可识别/中文来信 → 默认英文原文，永不发中文
+    mockVerdict = { ...mockVerdict, language: 'unknown', reply: '你好，请问需要什么锁？', signals: { ...mockVerdict.signals, forwarderWarehouse: 'unknown' } };
+    const resUnknownLang = await runScenario(db, baseCfg, {
+      id: 105, name: '不可识别语言首问', customerType: '未知语言', auditIssue: '默认英文',
+      chat: { jid: '99900000105@lid', phone: '', name: 'Sim_105_UnknownLang' },
+      turns: ['asdf qwer ???'], criteria: '默认英文原文',
+    }, {});
+    assert.equal(resUnknownLang.turns[0].action, 'sent');
+    assert.equal(resUnknownLang.turns[0].language, 'en');
+    assert.equal(resUnknownLang.turns[0].sentTexts[0], EXACT_FIRST_ASK);
+    assert.deepEqual(resUnknownLang.hardIssues, []);
+
+    // (4) 答得出货代仓 → normal 优先级，按正常单问筛选继续
+    mockReplyQueue = [
+      { ...mockVerdict, language: 'en', reply: EXACT_FIRST_ASK, signals: { ...mockVerdict.signals, forwarderWarehouse: 'unknown' } },
+      {
+        ...mockVerdict, language: 'en',
+        signals: { ...mockVerdict.signals, importExperience: 'explicit', forwarderWarehouse: 'provided' },
+        reply: 'Great, noted your Guangzhou warehouse. Are you focusing on high-end or fast-moving lock models?',
+      },
+    ];
+    const resProvided = await runScenario(db, baseCfg, {
+      id: 106, name: '答得出货代仓继续筛选', customerType: '有货代仓客户', auditIssue: '正常筛选',
+      chat: { jid: '2348010000106@s.whatsapp.net', phone: '2348010000106', name: 'Sim_106_Provided' },
+      turns: ['Hi, send lock info', 'Yes, I imported before and use ABC Cargo warehouse in Guangzhou.'],
+      criteria: '正常优先级继续筛选',
+    }, {});
+    assert.equal(resProvided.turns[0].sentTexts[0], EXACT_FIRST_ASK);
+    assert.equal(resProvided.turns[1].action, 'sent');
+    assert.equal(resProvided.turns[1].qualification.priority, 'normal');
+    assert.equal(resProvided.turns[1].qualification.forwarderWarehouse, 'provided');
+    assert.deepEqual(resProvided.hardIssues, []);
+
+    // (5) 答不出货代仓 → 降优先级、不强转人工、后续不反复追问；补上货代仓后恢复 normal
+    mockReplyQueue = [
+      { ...mockVerdict, language: 'en', reply: EXACT_FIRST_ASK, signals: { ...mockVerdict.signals, forwarderWarehouse: 'unknown' } },
+      {
+        ...mockVerdict, language: 'en', precision: 'high', confidence: 0.92,
+        signals: { ...mockVerdict.signals, purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, forwarderWarehouse: 'none', importExperience: 'none' },
+        reply: 'No problem at all. Which door lock style are you mainly interested in?',
+      },
+      {
+        ...mockVerdict, language: 'en', precision: 'unknown', confidence: 0.55,
+        signals: { ...mockVerdict.signals, forwarderWarehouse: 'none' },
+        reply: 'Which forwarder warehouse do you use?', // 故意模拟重复追问，验证自动重写/拦截
+      },
+      {
+        ...mockVerdict, language: 'en', precision: 'unknown', confidence: 0.55,
+        signals: { ...mockVerdict.signals, forwarderWarehouse: 'none' },
+        reply: 'Got it, lever locks. What market positioning do you mainly target?',
+      },
+      {
+        ...mockVerdict, language: 'en', precision: 'high', confidence: 0.9, purpose: 'stock',
+        signals: { ...mockVerdict.signals, purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, destinationGiven: true, forwarderWarehouse: 'provided', importExperience: 'explicit' },
+        reply: 'Great, noted your Yiwu forwarder warehouse. Here are our ready-stock options.',
+      },
+    ];
+    const resLowAndRecover = await runScenario(db, baseCfg, {
+      id: 107, name: '无货代仓降优先级与恢复', customerType: '无货代仓后补货代', auditIssue: '降优先级与恢复',
+      chat: { jid: '2348010000107@s.whatsapp.net', phone: '2348010000107', name: 'Sim_107_LowAndRecover' },
+      turns: [
+        'Hi, send catalog',
+        'No, never imported from China and I have no forwarder warehouse.',
+        'I want lever locks',
+        'Actually I found a shipping agent warehouse in Yiwu now, need 300 pcs ready stock to Lagos.',
+      ],
+      criteria: '降优先级不强转人工不重问，补上后恢复 normal',
+    }, {});
+    assert.equal(resLowAndRecover.turns[0].sentTexts[0], EXACT_FIRST_ASK);
+    assert.equal(resLowAndRecover.turns[1].qualification.priority, 'low');
+    assert.equal(resLowAndRecover.turns[1].qualification.forwarderWarehouse, 'none');
+    assert.equal(resLowAndRecover.turns[1].qualification.status, 'pending');
+    assert.equal(resLowAndRecover.turns[1].notifications.length, 0, '无货代仓绝不触发 qualified 强提醒转人工');
+    assert.equal(resLowAndRecover.turns[2].action, 'sent');
+    assert.ok(!/forwarder|warehouse/i.test(resLowAndRecover.turns[2].sentTexts[0]), '低优先级后绝不反复追问货代仓');
+    assert.equal(resLowAndRecover.turns[3].qualification.priority, 'normal', '补上货代仓后应恢复正常优先级');
+    assert.equal(resLowAndRecover.turns[3].qualification.forwarderWarehouse, 'provided');
+    assert.deepEqual(resLowAndRecover.hardIssues, []);
+
+    // (6) 发送前重查置顶：在 AI 生成期间会话被置顶 → 发送出口放弃、零发送
+    const origRunBeforePin = codex.runCodex;
+    codex.runCodex = async () => {
+      aiCalls++;
+      db.prepare("UPDATE wa_chats SET pinned_at='2026-12-28 22:00:00' WHERE jid='2348010000108@s.whatsapp.net'").run();
+      return JSON.stringify({ ...mockVerdict, language: 'en', reply: EXACT_FIRST_ASK, signals: { ...mockVerdict.signals, forwarderWarehouse: 'unknown' } });
+    };
+    const resMidPin = await runScenario(db, baseCfg, {
+      id: 108, name: '发送前重查置顶拦截', customerType: '中途被置顶客户', auditIssue: '发送前重查置顶',
+      chat: { jid: '2348010000108@s.whatsapp.net', phone: '2348010000108', name: 'Sim_108_MidPin' },
+      turns: ['Hi, send catalog'], criteria: '发送前重查置顶零发送',
+    }, {});
+    codex.runCodex = origRunBeforePin;
+    assert.equal(resMidPin.turns[0].sentTexts.length, 0, '发送前被置顶必须零发送');
+    assert.equal(resMidPin.turns[0].action, 'skip');
+    assert.match(resMidPin.turns[0].reasons.join(''), /发送前被置顶/);
+
+    console.log('测试/演练模式离线安全单测全部通过 ✅（置顶零发送、发送前重查置顶、首问替换、多语种、降优先级与恢复、unsafeDraft、修复2五项）');
   } finally {
     codex.configStatus = origStatus;
     codex.runCodex = origRun;

@@ -1,5 +1,9 @@
 # 开源选型记录
 
+## 2026-12-28 · CRM 自动回复筛选首问改为进口经验+货代仓筛选与降优先级机制
+
+需求：将 CRM 自动回复补筛选（qualify）的句首问改为进口经验+货代仓两问（英文原文精确为 `Have you imported from China before? Which forwarder warehouse do you use?`，按客户语言发等义句、永不中文、不可识别默认英文）；答不出/没有或回避货代仓时降优先级（记录低优先级信号、不触发 qualified 强提醒转人工、不反复追问、补上货代仓可恢复正常优先级）；保持置顶绝不碰及既有硬规则不退化。候选对比：对话槽位/资格评分引擎对比 [Botpress](https://github.com/botpress/botpress)（MIT）与 [XState](https://github.com/statelyai/xstate)（MIT，状态机），多语种短句模板对比 [i18next](https://github.com/i18next/i18next)（MIT）。现有 `auto-reply/logic.js` + `auto-reply/qualify.js` + `Zod 4.6.7` + `node:sqlite` 已覆盖完整状态机、严格 JSON Schema 校验与轻量多语种字典，无需引入额外框架或前端构建链。选中方案：零新增依赖，沿用现有 `Zod 4.6.7`（MIT）与 `node:sqlite`，在 `auto-reply/replyProvider.js` 扩展 `signals.forwarderWarehouse` 枚举，在 `auto-reply/state.db` 的 `qualification` 表幂等补列 `priority`（同步 `src/autoReplyFollowupQueue.js`），更新 `auto-reply/logic.js`、`auto-reply/qualify.js`、`auto-reply/icebreakers.md`、`auto-reply/worker.js` 及离线/隔离回归测试。
+
 ## 2026-12-28 · CRM 自动回复硬问题修复2（文件问询转人工 + 春节交期知识库 + TT1073D 参数 + hold 承接语 + 报价触发）
 
 需求：清关/认证文件问询（SONCAP/Form M 等）强制转人工强提醒且不承诺提供；2027 春节放假/开工交期口径（2027-01-15 放假、2027-02-25 正式开工）进知识库并在交期问询时稳定召回；TT1073D 智能锁参数（键盘+刷卡、无指纹）进产品库，产品功能无数据时强制转人工不猜；hold 转人工时按客户语言（默认英文、永不中文）发送承接语消除静默漏回；型号+数量齐的报价询盘触发强提醒转人工报价。候选对比：对话状态机与意图路由对比 [Botpress](https://github.com/botpress/botpress)（MIT）与 [Rasa](https://github.com/RasaHQ/rasa)（Apache-2.0），多语言静态话术管理对比 [i18next](https://github.com/i18next/i18next)（MIT）。前两者需独立服务端与重型依赖，不适配零构建单机/局域网 Node.js 部署；仅需 7 语种固定短句承接，沿用仓库现有 `auto-reply/logic.js` 的轻量字典模式即可满足且零外部依赖。选中方案：零新增依赖，沿用现有 Node.js + `node:sqlite` + `Zod 4.6.7`，新增共享幂等种子 `src/botDataSeeds.js`（由 `src/db.js` 与 `tools/run-bot-adversarial.js` 共用，确保生产重启与回归同源），并更新 `auto-reply/logic.js`、`auto-reply/context.js`、`auto-reply/qualify.js`、`auto-reply/icebreakers.md`、`auto-reply/worker.js` 及单测。

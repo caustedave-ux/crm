@@ -6,10 +6,10 @@ const statePath=path.resolve(process.env.CRM_AUTO_REPLY_STATE_DB||path.resolve(_
 function openState(file=statePath) {
   const db=new DatabaseSync(file);
   db.exec(`PRAGMA busy_timeout=4000;
-    CREATE TABLE IF NOT EXISTS qualification(chat_key TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT 'pending',precision TEXT DEFAULT '',purpose TEXT DEFAULT '',language TEXT DEFAULT '',evidence TEXT DEFAULT '',ask_rounds INTEGER DEFAULT 0,confidence REAL DEFAULT 0,signals TEXT DEFAULT '{}',risk_flags TEXT DEFAULT '[]',prompt_version TEXT DEFAULT '',updated_at TEXT);
+    CREATE TABLE IF NOT EXISTS qualification(chat_key TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT 'pending',precision TEXT DEFAULT '',purpose TEXT DEFAULT '',language TEXT DEFAULT '',evidence TEXT DEFAULT '',ask_rounds INTEGER DEFAULT 0,confidence REAL DEFAULT 0,signals TEXT DEFAULT '{}',risk_flags TEXT DEFAULT '[]',prompt_version TEXT DEFAULT '',priority TEXT DEFAULT 'normal',updated_at TEXT);
     CREATE TABLE IF NOT EXISTS followup(chat_key TEXT PRIMARY KEY,followups_sent INTEGER DEFAULT 0,last_followup_at TEXT DEFAULT '',last_followup_text TEXT DEFAULT '',closing_sent INTEGER DEFAULT 0,not_interested_until TEXT DEFAULT '',updated_at TEXT);
   `);
-  for (const [table,column,definition] of [['followup','next_followup_at',"TEXT DEFAULT ''"],['followup','manual_requested','INTEGER DEFAULT 0'],['followup','target_msg_id','INTEGER DEFAULT 0']]) {
+  for (const [table,column,definition] of [['qualification','priority',"TEXT DEFAULT 'normal'"],['followup','next_followup_at',"TEXT DEFAULT ''"],['followup','manual_requested','INTEGER DEFAULT 0'],['followup','target_msg_id','INTEGER DEFAULT 0']]) {
     if (!db.prepare('PRAGMA table_info('+table+')').all().some(r=>r.name===column)) db.exec('ALTER TABLE '+table+' ADD COLUMN '+column+' '+definition);
   }
   return db;
