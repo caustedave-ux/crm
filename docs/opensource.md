@@ -1,5 +1,9 @@
 # 开源选型记录
 
+## 2026-12-28 · CRM 自动回复硬问题修复2（文件问询转人工 + 春节交期知识库 + TT1073D 参数 + hold 承接语 + 报价触发）
+
+需求：清关/认证文件问询（SONCAP/Form M 等）强制转人工强提醒且不承诺提供；2027 春节放假/开工交期口径（2027-01-15 放假、2027-02-25 正式开工）进知识库并在交期问询时稳定召回；TT1073D 智能锁参数（键盘+刷卡、无指纹）进产品库，产品功能无数据时强制转人工不猜；hold 转人工时按客户语言（默认英文、永不中文）发送承接语消除静默漏回；型号+数量齐的报价询盘触发强提醒转人工报价。候选对比：对话状态机与意图路由对比 [Botpress](https://github.com/botpress/botpress)（MIT）与 [Rasa](https://github.com/RasaHQ/rasa)（Apache-2.0），多语言静态话术管理对比 [i18next](https://github.com/i18next/i18next)（MIT）。前两者需独立服务端与重型依赖，不适配零构建单机/局域网 Node.js 部署；仅需 7 语种固定短句承接，沿用仓库现有 `auto-reply/logic.js` 的轻量字典模式即可满足且零外部依赖。选中方案：零新增依赖，沿用现有 Node.js + `node:sqlite` + `Zod 4.6.7`，新增共享幂等种子 `src/botDataSeeds.js`（由 `src/db.js` 与 `tools/run-bot-adversarial.js` 共用，确保生产重启与回归同源），并更新 `auto-reply/logic.js`、`auto-reply/context.js`、`auto-reply/qualify.js`、`auto-reply/icebreakers.md`、`auto-reply/worker.js` 及单测。
+
 ## 2026-12-28 · CRM 自动回复硬问题修复（目录链接硬拦截 + 人工接手标记 + 清 5-carton 旧口径 + JSON 失败重试兜底）
 
 需求：在发送出口对 `foeve.vip/catalog` 等目录链接、全目录与价目表做硬拦截并转人工；识别历史人工介入避免 AI 抢话（保持置顶零触碰）；清理 5-carton/mixed/promo 旧口径残留；DeepSeek JSON 解析失败时自动重试并走安全非中文兜底回复与转人工。候选对比：输出护栏对比 [Guardrails AI](https://github.com/guardrails-ai/guardrails)（Apache-2.0，Python）与 [NeMo Guardrails](https://github.com/NVIDIA-NeMo/Guardrails)（Apache-2.0，Python），JSON 容错对比 [jsonrepair](https://github.com/josdejong/jsonrepair)（ISC，JS）与 [instructor-js](https://github.com/instructor-ai/instructor-js)（Apache-2.0，TS），人工接管语义参考 [Chatwoot](https://github.com/chatwoot/chatwoot)（MIT）。前两者需引入独立 Python 服务不适配本机零构建 Node.js 局域网部署，本项目已有 [Zod](https://github.com/colinhacks/zod) 4.6.7（MIT）做强类型 Schema 校验与字段诊断。选中方案：零新增依赖，沿用现有 `Zod 4.6.7` + `node:sqlite` + 原生正则/URL 校验，在 `auto-reply/logic.js`、`auto-reply/worker.js`、`auto-reply/replyProvider.js`、`auto-reply/qualify.js`、`auto-reply/context.js`、`auto-reply/icebreakers.md`、`src/db.js` 落地四项修复并补充离线单测。

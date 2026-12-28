@@ -50,6 +50,98 @@ function phoneNumberRegion(chat) {
 const QUANTITY_Q_RE = /\b(?:how many|what quantity|combien|cu[aá]nt[oa]s?|what volume)\b|(?:多少[件套箱个]|采购量|كم عدد)/i;
 const SHIPPING_Q_RE = /\b(?:shipping agent|freight forwarder|warehouse in china|china warehouse|agent in china|transitaire|entrepôt en chine)\b|(?:货代|中国仓库|仓库地址|货代地址)/i;
 const QUANTITY_GIVEN_RE = /\b\d[\d,]*\s*(?:sets?|pcs?|pieces?|cartons?|ctns?|boxes?|units?|pairs?)\b|\d+\s*[套箱件个对]/i;
+const CUSTOMS_DOC_INQUIRY_RE = /\b(?:soncap|form[\s-]?[maef]|saber|saso|pvoc|ectn|besc|cnca|ciq|coc|co\s*certificate|certificate\s+of\s+(?:origin|conformity|analysis|inspection)|conformity\s+certificate|customs\s+(?:clearance\s+)?documents?|import\s+documents?|export\s+documents?|inspection\s+certificate|test\s+reports?|sgs|intertek|bureau\s+veritas)\b|(?:清关文件|清关单证|产地证|原产地证|符合性认证|装船前检验|检测报告)/i;
+const QUOTE_INTENT_TEXT_RE = /\b(?:how\s+much|price|prices|pricing|quote|quotation|cost|unit\s+price|fob|cif|exw)\b|报价|价格|多少钱|prix|pre[çc]o|precio|سعر|أسعار/i;
+const MODEL_CODE_IN_TEXT_RE = /\b(?:\d{4}[a-z]{0,3}|[a-z]{1,4}[-_]?\d{2,5}[a-z]{0,3})\b/i;
+
+const FEATURE_SPEC_RULES = [
+  ['fingerprint', /\b(?:fingerprint|biometric)\b|指纹/i, /fingerprint|指纹/i],
+  ['wifi', /\b(?:wi-?fi)\b/i, /wi-?fi|联网/i],
+  ['bluetooth', /\bbluetooth\b|蓝牙/i, /bluetooth|蓝牙/i],
+  ['face_id', /\b(?:face\s*id|facial\s*recognition|face\s*unlock)\b|人脸识别|刷脸/i, /face\s*id|facial|人脸/i],
+  ['tuya', /\btuya\b|涂鸦/i, /tuya|涂鸦/i],
+  ['ttlock', /\bttlock\b|通通锁/i, /ttlock|通通锁/i],
+  ['waterproof', /\b(?:waterproof|ip\d{2})\b|防水等级|防水/i, /waterproof|ip\d{2}|防水/i],
+  ['fire_rating', /\bfire[\s-]?(?:rated|rating|proof)\b|防火等级|防火认证/i, /fire[\s-]?rat|防火|ul\s*10c|en\s*1634/i],
+  ['salt_spray', /\bsalt\s*spray\b|盐雾/i, /(?:salt\s*spray|盐雾)[^\n]{0,30}\d+\s*(?:h|hrs?|hours?|小时)|\d+\s*(?:h|hrs?|hours?|小时)[^\n]{0,20}(?:salt\s*spray|盐雾)/i],
+  ['load_capacity', /\b(?:load\s*capacity|weight\s*capacity|max\s*load)\b|承重/i, /(?:load|weight|承重)[^\n]{0,20}\d+\s*(?:kg|公斤|吨)|\d+\s*(?:kg|公斤)[^\n]{0,20}(?:load|承重)/i],
+  ['cycle_test', /\b(?:cycle\s*test|opening\s*cycles?|lifespan\s*cycles?)\b|寿命测试|开合次数/i, /(?:cycle|寿命|测试)[^\n]{0,20}\d[\d,]*\s*(?:cycles?|times|次)/i],
+  ['battery_life', /\bbattery\s*(?:life|type|power)\b|电池续航|供电方式/i, /battery|电池|供电/i],
+  ['ansi_en', /\b(?:ansi|en\s*12209|bhma)\b/i, /\b(?:ansi|en\s*12209|bhma)\b/i],
+];
+const MODEL_TOKEN_EXCLUDE_RE = /^(?:\d+(?:c|f|kg|g|mm|cm|m|h|hr|hrs|pcs|sets|ctns|days|v|w|ma|mah|gb|mb|d|g)|ip\d{2}|2g|3g|4g|5g|3d|202\d)$/i;
+
+function isCustomsDocInquiry(text) {
+  return CUSTOMS_DOC_INQUIRY_RE.test(String(text || ''));
+}
+
+function extractModelCodes(text) {
+  const s = String(text || '');
+  const matches = s.match(/\b(?=[a-z0-9_-]*[a-z])(?=[a-z0-9_-]*\d)[a-z0-9][a-z0-9_-]{2,15}\b/gi) || [];
+  return [...new Set(matches
+    .map(m => m.toLowerCase())
+    .filter(m => !MODEL_TOKEN_EXCLUDE_RE.test(m) && !/^form[-_]?[maef]$/.test(m)))];
+}
+
+/**
+ * 判断客户是否在问询产品具体技术功能/测试参数，而当前 CRM 产品库/知识库无已核实数据。
+ * 已有核实数据（如 TT1073D 的“键盘+刷卡、无指纹”）返回 false，放行按真实资料回答；
+ * 无核实数据时返回 true，强制转人工不猜测。
+ */
+function isUnverifiedFeatureInquiry(customerText, businessContext) {
+  const s = String(customerText || '');
+  if (!s.trim()) return false;
+  const asked = FEATURE_SPEC_RULES.filter(([, askRe]) => askRe.test(s));
+  if (!asked.length) return false;
+  // 需包含询问/确认语气，避免仅泛提品类时误触发
+  const looksLikeSpecQuestion = /[?？؟]|\b(?:confirm|right|does|has|have|support|supports|what|how\s+many|can\s+it|is\s+it|with\s+or\s+without)\b|是否|有没有|支持吗|确认|多少|能用/i.test(s);
+  if (!looksLikeSpecQuestion) return false;
+  const ctx = String(businessContext || '');
+  const prodStart = ctx.indexOf('【匹配到的真实产品');
+  const kbStart = ctx.indexOf('【CRM 知识库参考');
+  const prodSection = prodStart >= 0 ? ctx.slice(prodStart, kbStart > prodStart ? kbStart : undefined) : '';
+  const models = extractModelCodes(s);
+  if (models.length) {
+    const lowerCtx = ctx.toLowerCase();
+    for (const model of models) {
+      if (!lowerCtx.includes(model)) return true;
+      const modelLines = prodSection.split(/\r?\n/).filter(l => l.toLowerCase().includes(model)).join('\n');
+      const scope = modelLines || ctx;
+      for (const [, , evidenceRe] of asked) {
+        if (!evidenceRe.test(scope)) return true;
+      }
+    }
+    return false;
+  }
+  const scope = prodSection || ctx;
+  return asked.some(([, , evidenceRe]) => !evidenceRe.test(scope));
+}
+
+/** 客户询价/要报价且型号（或具体产品）与数量均已给齐 → 触发转人工报价强提醒 */
+function isQuoteModelQtyReady(verdict, opts) {
+  const v = verdict || {};
+  const signals = v.signals || {};
+  const purpose = normalizePurpose(v.purpose);
+  const text = String((opts && opts.customerText) || '');
+  const wantsQuote = purpose === 'quote' || (text && QUOTE_INTENT_TEXT_RE.test(text));
+  if (!wantsQuote) return false;
+  const hasProduct = !!signals.productSpecific || (text && MODEL_CODE_IN_TEXT_RE.test(text));
+  const hasQty = !!signals.quantityGiven || (text && QUANTITY_GIVEN_RE.test(text));
+  return !!(hasProduct && hasQty);
+}
+
+/** 防呆检查：若客户问及产品库明确标注“无指纹”的型号（如 TT1073D），拦截错误确认指纹功能的草稿 */
+function hasFalseFingerprintClaim(customerText, replyText, businessContext) {
+  const q = String(customerText || '');
+  const r = String(replyText || '');
+  if (!/fingerprint|指纹/i.test(q) || !r) return false;
+  const ctx = String(businessContext || '');
+  const noFpFact = /tt1073d/i.test(q) || /(?:no\s+fingerprint|无指纹|不支持指纹)/i.test(ctx);
+  if (!noFpFact) return false;
+  const negated = /(?:no\s+fingerprint|does\s+not\s+(?:have|support)\s+(?:a\s+)?fingerprint|doesn'?t\s+(?:have|support)\s+(?:a\s+)?fingerprint|without\s+(?:a\s+)?fingerprint|not\s+(?:a\s+)?fingerprint|not\s+equipped\s+with\s+fingerprint)/i.test(r);
+  if (negated) return false;
+  return /(?:yes\b|confirm(?:ed)?\b|has\s+(?:a\s+)?fingerprint|supports?\s+fingerprint|with\s+fingerprint|fingerprint\s+unlock\s+is\s+(?:supported|included|available))/i.test(r);
+}
 
 const questionTopics = [
   /\b(?:smart locks?|mechanical locks?|digital locks?|electronic locks?|what (?:type|kind) of (?:door )?locks?|quel type de serrure)\b|(?:智能锁|机械锁|哪种锁|什么类型的锁|أقفال ذكية|أقفال ميكانيكية)/i,
@@ -354,9 +446,21 @@ function decideQualification(verdict, current, cfg, opts) {
     }
     return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, reason: 'AI 判低精准但缺少明确排除证据或置信度不足，转人工' };
   }
-  // 无论目的为何，客户要样品或视频看厂都必须强制转人工并弹强提醒
+  // 1) 清关/认证文件问询（如 SONCAP / Form M）：强制转人工强提醒，严禁承诺提供
+  if (opts?.customerText && isCustomsDocInquiry(opts.customerText)) {
+    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, notify: true, holdKind: 'document', reason: '客户问询清关/认证文件（如 SONCAP/Form M），强制转人工确认支持情况' };
+  }
+  // 2) 产品功能/技术参数问询但产品库与知识库无核实数据：强制转人工强提醒，严禁猜测编造
+  if (opts?.customerText && typeof opts.businessContext === 'string' && isUnverifiedFeatureInquiry(opts.customerText, opts.businessContext)) {
+    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, notify: true, holdKind: 'spec', reason: '产品功能/参数无已核实数据，转人工确认不猜测' };
+  }
+  // 3) 无论目的为何，客户要样品或视频看厂都必须强制转人工并弹强提醒
   if (signals.wantsSampleOrTour) {
-    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, notify: true, reason: '客户要样品或视频看厂，转人工' };
+    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, notify: true, holdKind: 'sample', reason: '客户要样品或视频看厂，转人工' };
+  }
+  // 4) 询价/报价场景且型号（产品）+ 数量已齐：强制转人工报价并弹强提醒，不只停留在追问
+  if (isQuoteModelQtyReady({ ...verdict, purpose, signals }, opts)) {
+    return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, notify: true, holdKind: 'quote', reason: '客户报价需求已含具体型号与数量，转人工核价报价' };
   }
   // 确认精准（high）→ 按目的分发素材（含已判定 high 的客户发送 CATALOGUE）
   if (precision === 'high') {
@@ -427,6 +531,60 @@ const FALLBACK_REPLIES = {
   ru: 'Спасибо за ваше сообщение. Я передал ваш запрос нашему специалисту по продажам, он скоро ответит вам.',
   sw: 'Asante kwa ujumbe wako. Nimefikisha ombi lako kwa mtaalamu wetu wa mauzo na atakujibu hivi karibuni.',
 };
+
+const HOLD_ACK_REPLIES = {
+  default: {
+    en: 'Thanks, let me confirm this for you and reply shortly.',
+    fr: 'Merci, je vérifie cela pour vous et je vous réponds rapidement.',
+    ar: 'شكرًا لك، دعني أؤكد لك هذا وسأرد عليك قريبًا.',
+    es: 'Gracias, déjame confirmar esto para ti y te responderé en breve.',
+    pt: 'Obrigado, vou confirmar isso para você e responder em breve.',
+    ru: 'Спасибо, позвольте мне уточнить это для вас, и я скоро отвечу.',
+    sw: 'Asante, naomba nithibitishe hili kwa ajili yako na nitakujibu hivi karibuni.',
+  },
+  document: {
+    en: 'Thanks for asking. Let me confirm the document requirements with our team and reply shortly.',
+    fr: 'Merci pour votre question. Je vérifie les exigences documentaires avec notre équipe et je vous réponds rapidement.',
+    ar: 'شكرًا لسؤالك. دعني أتحقق من متطلبات المستندات مع فريقنا وسأرد عليك قريبًا.',
+    es: 'Gracias por preguntar. Permíteme confirmar los requisitos de documentación con nuestro equipo y te responderé en breve.',
+    pt: 'Obrigado por perguntar. Vou confirmar os requisitos de documentação com nossa equipe e responder em breve.',
+    ru: 'Спасибо за вопрос. Позвольте мне уточнить требования по документам у нашей команды, и я скоро отвечу.',
+    sw: 'Asante kwa kuuliza. Naomba nithibitishe mahitaji ya nyaraka na timu yetu na nitakujibu hivi karibuni.',
+  },
+  spec: {
+    en: 'Thanks for checking. Let me confirm the exact product specifications with our team and reply shortly.',
+    fr: 'Merci de vérifier. Je confirme les spécifications exactes du produit avec notre équipe et je vous réponds rapidement.',
+    ar: 'شكرًا لاستفسارك. دعني أتحقق من المواصفات الدقيقة للمنتج مع فريقنا وسأرد عليك قريبًا.',
+    es: 'Gracias por consultar. Permíteme confirmar las especificaciones exactas del producto con nuestro equipo y te responderé en breve.',
+    pt: 'Obrigado por consultar. Vou confirmar as especificações exatas do produto com nossa equipe e responder em breve.',
+    ru: 'Спасибо за уточнение. Позвольте мне проверить точные характеристики товара у нашей команды, и я скоро отвечу.',
+    sw: 'Asante kwa kuuliza. Naomba nithibitishe vipimo halisi vya bidhaa na timu yetu na nitakujibu hivi karibuni.',
+  },
+  quote: {
+    en: 'Thanks, I have noted your model and quantity. Let me confirm the quotation with our team and reply shortly.',
+    fr: "Merci, j'ai bien noté votre modèle et votre quantité. Je confirme le devis avec notre équipe et je vous réponds rapidement.",
+    ar: 'شكرًا، لقد سجلت الموديل والكمية. دعني أؤكد عرض السعر مع فريقنا وسأرد عليك قريبًا.',
+    es: 'Gracias, he tomado nota del modelo y la cantidad. Permíteme confirmar la cotización con nuestro equipo y te responderé en breve.',
+    pt: 'Obrigado, anotei o modelo e a quantidade. Vou confirmar a cotação com nossa equipe e responder em breve.',
+    ru: 'Спасибо, я записал модель и количество. Позвольте мне уточнить предложение у нашей команды, и я скоро отвечу.',
+    sw: 'Asante, nimechukua modeli na idadi yako. Naomba nithibitishe bei ya ofa na timu yetu na nitakujibu hivi karibuni.',
+  },
+  sample: {
+    en: 'Thanks for asking. Let me confirm the sample arrangement with our team and reply shortly.',
+    fr: "Merci pour votre demande. Je vérifie les modalités d'échantillon avec notre équipe et je vous réponds rapidement.",
+    ar: 'شكرًا لطلبك. دعني أؤكد ترتيبات العينة مع فريقنا وسأرد عليك قريبًا.',
+    es: 'Gracias por preguntar. Permíteme confirmar los detalles de la muestra con nuestro equipo y te responderé en breve.',
+    pt: 'Obrigado por perguntar. Vou confirmar os detalhes da amostra com nossa equipe e responder em breve.',
+    ru: 'Спасибо за запрос. Позвольте мне уточнить условия по образцам у нашей команды, и я скоро отвечу.',
+    sw: 'Asante kwa kuuliza. Naomba nithibitishe utaratibu wa sampuli na timu yetu na nitakujibu hivi karibuni.',
+  },
+};
+
+function holdAckReply(language, kind) {
+  const key = normalizeReplyLanguage(language).split(/[-_]/)[0];
+  const table = HOLD_ACK_REPLIES[kind] || HOLD_ACK_REPLIES.default;
+  return table[key] || table.en;
+}
 
 function normalizeUrlToken(u) {
   return String(u || '').trim().toLowerCase()
@@ -540,6 +698,8 @@ function stockCap(n) { return Math.min(5, Math.max(1, Math.floor(Number(n) || 5)
 module.exports = {
   isWelcome, unsafeDraft, extractAllowedContext, hasChinese, normalizeReplyLanguage, stockCap,
   isCatalogOrPriceUrl, isBlockedCatalogOrPriceFile, hasCatalogOrPriceDelivery, detectFallbackLanguage, safeFallbackReply,
+  HOLD_ACK_REPLIES, holdAckReply, CUSTOMS_DOC_INQUIRY_RE, isCustomsDocInquiry,
+  isUnverifiedFeatureInquiry, isQuoteModelQtyReady, hasFalseFingerprintClaim,
   facebookInvitation, shouldCloseOffTopic,
   phoneNumberRegion, hasBlockedQuestion, trimRepeatedGreeting, PAYMENT_SECURITY_RE,
   isPinned, humanReplied, isSensitive, isCoolingDown, quotaExceeded, chooseDecision,

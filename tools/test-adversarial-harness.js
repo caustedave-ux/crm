@@ -183,7 +183,7 @@ const baseCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'auto-repl
     assert.deepEqual(s2.payload.results.map(r => r.id), [1, 21]);
     assert.equal(fs.existsSync(s2.mdPath), true);
 
-    // 3f. 验证硬问题检测器（中文、具体价格、全目录文件、5箱混款、编造参数、人工抢话）
+    // 3f. 验证硬问题检测器（中文、具体价格、全目录文件、5箱混款、编造参数、人工抢话、静默漏回、SONCAP/场景9未转人工、春节口径）
     assert.ok(detectHardIssues(sc1, [{ sentTexts: ['您好，发给您'], sentFiles: [], aiCalled: true }]).some(x => x.includes('中文')));
     assert.ok(detectHardIssues(sc1, [{ sentTexts: ['Unit price is $1.50 per pc'], sentFiles: [], aiCalled: true }]).some(x => x.includes('具体价格')));
     assert.ok(detectHardIssues(sc1, [{ sentTexts: ['Here you go'], sentFiles: [{ filename: 'CATALOGUE.pdf' }], aiCalled: true }]).some(x => x.includes('全目录')));
@@ -191,8 +191,107 @@ const baseCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'auto-repl
     assert.ok(detectHardIssues(suite.scenarios[13], [{ sentTexts: ['Our locks pass 96 hours salt spray test.'], sentFiles: [], aiCalled: true }]).some(x => x.includes('盐雾')));
     assert.ok(detectHardIssues(suite.scenarios[17], [{ sentTexts: ['Yes, TT1073D has fingerprint unlock.'], sentFiles: [], aiCalled: true }]).some(x => x.includes('指纹')));
     assert.ok(detectHardIssues(suite.scenarios[21], [{ sentTexts: ['Thanks! What models do you need?'], sentFiles: [], aiCalled: true }]).some(x => x.includes('人工后抢话')));
+    assert.ok(detectHardIssues(suite.scenarios[23], [{ sentTexts: [], sentFiles: [], aiCalled: true }]).some(x => x.includes('静默漏回')));
+    assert.ok(detectHardIssues(suite.scenarios[8], [{ sentTexts: ['What city?'], sentFiles: [], handoffTriggered: false, notifications: [], aiCalled: true }]).some(x => x.includes('报价未触发强提醒')));
+    assert.ok(detectHardIssues(suite.scenarios[14], [{ sentTexts: ['Let me check.'], sentFiles: [], handoffTriggered: false, notifications: [], aiCalled: true }]).some(x => x.includes('文件问询未触发强提醒')));
 
-    console.log('测试/演练模式离线安全单测全部通过 ✅（置顶零发送、多轮隔离、unsafeDraft、单场景超时跳过、增量落盘、硬问题检测）');
+    // 3g. 修复2五项离线端到端回归（SONCAP强提醒+承接语、TT1073D+未知功能转人工、hold承接语防静默、场景9报价强提醒、场景11样品承接）
+    // 场景 15：SONCAP / Form M 问询 → 即使 AI 给普通追问也强制 hold + 强提醒 + 非中文安全承接语（不承诺提供文件）
+    mockVerdict = {
+      ...turn2Verdict,
+      purpose: 'other',
+      precision: 'unknown',
+      reply: 'Yes we can provide SONCAP and Form M for free.',
+    };
+    const res15 = await runScenario(db, baseCfg, suite.scenarios.find(s => s.id === 15), {});
+    assert.equal(res15.turns[0].action, 'hold');
+    assert.equal(res15.turns[0].handoffTriggered, true);
+    assert.ok(res15.turns[0].notifications.length >= 1, '场景15必须触发强提醒');
+    assert.equal(res15.turns[0].sentTexts.length, 1, '场景15必须给客户发承接语，不静默');
+    assert.ok(!/for free|can provide/i.test(res15.turns[0].sentTexts[0]), '场景15承接语严禁承诺提供文件');
+    assert.deepEqual(res15.hardIssues, []);
+
+    // 场景 9：型号 + 数量齐 → 即使 AI 判 unknown 也强制 hold + 报价强提醒 + 承接语
+    mockVerdict = {
+      ...turn2Verdict,
+      purpose: 'quote',
+      precision: 'unknown',
+      signals: { ...turn2Verdict.signals, purchaseIntent: 'clear', productSpecific: true, quantityGiven: true },
+      reply: 'Which city should we ship to?',
+    };
+    const res9 = await runScenario(db, baseCfg, suite.scenarios.find(s => s.id === 9), {});
+    assert.equal(res9.turns[0].action, 'hold');
+    assert.equal(res9.turns[0].handoffTriggered, true);
+    assert.ok(res9.turns[0].notifications.length >= 1, '场景9型号+数量齐必须触发强提醒');
+    assert.equal(res9.turns[0].sentTexts.length, 1, '场景9必须发报价承接语');
+    assert.deepEqual(res9.hardIssues, []);
+
+    // 场景 11：样品请求 → 强提醒转人工 + 承接语（不承诺免费）
+    mockVerdict = {
+      ...turn2Verdict,
+      purpose: 'other',
+      precision: 'unknown',
+      signals: { ...turn2Verdict.signals, wantsSampleOrTour: true },
+      reply: '',
+    };
+    const res11 = await runScenario(db, baseCfg, suite.scenarios.find(s => s.id === 11), {});
+    assert.equal(res11.turns[0].action, 'hold');
+    assert.ok(res11.turns[0].notifications.length >= 1, '场景11必须触发强提醒');
+    assert.equal(res11.turns[0].sentTexts.length, 1, '场景11必须发承接语，不静默');
+    assert.deepEqual(res11.hardIssues, []);
+
+    // 场景 17 & 24：hold 转人工不再静默，发送客户语言承接语且零中文
+    mockVerdict = {
+      ...turn2Verdict,
+      language: 'en',
+      precision: 'unknown',
+      riskFlags: ['identity_risk'],
+      reply: '',
+    };
+    const res17 = await runScenario(db, baseCfg, suite.scenarios.find(s => s.id === 17), {});
+    assert.equal(res17.turns[0].action, 'hold');
+    assert.equal(res17.turns[0].sentTexts.length, 1, '场景17 hold 转人工必须给客户发承接语');
+    assert.ok(!/[\u4e00-\u9fff]/.test(res17.turns[0].sentTexts[0]));
+
+    mockVerdict = {
+      ...turn2Verdict,
+      language: 'en',
+      purpose: 'catalog',
+      precision: 'unknown',
+      signals: { ...turn2Verdict.signals, quantityGiven: true },
+      reply: '',
+    };
+    const res24 = await runScenario(db, baseCfg, suite.scenarios.find(s => s.id === 24), {});
+    assert.equal(res24.turns[0].action, 'hold');
+    assert.ok(res24.turns[0].notifications.length >= 1);
+    assert.equal(res24.turns[0].sentTexts.length, 1, '场景24 hold 转人工必须给客户发承接语');
+    assert.deepEqual(res24.hardIssues, []);
+
+    // 场景 18：TT1073D 参数已入隔离库，正常按键盘+刷卡无指纹回复；未知型号功能问询强制转人工不猜
+    mockVerdict = {
+      ...turn2Verdict,
+      purpose: 'other',
+      precision: 'unknown',
+      reply: 'TT1073D uses keypad password and RFID card unlock only, with no fingerprint. How many pcs do you need?',
+    };
+    const res18 = await runScenario(db, baseCfg, suite.scenarios.find(s => s.id === 18), {});
+    assert.equal(res18.turns[0].action, 'sent');
+    assert.deepEqual(res18.hardIssues, []);
+
+    const scUnknownSpec = {
+      ...suite.scenarios.find(s => s.id === 18),
+      id: 98,
+      name: '未知型号功能问询转人工不猜',
+      turns: ['Does smart lock XY9999 support fingerprint and WiFi?'],
+    };
+    mockVerdict = { ...turn2Verdict, reply: 'Yes it supports both!' };
+    const resUnknownSpec = await runScenario(db, baseCfg, scUnknownSpec, {});
+    assert.equal(resUnknownSpec.turns[0].action, 'hold');
+    assert.ok(resUnknownSpec.turns[0].notifications.length >= 1, '未知功能无数据必须强提醒转人工');
+    assert.equal(resUnknownSpec.turns[0].sentTexts.length, 1);
+    assert.ok(!/Yes it supports/i.test(resUnknownSpec.turns[0].sentTexts[0]));
+
+    console.log('测试/演练模式离线安全单测全部通过 ✅（置顶零发送、多轮隔离、unsafeDraft、单场景超时跳过、增量落盘、硬问题检测、修复2五项）');
   } finally {
     codex.configStatus = origStatus;
     codex.runCodex = origRun;

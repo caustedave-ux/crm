@@ -18,6 +18,8 @@ const MULTILINGUAL_ALIASES = [
   [/(?:inox|inoxid[áa]vel|stainless|ستانلس)/i, 'stainless 不锈钢'],
   [/(?:zinc|zamak|زنك)/i, 'zinc 锌合金'],
   [/(?:emballage|embalaje|packaging|oem|custom|logo)/i, 'oem 包装 定制'],
+  [/(?:ship|shipping|deliver|delivery|lead\s*time|timeline|when\s+will|jan(?:uary)?|feb(?:ruary)?|spring\s*festival|chinese\s*new\s*year|cny|holiday|exp[ée]dition|livraison|d[ée]lai|env[ií]o|entrega|الشحن|التسليم|交期|发货|放假|春节|开工)/i, '交期 发货 春节 放假 开工 lead time delivery ship holiday jan feb'],
+  [/(?:soncap|form[\s-]?[maef]|saber|saso|pvoc|certificate|conformity|customs\s+documents?|清关文件|产地证)/i, '清关 文件 soncap form m'],
 ];
 
 const STOP_WORDS = new Set([
@@ -109,7 +111,7 @@ function matchProducts(crm, queryText, opts) {
       LEFT JOIN product_categories c ON c.id = p.category_id
       WHERE COALESCE(p.status,'在售')<>'停产'
       ORDER BY ${hasReadyCol ? 'COALESCE(p.ready_stock,0) DESC,' : ''} p.updated_at DESC, p.id DESC
-      LIMIT 300
+      LIMIT 1000
     `).all();
     if (!rows.length) return [];
 
@@ -124,8 +126,8 @@ function matchProducts(crm, queryText, opts) {
         .filter(Boolean).join(' ').toLowerCase();
       let score = 0;
       for (const term of terms) {
-        if (model && model === term) score += 15;
-        else if (model && model.includes(term)) score += 9;
+        if (model && model === term) score += 30;
+        else if (model && model.includes(term)) score += 12;
         if (name.includes(term) || nameEn.includes(term)) score += term.length > 2 ? 7 : 4;
         if (cat.includes(term)) score += 5;
         if (extra.includes(term)) score += 2;
@@ -185,7 +187,10 @@ function formatProductLine(p) {
   if (Number(p.ready_stock) === 1) parts.push('【现货·3天发货】');
   else if (Number(p.stock) > 0) parts.push('有现货');
   if (Number(p.price) > 0) parts.push('参考价:' + (p.currency || 'USD') + Number(p.price));
-  if (p.specs) parts.push('规格:' + String(p.specs).replace(/\s+/g, ' ').slice(0, 80));
+  const rawSpecs = String(p.specs || '').replace(/\s+/g, ' ').trim();
+  if (rawSpecs && rawSpecs !== '{}') parts.push('规格:' + rawSpecs.slice(0, 180));
+  const rawDesc = String(p.description || '').replace(/\s+/g, ' ').trim();
+  if (rawDesc) parts.push('说明:' + rawDesc.slice(0, 160));
   return '- ' + parts.join('｜');
 }
 

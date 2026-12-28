@@ -775,8 +775,12 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
       return false;
     }
     verdict = judge.verdict;
-    // 绑定状态来自 CRM，不采用模型推测。
-    decision = logic.decideQualification(verdict, q, cfg.qualify, { customerBound: !!chat.customer_id });
+    // 绑定状态来自 CRM，不采用模型推测；透传客户原话与业务上下文供文件问询/参数无数据/报价齐硬规则判定。
+    decision = logic.decideQualification(verdict, q, cfg.qualify, {
+      customerBound: !!chat.customer_id,
+      customerText,
+      businessContext: context.businessContext || '',
+    });
     offTopicClosing = logic.shouldCloseOffTopic(verdict, decision, q)
       && !logic.isRefusal(customerText) && (getFollowup(chatKey)?.not_interested_until || '') <= nowStr();
     // 保存判定状态；ask 分支的轮次先不加（M7：回复为空或发送失败不计轮数，成功发出追问后才加 1）
@@ -823,11 +827,31 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
     return !!(delivered && (delivered.sent || delivered.dry || delivered.skipped));
   }
   if (decision.action === 'hold') {
-    recordLog({ msgDbId: msgId, chatKey, chatName: name, action: 'hold', reason: decision.reason + '｜' + verdict.evidence, draft: verdict.reply });
+    const ackLang = logic.detectFallbackLanguage
+      ? logic.detectFallbackLanguage(customerText, (verdict && verdict.language) || (q && q.language))
+      : logic.normalizeReplyLanguage((verdict && verdict.language) || (q && q.language));
+    const shouldSendAck = !decision.skipHoldAck && !chat.customer_id && !(decision.riskFlags || []).includes('abuse');
+    const ackText = shouldSendAck
+      ? (logic.holdAckReply ? logic.holdAckReply(ackLang, decision.holdKind) : 'Thanks, let me confirm this for you and reply shortly.')
+      : '';
+    let delivered = null;
+    if (ackText) {
+      delivered = await deliver(chat, chatKey, msgId, [{ type: 'text', text: ackText }], ackText, 'hold_ack', { allowedContext });
+    }
+    recordLog({
+      msgDbId: msgId,
+      chatKey,
+      chatName: name,
+      action: 'hold',
+      reason: decision.reason + '｜' + verdict.evidence,
+      draft: ackText || verdict.reply,
+      messageCount: 0,
+    });
     log('WARN', name + '：' + decision.reason);
-    // 客户给出具体需求才弹强通知（decision.notify 为真）；低精准/风险/挖满 6 轮仍不明的不弹
-    const notified=decision.notify && cfg.enabled && await notifyHandoff(chat, chatKey, decision.reason, verdict.evidence);
-    return {review:decision.reason,notified};
+    // 客户给出具体需求/文件问询/无数据参数/型号数量齐报价才弹强通知（decision.notify 为真）；低精准/风险/挖满 6 轮仍不明的不弹
+    const canNotify = !(delivered && delivered.skipped && !delivered.held) && typeof notifyHandoff === 'function';
+    const notified = canNotify && decision.notify && cfg.enabled && await notifyHandoff(chat, chatKey, decision.reason, verdict.evidence);
+    return { review: decision.reason, notified };
   }
   if (decision.action === 'ask') {
     if (verdict.suppressed) {
@@ -854,22 +878,30 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
   // 否则会占 24 小时去重位并顶着转人工标题弹窗，之后真正的转人工通知会被服务端去重吞掉；
   // AI 已生成的回复有就照常发给客户，不丢弃。
   const holdWithReply = async (reason) => {
-    recordLog({ msgDbId: msgId, chatKey, chatName: name, action: 'hold', reason, draft: verdict.reply });
+    const ackLang = logic.detectFallbackLanguage
+      ? logic.detectFallbackLanguage(customerText, (verdict && verdict.language) || (q && q.language))
+      : logic.normalizeReplyLanguage((verdict && verdict.language) || (q && q.language));
+    const replyText = verdict.reply || (logic.holdAckReply
+      ? logic.holdAckReply(ackLang, decision.purpose === 'quote' ? 'quote' : 'default')
+      : 'Thanks, let me confirm this for you and reply shortly.');
+    const d = replyText
+      ? await deliver(chat, chatKey, msgId, [{ type: 'text', text: replyText }], replyText, 'qualify_hold_reply', { allowedContext })
+      : null;
+    recordLog({ msgDbId: msgId, chatKey, chatName: name, action: 'hold', reason, draft: replyText, messageCount: 0 });
     log('WARN', name + '：' + reason);
-    if (verdict.reply) {
-      const d = await deliver(chat, chatKey, msgId, [{ type: 'text', text: verdict.reply }], verdict.reply, 'qualify_hold_reply', { allowedContext });
-      return !!(d && (d.sent || d.dry || d.skipped));
-    }
-    return true;
+    return !!(d && (d.sent || d.dry || d.skipped)) || !replyText;
   };
   if (cfg.qualify.sendMaterialPackage && material.fallback && !material.files.length) {
     return holdWithReply('客户要报价但 materials 中没有报价文件，转人工补正式报价');
   }
+  const safeFiles = (cfg.qualify.sendMaterialPackage && material.files.length)
+    ? material.files.filter(f => !(logic.isBlockedCatalogOrPriceFile && logic.isBlockedCatalogOrPriceFile(f)))
+    : [];
   const materialLimit = Number(cfg.qualify.dailyMaterialPackages) || 0;
-  if (material.files.length && materialLimit > 0 && materialPackagesToday() >= materialLimit) {
+  if (safeFiles.length && materialLimit > 0 && materialPackagesToday() >= materialLimit) {
     return holdWithReply('今日素材包数量已达上限 ' + materialLimit + '，转人工处理');
   }
-  const plannedFileCount = cfg.qualify.sendMaterialPackage ? material.files.length : 0;
+  const plannedFileCount = safeFiles.length;
   const fileLimit = Number(cfg.qualify.dailyFiles) || 0;
   if (plannedFileCount && fileLimit > 0 && filesSentToday() + plannedFileCount > fileLimit) {
     return holdWithReply('今日文件发送额度不足：计划 ' + plannedFileCount + ' 个，已发 ' + filesSentToday() + '，上限 ' + fileLimit);
@@ -881,9 +913,7 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
     log('INFO', name + '：重复素材已抑制（' + material.kind + '）');
     return {review:'已发送过相同素材，未重复发送，请查看客户新问题'};
   }
-  if (cfg.qualify.sendMaterialPackage && material.files.length) {
-    for (const f of material.files) sends.push({ type: 'file', path: f });
-  }
+  for (const f of safeFiles) sends.push({ type: 'file', path: f });
   const caption = verdict.reply || materialCaption(decision.purpose, material);
   if (caption) sends.push({ type: 'text', text: caption });
   if (!sends.length) {

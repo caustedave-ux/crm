@@ -5,6 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const { DEFAULT_TEMPLATES, DOC_TYPES, DOC_TYPE_MAP } = require('./defaultTemplates');
 const { todayStr, nowStr, addDays } = require('./util');
+const { applyBotDataSeeds } = require('./botDataSeeds');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -928,6 +929,12 @@ ensureColumn('wa_messages', 'pinned_at', "TEXT DEFAULT ''");
         console.log('已清理知识库旧 5-carton/混款 口径：', nextTitle);
       }
     }
+  } catch (e) {}
+  // 幂等补齐机器人硬事实数据：2027 春节放假/开工交期口径进知识库、TT1073D 功能参数进产品库
+  try {
+    const seeded = applyBotDataSeeds(db, { now: nowStr() });
+    if (seeded.springArticle !== 'unchanged') console.log('知识库春节交期口径已同步：', seeded.springArticle);
+    if (seeded.tt1073d !== 'unchanged') console.log('产品库 TT1073D 功能参数已同步：', seeded.tt1073d);
   } catch (e) {}
   ensureColumn('documents', 'remark_images', "TEXT DEFAULT ''");
   // 跟进历史数据回填所属账号（按创建人名称匹配，匹配不到归第一个管理员）

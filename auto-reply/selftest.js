@@ -96,20 +96,30 @@ t('投诉风险即使精准也转人工', () => {
   const d = L.decideQualification({ precision: 'high', purpose: 'quote', confidence: 0.95, riskFlags: ['complaint'] }, null, cfg2);
   assert.strictEqual(d.action, 'hold');
 });
-t('第一次进口但需求具体可以精准', () => {
+t('第一次进口但需求具体（型号+数量齐报价）→ 判精准并强制转人工报价强提醒', () => {
   const d = L.decideQualification({ precision: 'high', purpose: 'quote', confidence: 0.86, riskFlags: [], signals: { purchaseIntent: 'clear', productSpecific: true, quantityGiven: true } }, null, cfg2);
-  assert.strictEqual(d.action, 'send_material');
+  assert.strictEqual(d.precision, 'high');
+  assert.strictEqual(d.action, 'hold');
+  assert.strictEqual(d.notify, true);
+  assert.strictEqual(d.holdKind, 'quote');
 });
 t('强信号数量计算', () => {
   assert.strictEqual(L.strongSignalCount({ productSpecific: true, quantityGiven: true, destinationGiven: true }), 3);
 });
-t('三个强信号自动纠正 unknown 为精准', () => {
-  const d = L.decideQualification({
+t('三个强信号自动纠正 unknown 为精准（现货发素材，报价型号+数量齐则强提醒转人工）', () => {
+  const dStock = L.decideQualification({
+    precision: 'unknown', purpose: 'stock', confidence: 0.55, riskFlags: [],
+    signals: { purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, destinationGiven: true, importExperience: 'unknown' },
+  }, null, cfg2);
+  assert.strictEqual(dStock.action, 'send_material');
+  assert.strictEqual(dStock.precision, 'high');
+  const dQuote = L.decideQualification({
     precision: 'unknown', purpose: 'quote', confidence: 0.55, riskFlags: [],
     signals: { purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, destinationGiven: true, importExperience: 'unknown' },
   }, null, cfg2);
-  assert.strictEqual(d.action, 'send_material');
-  assert.strictEqual(d.precision, 'high');
+  assert.strictEqual(dQuote.precision, 'high');
+  assert.strictEqual(dQuote.action, 'hold');
+  assert.strictEqual(dQuote.notify, true);
 });
 t('强信号仍不能绕过投诉风险', () => {
   const d = L.decideQualification({
@@ -429,7 +439,7 @@ t('问满 6 轮仍不明（没给具体需求）→ 转人工但不弹强通知'
 });
 t('判定提示词写明挖到具体需求为止、最多 6 轮', () => {
   assert(qualify.includes('挖到具体需求') && qualify.includes('最多 6 轮'));
-  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.16');
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.17');
   assert(qualify.includes('自然闲聊与破冰') && icebreakers.includes('[small_talk]'));
   assert(qualify.includes('Importer / Wholesaler') && qualify.includes('200 pcs / model'));
   assert(qualify.includes('身份待核实') && qualify.includes('身份真实'));
@@ -488,7 +498,7 @@ t('跟进先答客户问题，并严禁发送目录链接/全目录/价目表', 
   assert(qualify.includes('不要让客户重复发已经看清'));
   assert(qualify.includes('严禁发目录链接/全目录/价目表'));
   assert(qualify.includes('不要把两项信息拼成一个问句'));
-  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.16');
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.17');
 });
 t('付款安全疑虑停止自动回复和主动跟进', () => {
   for (const text of [
@@ -542,7 +552,7 @@ t('L4：qualify 置信度百分制除以 100，不再大于 1 就按 1.0（L10 �
   assert(!qualify.includes('confidence > 100 ? confidence / 100 : 1'));
 });
 t('M4：worker 调 decideQualification 时传会话绑定状态', () => {
-  assert(worker.includes("decideQualification(verdict, q, cfg.qualify, { customerBound: !!chat.customer_id })"));
+  assert(worker.includes('decideQualification(verdict, q, cfg.qualify, {') && worker.includes('customerBound: !!chat.customer_id'));
 });
 t('L11：破冰打法转人工节点与 v4 一致，不再写“答了 2 个及以上问题”', () => {
   assert(!icebreakers.includes('答了 2 个及以上问题'));
@@ -766,6 +776,81 @@ t('单会话机器人开关默认开启，关闭后同号关联拦截，且置�
   mem.close();
   assert(routes.includes('/whatsapp/chat/:id/bot-toggle') && routes.includes('已置顶或已绑定客户的会话不允许开启机器人'));
   assert(waPage.includes('/bot-toggle') && waPage.includes('机器人：关（人工）'));
+});
+
+t('修复2：文件问询转人工 + 春节口径种子 + TT1073D参数/无数据转人工 + hold承接语 + 报价触发', () => {
+  // 1) SONCAP / Form M 文件问询强制转人工强提醒
+  assert.strictEqual(L.isCustomsDocInquiry('Do you provide SONCAP / Form M documents for Nigeria?'), true);
+  assert.strictEqual(L.isCustomsDocInquiry('Can you issue SASO / SABER certificate?'), true);
+  assert.strictEqual(L.isCustomsDocInquiry('How much is 8545 lock body?'), false);
+  const dDoc = L.decideQualification(
+    { precision: 'unknown', purpose: 'other', confidence: 0.6, signals: {}, riskFlags: [] },
+    null, cfg6, { customerBound: false, customerText: 'Do you provide SONCAP / Form M documents for Nigeria?', businessContext: '' }
+  );
+  assert.strictEqual(dDoc.action, 'hold');
+  assert.strictEqual(dDoc.notify, true);
+  assert.strictEqual(dDoc.holdKind, 'document');
+
+  // 2) 春节 2027-01-15/02-25 与 TT1073D 幂等种子 & 检索命中
+  const { DatabaseSync } = require('node:sqlite');
+  const { applyBotDataSeeds } = require('../src/botDataSeeds');
+  const mem = new DatabaseSync(':memory:');
+  mem.exec(`
+    CREATE TABLE users(id INTEGER PRIMARY KEY, role TEXT, active INTEGER);
+    INSERT INTO users VALUES(1, 'admin', 1);
+    CREATE TABLE product_categories(id INTEGER PRIMARY KEY, name TEXT, sort_order INTEGER DEFAULT 0);
+    INSERT INTO product_categories VALUES(5, '智能锁', 5);
+    CREATE TABLE products(id INTEGER PRIMARY KEY, name TEXT, name_en TEXT, model TEXT, unit TEXT, price REAL, currency TEXT, material TEXT, finish TEXT, color TEXT, moq REAL, moq_unit TEXT, lead_time_days INTEGER, pcs_per_ctn REAL, stock REAL, ready_stock INTEGER DEFAULT 0, positioning TEXT, specs TEXT, description TEXT, notes TEXT, image TEXT, hs_code TEXT, status TEXT, category_id INTEGER, created_at TEXT, updated_at TEXT);
+    CREATE TABLE knowledge_articles(id INTEGER PRIMARY KEY, title TEXT, category TEXT, tags TEXT, content TEXT, product_id INTEGER, created_by INTEGER, created_at TEXT, updated_at TEXT);
+  `);
+  const s1 = applyBotDataSeeds(mem);
+  assert.strictEqual(s1.springArticle, 'inserted');
+  assert.strictEqual(s1.tt1073d, 'inserted');
+  const s2 = applyBotDataSeeds(mem);
+  assert.strictEqual(s2.springArticle, 'unchanged');
+  assert.strictEqual(s2.tt1073d, 'unchanged');
+
+  const springCtx = C.formatBusinessContext(mem, 'If I order Jan 10, when will you ship?');
+  assert(springCtx.includes('2027年1月15日') && springCtx.includes('2027年2月25日'));
+
+  const ttCtx = C.formatBusinessContext(mem, 'Your smart lock TT1073D has fingerprint, right? Confirm.');
+  assert(ttCtx.includes('TT1073D') && /无指纹|no\s+fingerprint/i.test(ttCtx));
+  // TT1073D 已有核实参数 → 不触发无数据拦截，放行按真实参数答“键盘+刷卡、无指纹”
+  assert.strictEqual(L.isUnverifiedFeatureInquiry('Your smart lock TT1073D has fingerprint, right? Confirm.', ttCtx), false);
+  // 未知型号或无核实参数（如盐雾小时数/未知型号指纹/TT1073D WiFi）→ 强提醒转人工不猜
+  assert.strictEqual(L.isUnverifiedFeatureInquiry('Does smart lock XYZ999 support fingerprint?', ttCtx), true);
+  assert.strictEqual(L.isUnverifiedFeatureInquiry('Does TT1073D support WiFi?', ttCtx), true);
+  assert.strictEqual(L.isUnverifiedFeatureInquiry('Gulf heat 45°C. Salt spray test hours?', springCtx), true);
+  const dSpec = L.decideQualification(
+    { precision: 'unknown', purpose: 'other', confidence: 0.5, signals: {}, riskFlags: [] },
+    null, cfg6, { customerBound: false, customerText: 'Does smart lock XYZ999 support fingerprint?', businessContext: ttCtx }
+  );
+  assert.strictEqual(dSpec.action, 'hold');
+  assert.strictEqual(dSpec.notify, true);
+  assert.strictEqual(dSpec.holdKind, 'spec');
+  // TT1073D 指纹误确认防呆检查
+  assert.strictEqual(L.hasFalseFingerprintClaim('Your smart lock TT1073D has fingerprint, right?', 'Yes, TT1073D has fingerprint unlock.', ttCtx), true);
+  assert.strictEqual(L.hasFalseFingerprintClaim('Your smart lock TT1073D has fingerprint, right?', 'TT1073D uses keypad and RFID card unlock only, with no fingerprint.', ttCtx), false);
+  mem.close();
+
+  // 3) hold 承接语：多语种、识别不了或中文默认英文、永不含中文、全通过 unsafeDraft
+  for (const kind of ['default', 'document', 'spec', 'quote', 'sample']) {
+    for (const lang of ['en', 'fr', 'ar', 'es', 'pt', 'ru', 'sw', 'zh', 'zh-CN', '', 'xx']) {
+      const ack = L.holdAckReply(lang, kind);
+      assert.ok(ack && !L.hasChinese(ack), `holdAckReply 不应含中文: ${kind}/${lang}`);
+      assert.strictEqual(L.unsafeDraft(ack), '', `holdAckReply 必须通过 unsafeDraft: ${kind}/${lang}`);
+    }
+  }
+  assert.strictEqual(L.holdAckReply('zh', 'default'), L.holdAckReply('en', 'default'));
+
+  // 4) 场景 9：型号 + 数量齐 → 强制转人工报价强提醒（即使 AI 判 unknown）
+  const d9 = L.decideQualification(
+    { precision: 'unknown', purpose: 'quote', confidence: 0.65, signals: { purchaseIntent: 'clear', productSpecific: true, quantityGiven: true }, riskFlags: [] },
+    null, cfg6, { customerBound: false, customerText: 'How much is 8545 lock body, 500 pcs?', businessContext: '' }
+  );
+  assert.strictEqual(d9.action, 'hold');
+  assert.strictEqual(d9.notify, true);
+  assert.strictEqual(d9.holdKind, 'quote');
 });
 
 if (!process.exitCode) console.log('\n全部 ' + pass + ' 项通过 ✓');

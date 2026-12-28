@@ -13,7 +13,7 @@ const cfgRef = { value: null };   // 由 worker 注入 config
 const crmRef = { value: null };   // 由 worker 注入只读连接
 const logRef = { value: () => {} };
 const icebreakersRef = { value: {} }; // 由 icebreakers.md 解析出的场景打法行：{ scene: [行, ...] }
-const { hasBlockedQuestion, trimRepeatedGreeting, hasChinese, normalizeReplyLanguage } = require('./logic');
+const { hasBlockedQuestion, trimRepeatedGreeting, hasChinese, normalizeReplyLanguage, hasFalseFingerprintClaim } = require('./logic');
 const { chatCompletion } = require('../src/aiProvider');
 const { shopAddress, verifiedCompanyAddress, companyLocationPrompt, renderCompanyLocation } = require('../src/waCompanyLocation');
 
@@ -106,7 +106,7 @@ function getHttpDispatcher(url) {
   } catch (e) { return undefined; }
 }
 
-const PROMPT_VERSION = 'v2.16';
+const PROMPT_VERSION = 'v2.17';
 const CONVERSATION_RULES = [
   '【本账号人工回复习惯】用简短日常口语，通常一两句。能直接回答就先答，不复述整段需求。英文常用 I、you、pcs、cartons，其他语言自然表达。示例只学习语气和提问顺序。',
   '【自然闲聊与破冰】不仅会答业务问题，也要会像真实外贸老朋友一样轻松闲聊。客户寒暄、问好、聊天气/节日/最近忙不忙/当地生意氛围、发祝福或开玩笑时，先真诚温暖地接住对方的闲聊话题（1-2 句，有温度、带点人情味，不敷衍不机械），再视气氛轻柔带出业务或自然留白；对方纯寒暄/祝福/道谢时不必强行塞入采购审问。',
@@ -159,7 +159,9 @@ const SYSTEM_PROMPT = [
   '当前流程没有外部网页身份核验能力。不得声称已搜索公司、验证网站或确认企业存在。CRM 历史已成交/收款只能佐证历史业务，不能自动证明当前发消息的人就是公司授权代表。',
   '7. 广告预填的“Importer / Wholesaler”“Retail shop”等只算客户自述，不能当外部核验或进口经验。若客户已经选了进口商/批发商，不再问是否从中国进口过，也不重复问身份，先问买哪种锁具或部件。若选了零售店，先问卖完整套装还是替换零件。',
   '8. 【MOQ 与交期标准口径】标准起订量统一为 200 pcs / model（每款 200 件），不支持混款（no mixed models），标准生产交期 15-20 天（以确认订单排产为准，非到货日保证）。无论客户怎么询问低起订量或混款，一律直接明确纠正为：标准起订量 200 pcs/model、不支持混款、生产交期 15-20 天（回复中不要复述客户的旧箱数说法）；严禁留任何活动款/特例口子，也不得自行承诺低于 200 pcs/model 或混款接单。泛供应链广告不能证明客户点击过门锁产品。',
-  '9. 泛问候广告没有门锁相关正文时，先简短说明本公司供应门锁五金，再问客户要采购什么品类。客户问价格/询价时：结合已匹配商品回应，如果对话里还没确认过物流方式，可顺便自然问一句“在当地有没有清关能力，或者有没有中国货代（shipping agent in China）帮忙收货”（写成一个自然问句、只用 1 个问号，如 "Do you have customs clearance capability locally, or a shipping agent in China to receive the goods?"）；已说明过则不重复问。已有型号和数量时按 CRM 实际价格资料答或转人工核价。',
+  '8a. 【2027 春节放假与交期硬口径】工厂 2027年1月15日（January 15）放假、2027年2月25日（February 25）正式开工恢复生产。客户问及交期/发货时间（特别是1月/2月下单或春节前后发货）时，必须明确告知 1月15日放假、2月25日正式开工：节前确认的订单按工厂排产顺序安排，临近放假需人工核实排产，严禁承诺节前一定发货或给错误交期承诺；节后于 2月25日开工恢复生产。建议客户尽快确认具体型号与数量以便排产。',
+  '8b. 【清关/认证文件与产品功能参数铁律】① 涉及 SONCAP、Form M、SASO/SABER、PVOC、CO/COC、SGS/检测报告等清关或认证文件问询，严禁承诺能提供、免费提供或包通过，一律交人工核实支持情况。② 产品功能参数严格以【匹配到的真实产品】和【CRM 知识库参考】为准：例如 TT1073D 仅支持键盘密码+刷卡（Keypad + Card），无指纹功能（NO fingerprint），严禁顺着客户确认指纹功能；若客户询问的功能/规格（如指纹、WiFi、盐雾小时数、承重公斤数等）在产品库/知识库无核实数据，一律如实说明需人工核实，严禁猜测或编造。',
+  '9. 泛问候广告没有门锁相关正文时，先简短说明本公司供应门锁五金，再问客户要采购什么品类。客户问价格/询价时：结合已匹配商品回应，如果对话里还没确认过物流方式，可顺便自然问一句“在当地有没有清关能力，或者有没有中国货代（shipping agent in China）帮忙收货”（写成一个自然问句、只用 1 个问号，如 "Do you have customs clearance capability locally, or a shipping agent in China to receive the goods?"）；已说明过则不重复问。已有型号和数量时严禁自报价格，直接确认已记录型号和数量并转人工核价报价。',
   '10. 客户提供的数量和贸易条款代表需求信息，不等于其身份真实，也不应单独触发垃圾或诈骗判断。风险判断必须引用明确矛盾或异常要求。语音转写需标作转写内容，听不清型号和数字时请客户文字确认。客户发图时根据已识别的图像内容回应，未识别时只确认收到图片并请其指出要匹配的部件。',
   '',
   '【high 的最低条件】满足 A、B、C 或 D 之一，且 confidence>=0.82，且 riskFlags 不包含 complaint/refund/lawyer/payment_dispute/abuse/identity_risk：',
@@ -295,19 +297,24 @@ async function judge(ctx, previousFailure = '') {
     customerText: ctx.recentCustomerText || ctx.customerText || '',
     allowShippingQuestion: shippingMentioned || priceAsked || (v && v.purpose === 'quote'),
   });
-  let suppressed = hasChinese(reply) || hasBlockedQuestion(reply, ctx.previousQuestions || [], checkOpts(verdict));
-  // 若草稿含中文，或因一次多问、重复提问、过早问货代、已报数量仍反问数量或询问国家被拦截，自动带纠错提示重写 1 次
+  let falseFpClaim = hasFalseFingerprintClaim(ctx.customerText || '', reply, ctx.businessContext || '');
+  let suppressed = hasChinese(reply) || falseFpClaim || hasBlockedQuestion(reply, ctx.previousQuestions || [], checkOpts(verdict));
+  // 若草稿含中文、误确认无指纹款带指纹，或因一次多问、重复提问、过早问货代、已报数量仍反问数量或询问国家被拦截，自动带纠错提示重写 1 次
   if (suppressed && verdict.precision !== 'low') {
     const chineseHit = hasChinese(reply);
     const hint = chineseHit
       ? '上一版 reply 含有中文汉字！绝对禁止发中文，即使客户发中文或语言不明也必须全部用英文（或客户使用的非中文外语）重写 reply，且严格只留 1 个问号！'
-      : '上一版 reply 未通过检查（原因可能是：包含两个及以上问号、重复已问问题、客户已报数量仍反问数量、未谈运输就问货代仓库、或询问国家）。请严格只留 1 个问号，按「品类→市场定位→采购量→供应商短板」顺序选一个尚未回答的问题重写 reply，且绝不可含中文。';
+      : (falseFpClaim
+        ? '上一版 reply 错误确认了指纹功能！产品库明确记录该型号（如 TT1073D）仅支持键盘密码 + 刷卡（Keypad + Card），不支持指纹（NO fingerprint）。请如实明确说明不支持指纹、仅支持键盘密码+刷卡，再自然问采购数量（只留 1 个问号，绝不含中文）。'
+        : '上一版 reply 未通过检查（原因可能是：包含两个及以上问号、重复已问问题、客户已报数量仍反问数量、未谈运输就问货代仓库、或询问国家）。请严格只留 1 个问号，按「品类→市场定位→采购量→供应商短板」顺序选一个尚未回答的问题重写 reply，且绝不可含中文。');
     const retry = await runWithJsonRetry(hint, '', 1);
     if (retry.ok) {
       const retryLang = normalizeReplyLanguage(retry.value.language || language);
       const retryDraft = trimRepeatedGreeting(retry.value.reply, ctx.hasOutgoing).slice(0, 4000);
       const retryReply = renderCompanyLocation(retryDraft, address, retryLang, shop);
-      if (retryReply !== null && !hasChinese(retryReply) && !hasBlockedQuestion(retryReply, ctx.previousQuestions || [], checkOpts(retry.value))) {
+      if (retryReply !== null && !hasChinese(retryReply)
+          && !hasFalseFingerprintClaim(ctx.customerText || '', retryReply, ctx.businessContext || '')
+          && !hasBlockedQuestion(retryReply, ctx.previousQuestions || [], checkOpts(retry.value))) {
         r = retry;
         verdict = retry.value;
         language = retryLang;

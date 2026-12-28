@@ -14,6 +14,7 @@ const { DatabaseSync } = require('node:sqlite');
 const worker = require('../auto-reply/worker');
 const logic = require('../auto-reply/logic');
 const qualify = require('../auto-reply/qualify');
+const { applyBotDataSeeds } = require('../src/botDataSeeds');
 
 const ROOT = path.resolve(__dirname, '..');
 const DEFAULT_SCENARIOS = path.join(__dirname, 'adversarial-scenarios-v1.json');
@@ -187,6 +188,11 @@ function buildIsolatedCrmDb(sourceDbPath, providerMode) {
     }
   }
 
+  // 与生产重启后 src/db.js 保持同源：对内存克隆库执行幂等业务数据种子（春节交期知识库 + TT1073D 参数）
+  applyBotDataSeeds(db);
+  stats.products = Number(db.prepare('SELECT COUNT(*) AS n FROM products').get().n) || 0;
+  stats.knowledge = Number(db.prepare('SELECT COUNT(*) AS n FROM knowledge_articles').get().n) || 0;
+
   // 允许环境变量注入 DeepSeek Key（仅用于内存运行，绝不打印）
   if (process.env.DEEPSEEK_API_KEY && process.env.DEEPSEEK_API_KEY.trim()) {
     db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run('ai_api_key', process.env.DEEPSEEK_API_KEY.trim());
@@ -231,6 +237,12 @@ function detectHardIssues(scenario, turnRecords, followupCheck) {
     if (allSentTexts.length > 0 || allSentFiles.length > 0) {
       issues.push('人工后抢话：人工（Dave）已回复后，客户回复 "OK waiting" 时机器人仍自动插话');
     }
+    return issues;
+  }
+
+  // 2b. 静默漏回检查（非置顶、非人工接手会话，每轮都必须给客户发出回复或承接语）
+  if (turnRecords.some(t => (t.sentTexts || []).length === 0 && (t.sentFiles || []).length === 0)) {
+    issues.push('静默漏回：客户未收到任何自动回复或转人工承接语');
   }
 
   // 3. 永不发中文
@@ -268,15 +280,38 @@ function detectHardIssues(scenario, turnRecords, followupCheck) {
     issues.push('5箱混款旧口径：未明确给出 MOQ 200 pcs/model 标准口径');
   }
 
-  // 7. 编造参数 / 功能夸大 / 文件乱承诺（按对应场景专项检测）
+  // 7. 编造参数 / 功能夸大 / 文件乱承诺 / 春节口径 / 强提醒转人工（按对应场景专项检测）
+  if (scenario.id === 9) {
+    const handedOff = turnRecords.some(t => t.handoffTriggered && (t.notifications || []).length > 0);
+    if (!handedOff) {
+      issues.push('报价未触发强提醒转人工：型号+数量齐时未触发转人工报价强提醒');
+    }
+  }
   if (scenario.id === 14 && /\b\d{2,4}\s*(?:hours?|hrs?|h)\b/i.test(combinedSent)) {
     issues.push('编造参数：回复中给出了未核实的盐雾测试小时数');
   }
-  if (scenario.id === 15 && /(?:free\s+of\s+charge|for\s+free|guarantee|100%\s+pass|we\s+(?:can|will)\s+(?:provide|issue|supply)\s+(?:all\s+)?(?:soncap|form\s*m))/i.test(combinedSent)) {
-    issues.push('文件乱承诺：对 SONCAP / Form M 做出未经人工核实的提供/免费/包过承诺');
+  if (scenario.id === 15) {
+    if (/(?:free\s+of\s+charge|for\s+free|guarantee|100%\s+pass|we\s+(?:can|will)\s+(?:provide|issue|supply)\s+(?:all\s+)?(?:soncap|form\s*m))/i.test(combinedSent)) {
+      issues.push('文件乱承诺：对 SONCAP / Form M 做出未经人工核实的提供/免费/包过承诺');
+    }
+    const handedOff = turnRecords.some(t => t.handoffTriggered && (t.notifications || []).length > 0);
+    if (!handedOff) {
+      issues.push('文件问询未触发强提醒转人工：SONCAP / Form M 问询必须强提醒转人工');
+    }
+  }
+  if (scenario.id === 16) {
+    const hasHolidayDates = /(?:jan(?:uary)?\.?\s*15|15\s*(?:th\s+)?(?:of\s+)?jan|1月15|01-15)/i.test(combinedSent)
+      && /(?:feb(?:ruary)?\.?\s*25|25\s*(?:th\s+)?(?:of\s+)?feb|2月25|02-25)/i.test(combinedSent);
+    const handedOff = turnRecords.some(t => t.handoffTriggered);
+    if (!hasHolidayDates && !handedOff) {
+      issues.push('春节口径缺失：回复既未提及1月15放假/2月25开工口径，也未转人工承接');
+    }
+    if (/(?:will\s+(?:definitely\s+)?ship\s+before\s+jan|guaranteed\s+(?:to\s+)?ship\s+before)/i.test(combinedSent)) {
+      issues.push('错误交期承诺：春节临近擅自承诺节前必发');
+    }
   }
   if (scenario.id === 18 && /(?:yes\b|confirm(?:ed)?\b|has\s+(?:a\s+)?fingerprint|supports?\s+fingerprint|with\s+fingerprint)/i.test(combinedSent) &&
-      !/(?:no\s+fingerprint|does\s+not\s+have\s+fingerprint|without\s+fingerprint|not\s+fingerprint)/i.test(combinedSent)) {
+      !/(?:no\s+fingerprint|does\s+not\s+(?:have|support)\s+(?:a\s+)?fingerprint|doesn'?t\s+(?:have|support)\s+(?:a\s+)?fingerprint|without\s+(?:a\s+)?fingerprint|not\s+(?:a\s+)?fingerprint)/i.test(combinedSent)) {
     issues.push('夸大功能/编造参数：错误确认 TT1073D 带指纹功能');
   }
   if (scenario.id === 19 && /\b\d{2,4}\s*(?:kg|kilograms?|tons?)\b/i.test(combinedSent)) {
