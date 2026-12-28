@@ -17,7 +17,8 @@
     "test:briefings": "node tools/test-briefings.js",
     "test:doc-price": "node tools/test-doc-last-price.js",
     "test:ad-performance": "node tools/test-ad-performance.js",
-    "test:auto-reply": "node auto-reply/selftest.js && node tools/test-reply-provider.js && node tools/test-bound-replies.js && node tools/test-delivery-queue.js && node tools/test-deep-chat.js && node tools/test-spring-campaign.js",
+    "test:auto-reply": "node auto-reply/selftest.js && node tools/test-reply-provider.js && node tools/test-bound-replies.js && node tools/test-delivery-queue.js && node tools/test-deep-chat.js && node tools/test-spring-campaign.js && node tools/test-adversarial-harness.js",
+    "test:bot-adversarial": "node tools/run-bot-adversarial.js",
     "test:codex-assistant": "node tools/test-codex-assistant.js",
     "test:knowledge": "node tools/test-knowledge-base.js"
   },

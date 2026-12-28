@@ -216,6 +216,7 @@ async function callDeepSeek(messages, opts = {}) {
 
   const attempts = Math.max(1, Number(cfgRef.value?.qualify?.aiRetries) || 3);
   const baseDelay = Math.max(300, Number(cfgRef.value?.qualify?.aiRetryDelayMs) || 1500);
+  const timeoutMs = Math.max(5000, Number(cfgRef.value?.qualify?.aiTimeoutMs) || 90000);
   const proxyUrl = getProxyUrl();
   let lastError = '';
   for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -223,7 +224,7 @@ async function callDeepSeek(messages, opts = {}) {
       const { text } = await chatCompletion(key, {
         messages, json: opts.json,
         temperature: typeof opts.temperature === 'number' ? opts.temperature : 0.45,
-        timeoutMs: 90000,
+        timeoutMs,
         dispatcher: attempt > 1 ? getHttpDispatcher(proxyUrl) : undefined,
       });
       if (text) return { ok: true, text, attempts: attempt };
