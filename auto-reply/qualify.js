@@ -245,10 +245,12 @@ async function callDeepSeek(messages, opts = {}) {
 async function judge(ctx, previousFailure = '') {
   const shop = shopAddress(getSetting);
   const address = verifiedCompanyAddress(getSetting('company.address', ''));
+  const contactPhone = String(getSetting('company.tel', '') || '').trim();
+  const phonePrompt = contactPhone ? '\n\n【我方已核实联系电话】' + contactPhone + '。仅在客户主动索要联系电话、WhatsApp/电话沟通方式或来访联系号码时如实提供该号码；不得主动群发推销，不得编造其他号码。' : '';
   const userPrompt = conversationContext(ctx).join('\n');
   // 破冰打法：优先结合客户最近几条连续消息判场景，避免先发文字后补图时退回 general
   const sceneLines = icebreakerLines(sceneOfText(ctx.recentCustomerText || ctx.customerText), 2);
-  const systemPrompt = SYSTEM_PROMPT + '\n按客户最近的语言回复，葡萄牙语使用 pt，无法判断用英语。收到无说明的图片、视频或文件时，不得虚构内容，只询问客户希望了解的型号或需求。若已有具体要求，结合上下文处理。不得编造报价、电话或网址。' + '\n\n' + companyLocationPrompt(address, shop) + (sceneLines.length ?
+  const systemPrompt = SYSTEM_PROMPT + '\n按客户最近的语言回复，葡萄牙语使用 pt，无法判断用英语。收到无说明的图片、视频或文件时，不得虚构内容，只询问客户希望了解的型号或需求。若已有具体要求，结合上下文处理。不得编造报价、电话或网址。' + '\n\n' + companyLocationPrompt(address, shop) + phonePrompt + (sceneLines.length ?
     '\n\n【破冰打法】（本次只用以下 ' + sceneLines.length + ' 条）\n' + sceneLines.map(x => '- ' + x).join('\n') : '');
   const runOnce = (extraHint) => requestReply([
     { role: 'system', content: extraHint ? systemPrompt + '\n\n【重写要求】' + extraHint : systemPrompt },
@@ -333,6 +335,8 @@ async function judge(ctx, previousFailure = '') {
 async function generateFollowup(ctx) {
   const shop = shopAddress(getSetting);
   const address = verifiedCompanyAddress(getSetting('company.address', ''));
+  const contactPhone = String(getSetting('company.tel', '') || '').trim();
+  const phonePrompt = contactPhone ? '【我方已核实联系电话】' + contactPhone + '（仅在客户索要电话或来访联系时提供，不得编造其他号码）。' : '';
   const angle = ctx.angle === 'closing' ? 'closing' : (ctx.angle === 'offer' ? 'offer' : 'new');
   const lang = String(ctx.language || 'en').slice(0, 12);
   const angleHint = angle === 'closing'
@@ -357,6 +361,7 @@ async function generateFollowup(ctx) {
     '严禁使用“Just checking in”“Following up”“Checking in”等模板套话开头，直接切入具体产品或对客户有帮助的信息。',
     ...CONVERSATION_RULES,
     companyLocationPrompt(address, shop),
+    phonePrompt,
     '优先接续客户实际聊过的内容，并可结合【匹配到的真实产品】或【CRM 知识库参考】带出一个具体干货（例如对应款式卖点、材质表面、装箱参考、或展厅视频/样品确认方式）；缺少具体话题时，简短回访即可。',
     '业务事实只可引用客户档案、CRM 产品与知识库参考、或最近对话中明确证实且适用于该客户的信息。破冰打法只供语气参考，不能当成业务事实。资料缺失时，不声称有新品、市场需求、混装、试单政策、价格、库存、交期或认证。',
     '先回答客户最新提出的问题。已在对话或 CRM 中明确的信息不得再次询问或要求重发。',

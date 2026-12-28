@@ -647,7 +647,11 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
   } else {
     // 调 AI 判定
     const context = buildJudgeContext(item, chat, hitSensitive, q);
-    allowedContext = logic.extractAllowedContext ? logic.extractAllowedContext(context.businessContext) : null;
+    allowedContext = logic.extractAllowedContext ? logic.extractAllowedContext(context.businessContext) : { allowedUrls: [], allowedPrices: [] };
+    try {
+      const telRow = crm.prepare("SELECT value FROM settings WHERE key='company.tel'").get();
+      if (telRow && String(telRow.value || '').trim()) allowedContext.allowedPhones = [String(telRow.value).trim()];
+    } catch (e) {}
     // 沿用同一消息最多三轮判定的上限；只用本会话、本条消息的失败记录提示重试。
     const priorErrors = state.prepare(`SELECT reason FROM sent_log WHERE msg_db_id=? AND chat_key=?
       AND action='error' AND reason LIKE '资格判定失败：%' ORDER BY id DESC LIMIT 2`).all(msgId, chatKey);
@@ -1297,7 +1301,11 @@ async function processFollowup(q, fcfg) {
     gen = { ok: true, text: logic.facebookInvitation(q.language) };
   } else {
     const ctx = buildJudgeContext({ account_id: accountId, chat_jid: jid, text: lastCustomer.text }, chat, [], q);
-    allowedContext = logic.extractAllowedContext ? logic.extractAllowedContext(ctx.businessContext) : null;
+    allowedContext = logic.extractAllowedContext ? logic.extractAllowedContext(ctx.businessContext) : { allowedUrls: [], allowedPrices: [] };
+    try {
+      const telRow = crm.prepare("SELECT value FROM settings WHERE key='company.tel'").get();
+      if (telRow && String(telRow.value || '').trim()) allowedContext.allowedPhones = [String(telRow.value).trim()];
+    } catch (e) {}
     if (logic.PAYMENT_SECURITY_RE.test(ctx.transcript || '')) {
       recordLog({ msgDbId: lastCustomer.id, chatKey, chatName: chat.name, action: 'hold', reason: '对话涉及付款安全或收款信息，需人工核实' });
       log('WARN', '跟进跳过 ' + (chat.name || jid) + '：对话涉及付款安全，转人工');

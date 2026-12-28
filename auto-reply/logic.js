@@ -418,6 +418,15 @@ function extractAllowedContext(businessContext) {
   return { allowedUrls, allowedPrices: [...new Set(allowedPrices)] };
 }
 
+function normalizePhoneDigits(p) {
+  return String(p || '').replace(/\D/g, '');
+}
+
+function isAllowedPhone(digits, allowedPhoneDigits) {
+  if (!digits || !allowedPhoneDigits.length) return false;
+  return allowedPhoneDigits.some(a => a === digits || (a.length > 8 && digits.length >= 10 && a.endsWith(digits)) || (digits.length > 8 && a.length >= 10 && digits.endsWith(a)));
+}
+
 function unsafeDraft(text, opts) {
   const s = String(text || '').normalize('NFKC');
   const allowedUrlSet = new Set(((opts && opts.allowedUrls) || []).map(normalizeUrlToken).filter(Boolean));
@@ -425,12 +434,14 @@ function unsafeDraft(text, opts) {
   for (const u of urls) {
     if (!allowedUrlSet.has(normalizeUrlToken(u))) return '含外部链接';
   }
+  const allowedPhoneDigits = ((opts && opts.allowedPhones) || []).map(normalizePhoneDigits).filter(d => d.length >= 8);
   const phones = s.match(PHONE_TOKEN_RE) || [];
   for (const p of phones) {
     const digits = p.replace(/\D/g, '');
     if (digits.length < 8) continue;
     // 纯 8 位无分隔符的数字通常是 HS 编码（如 83014000）或型号，不误判为手机号
     if (digits.length === 8 && !/[+()\s.-]/.test(p)) continue;
+    if (isAllowedPhone(digits, allowedPhoneDigits)) continue;
     return '含疑似联系电话';
   }
   const allowedPriceSet = new Set(((opts && opts.allowedPrices) || []).map(Number).filter(n => Number.isFinite(n) && n > 0));

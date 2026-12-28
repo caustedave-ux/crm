@@ -640,6 +640,8 @@ t('unsafeDraft 放行知识库已核实目录链接、CRM 参考价与 8 位 HS 
   assert.strictEqual(L.unsafeDraft('Visit https://evil.com/phish', allowed), '含外部链接');
   assert.strictEqual(L.unsafeDraft('Reference price is USD 9.99', allowed), '含疑似价格');
   assert.strictEqual(L.unsafeDraft('Call me at +86 13800138000', allowed), '含疑似联系电话');
+  assert.strictEqual(L.unsafeDraft('You can reach Dave at +86 13868965673', { ...allowed, allowedPhones: ['+86 13868965673'] }), '');
+  assert.strictEqual(L.unsafeDraft('Call +86 13900001111', { ...allowed, allowedPhones: ['+86 13868965673'] }), '含疑似联系电话');
   assert.strictEqual(L.unsafeDraft('HS code 83014000 for 500 pcs'), '');
 });
 
