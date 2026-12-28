@@ -1067,6 +1067,36 @@ function registerRoutes(app, router) {
     ok(ctx, pin ? '已置顶，稍后处理' : '已取消置顶', target);
   });
 
+  // 单会话机器人开关：默认开启；已置顶或已绑定客户的会话不允许开启。
+  router.post('/whatsapp/chat/:id/bot-toggle', (ctx) => {
+    const wantsJson = String(ctx.req.headers['x-requested-with'] || '').toLowerCase() === 'xmlhttprequest'
+      || String(ctx.req.headers.accept || '').includes('application/json');
+    const chat = visibleChat(ctx.params.id, ctx.user.id);
+    if (!chat) {
+      if (wantsJson) return ctx.res.json(404, { ok: false, error: '会话不存在或无权操作' });
+      return fail(ctx, '会话不存在或无权操作', '/whatsapp/session');
+    }
+    const back = String(ctx.body.back || '').trim();
+    const target = back.indexOf('/whatsapp/session') === 0 ? back : '/whatsapp/session?chat=' + chat.id;
+    const enable = String(ctx.body.enabled || '') === '1';
+    const { isCustomerBound, isPinnedChat } = require('./waCustomerBinding');
+    if (enable && (isPinnedChat(dbx.db, chat) || isCustomerBound(dbx.db, chat))) {
+      const msg = '已置顶或已绑定客户的会话不允许开启机器人，请人工回复';
+      if (wantsJson) return ctx.res.json(400, { ok: false, error: msg });
+      return fail(ctx, msg, target);
+    }
+    const t = nowStr();
+    run('UPDATE wa_chats SET bot_enabled=?, updated_at=? WHERE id=?', enable ? 1 : 0, t, chat.id);
+    const { contactPhone } = require('./waBlocklist');
+    const phone = contactPhone(chat.jid, chat.phone);
+    if (phone && !Number(chat.is_group)) {
+      run("UPDATE wa_chats SET bot_enabled=?, updated_at=? WHERE account_id=? AND COALESCE(is_group,0)=0 AND (phone=? OR phone='+'||? OR jid=?||'@s.whatsapp.net')",
+        enable ? 1 : 0, t, chat.account_id, phone, phone, phone);
+    }
+    if (wantsJson) return ctx.res.json(200, { ok: true, id: chat.id, bot_enabled: enable ? 1 : 0 });
+    ok(ctx, enable ? '已开启该会话的机器人自动回复' : '已关闭该会话的机器人自动回复', target);
+  });
+
   // 会话备注：记录客户偏好、付款约定、待确认事项等，不覆盖客户档案或跟进记录。
   router.post('/whatsapp/chat/:id/remark', (ctx) => {
     const chat = visibleChat(ctx.params.id, ctx.user.id);

@@ -15,7 +15,7 @@ const { normalizePhone, importMessages } = require('./waImport');
 const aiProvider = require('./aiProvider');
 const { LOCATION_ERROR, shopAddress, verifiedCompanyAddress, companyLocationPrompt, renderCompanyLocation } = require('./waCompanyLocation');
 const { BLOCKED_ERROR, contactJid, contactPhone } = require('./waBlocklist');
-const { isCustomerBound, isPinnedChat, BOUND_REASON, PINNED_REASON } = require('./waCustomerBinding');
+const { isCustomerBound, isPinnedChat, isBotDisabled, BOUND_REASON, PINNED_REASON, BOT_OFF_REASON } = require('./waCustomerBinding');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 // 允许用环境变量指向别处：跑测试/演练时不要动真实登录态
@@ -2307,6 +2307,7 @@ function skipAutoReplyReason(accountId, jid) {
   if (!chat) return BOUND_REASON;
   if (isCustomerBound(db, chat)) return BOUND_REASON;
   if (isPinnedChat(db, chat)) return PINNED_REASON;
+  if (isBotDisabled(db, chat)) return BOT_OFF_REASON;
   return '';
 }
 

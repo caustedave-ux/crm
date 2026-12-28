@@ -3,7 +3,8 @@
 const { esc, guessCountry, todayStr, addDays } = require('../util');
 const { page } = require('./layout');
 const { card, pageHead, badge } = require('./ui');
-const { all, get, getSetting, run, DOC_TYPE_MAP } = require('../db');
+const { all, get, getSetting, run, db, DOC_TYPE_MAP } = require('../db');
+const { isCustomerBound, isPinnedChat, isBotDisabled } = require('../waCustomerBinding');
 const wa = require('../wa');
 const waCompose = require('../waCompose');
 const { contactJid, blockedChatSql } = require('../waBlocklist');
@@ -983,6 +984,20 @@ function sessionPage(ctx) {
               <i class="bi bi-pin-angle${pinnedActive ? '-fill' : ''} me-1"></i>${pinnedActive ? '已置顶' : '置顶'}
             </button>
           </form>
+          ${(() => {
+            const botLocked = isPinnedChat(db, active) || isCustomerBound(db, active);
+            const botOn = !botLocked && !isBotDisabled(db, active);
+            if (botLocked) {
+              return '<button type="button" class="btn btn-sm btn-outline-secondary" disabled title="已置顶或已绑定客户的会话不允许开启机器人，请人工回复"><i class="bi bi-robot me-1"></i>机器人：关（人工）</button>';
+            }
+            return `<form method="post" action="/whatsapp/chat/${Number(active.id)}/bot-toggle" class="d-inline-flex">
+              <input type="hidden" name="enabled" value="${botOn ? '0' : '1'}">
+              <input type="hidden" name="back" value="${esc(backUrl)}">
+              <button type="submit" class="btn btn-sm ${botOn ? 'btn-outline-success' : 'btn-outline-secondary'}" title="${botOn ? '当前开启：点击关闭此会话机器人自动回复' : '当前关闭：点击开启此会话机器人自动回复'}">
+                <i class="bi bi-robot me-1"></i>机器人：${botOn ? '开' : '关'}
+              </button>
+            </form>`;
+          })()}
           ${active.customer_name ? `<a href="/customers/${active.customer_id}" class="badge text-bg-success text-decoration-none"><i class="bi bi-buildings me-1"></i>${esc(active.customer_name)}</a>` : '<span class="badge text-bg-warning">未绑定客户</span>'}
           ${canBlockActive ? `<form method="post" action="/whatsapp/chat/${Number(active.id)}/blocklist"
             ${blockedActive ? '' : 'onsubmit="return confirm(\'加入黑名单后，WhatsApp 将屏蔽此联系人的消息和来电。已有聊天记录会保留。确定拉黑？\')"'}>

@@ -752,4 +752,20 @@ t('后端兜底与春节活动发送前均拦截置顶与同号关联置顶会�
   assert(waSrc.includes('unread=MAX(COALESCE(unread,0), 1)'));
 });
 
+t('单会话机器人开关默认开启，关闭后同号关联拦截，且置顶/已绑定客户禁止开启', () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const { isBotDisabled } = require('../src/waCustomerBinding');
+  const mem = new DatabaseSync(':memory:');
+  mem.exec("CREATE TABLE wa_chats(id INTEGER PRIMARY KEY,account_id,jid,phone,customer_id,is_group DEFAULT 0,pinned_at,wa_pinned_at,bot_enabled DEFAULT 1)");
+  mem.prepare("INSERT INTO wa_chats VALUES(1,1,'8613800138000@s.whatsapp.net','8613800138000',NULL,0,'','',1)").run();
+  mem.prepare("INSERT INTO wa_chats VALUES(2,1,'8613900139000@s.whatsapp.net','8613900139000',NULL,0,'','',0)").run();
+  mem.prepare("INSERT INTO wa_chats VALUES(3,1,'77777@lid','+86 139-0013-9000',NULL,0,'','',1)").run();
+  assert.strictEqual(isBotDisabled(mem, mem.prepare('SELECT * FROM wa_chats WHERE id=1').get()), false);
+  assert.strictEqual(isBotDisabled(mem, mem.prepare('SELECT * FROM wa_chats WHERE id=2').get()), true);
+  assert.strictEqual(isBotDisabled(mem, mem.prepare('SELECT * FROM wa_chats WHERE id=3').get()), true);
+  mem.close();
+  assert(routes.includes('/whatsapp/chat/:id/bot-toggle') && routes.includes('已置顶或已绑定客户的会话不允许开启机器人'));
+  assert(waPage.includes('/bot-toggle') && waPage.includes('机器人：关（人工）'));
+});
+
 if (!process.exitCode) console.log('\n全部 ' + pass + ' 项通过 ✓');

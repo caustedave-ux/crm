@@ -1,7 +1,7 @@
 'use strict';
 const {nowStr}=require('./util');
 const {blockedChatSql,contactPhone}=require('./waBlocklist');
-const {isCustomerBound,isPinnedChat}=require('./waCustomerBinding');
+const {isCustomerBound,isPinnedChat,isBotDisabled}=require('./waCustomerBinding');
 
 const KEY='spring-festival-2027';
 const DAILY=50;
@@ -179,6 +179,7 @@ async function tick(db,crm,{userId,cfg,sendText,log,now=Date.now()}){
   else if(blocked)exclusion='黑名单';
   else if(isCustomerBound(crm,chat))exclusion='已绑定客户';
   else if(isPinnedChat(crm,chat))exclusion='置顶会话';
+  else if(isBotDisabled(crm,chat))exclusion='会话已关闭机器人';
   if(exclusion){db.prepare("UPDATE spring_campaign_jobs SET stage=?,last_error=? WHERE campaign_key=? AND chat_key=?").run(exclusion==='置顶会话'?'excluded_pinned':'excluded',exclusion,KEY,j.chat_key);record(db,j,'skip','春节通知活动排除：'+exclusion);return {sent:false,excluded:exclusion};}
   const total=Number(db.prepare("SELECT COUNT(*) n FROM sent_log WHERE action='sent' AND substr(at,1,10)=?").get(today).n);
   const unique=Number(db.prepare("SELECT COUNT(DISTINCT chat_key) n FROM sent_log WHERE action='sent' AND substr(at,1,10)=?").get(today).n);

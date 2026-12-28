@@ -12,7 +12,7 @@ const logic = require('./logic');
 const contextHelper = require('./context');
 const { LOCATION_ERROR } = require('../src/waCompanyLocation');
 const { BLOCKED_ERROR, blockedChatSql } = require('../src/waBlocklist');
-const { isCustomerBound, BOUND_REASON } = require('../src/waCustomerBinding');
+const { isCustomerBound, isBotDisabled, BOUND_REASON, BOT_OFF_REASON } = require('../src/waCustomerBinding');
 const deepChat = require('../src/deepChat');
 
 const DIR = __dirname;
@@ -566,6 +566,10 @@ async function processChat(item) {
     recordLog({ msgDbId: msgId, chatKey, chatName: chat.name, action: 'skip', reason: BOUND_REASON });
     return true;
   }
+  if (typeof isBotDisabled === 'function' && isBotDisabled(crm, chat)) {
+    recordLog({ msgDbId: msgId, chatKey, chatName: chat.name, action: 'skip', reason: BOT_OFF_REASON });
+    return true;
+  }
   // 客户发来新消息 → 新一轮静默重新计；明确说不感兴趣 → 14 天内不再跟进
   resetFollowupEpisode(chatKey);
   if (logic.isRefusal(item.text || '')) setNotInterested(chatKey, 14);
@@ -721,8 +725,8 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
       AND action='error' AND reason LIKE '资格判定失败：%' ORDER BY id DESC LIMIT 2`).all(msgId, chatKey);
     const judge = await require('./qualify').judge(context, priorErrors[0]?.reason);
     const latest = getChat(chat.account_id, chat.jid);
-    if (!latest || isCustomerBound(crm, latest)) {
-      recordLog({ msgDbId: msgId, chatKey, chatName: name, action: 'skip', reason: latest ? BOUND_REASON : '会话不存在' });
+    if (!latest || isCustomerBound(crm, latest) || (typeof isBotDisabled === 'function' && isBotDisabled(crm, latest))) {
+      recordLog({ msgDbId: msgId, chatKey, chatName: name, action: 'skip', reason: !latest ? '会话不存在' : (isCustomerBound(crm, latest) ? BOUND_REASON : BOT_OFF_REASON) });
       return true;
     }
     if (judge.locationBlocked) {
@@ -1031,6 +1035,10 @@ async function deliver(chat, chatKey, msgId, sends, summary, tag, opts) {
   const freshChat = getChat(chat.account_id, chat.jid);
   if (!freshChat || isBlockedChat(freshChat)) return { sent: false, skipped: true };
   if (isCustomerBound(crm, freshChat)) return skipBound();
+  if (typeof isBotDisabled === 'function' && isBotDisabled(crm, freshChat)) {
+    recordLog({ msgDbId: msgId, chatKey, chatName: chat.name, action: 'skip', reason: BOT_OFF_REASON });
+    return { sent: false, skipped: true };
+  }
   if (logic.isPinned(freshChat) || isRelatedPinned(freshChat)) {
     recordLog({ msgDbId: msgId, chatKey, chatName: chat.name, action: 'skip', reason: '发送前被置顶，放弃' });
     log('INFO', (chat.name || chat.jid) + ' 发送前被置顶，放弃');
@@ -1075,6 +1083,11 @@ async function deliver(chat, chatKey, msgId, sends, summary, tag, opts) {
         lastErr = BOUND_REASON;
         break;
       }
+      if (typeof isBotDisabled === 'function' && isBotDisabled(crm, recheck)) {
+        if (!sentCount) return { sent: false, skipped: true };
+        lastErr = BOT_OFF_REASON;
+        break;
+      }
       if (logic.isPinned(recheck) || isRelatedPinned(recheck)) {
         recordLog({ msgDbId: msgId, chatKey, chatName: chat.name, action: 'skip', reason: '素材包发送中被置顶，剩余 ' + (sends.length - i) + ' 条放弃' });
         log('INFO', (chat.name || chat.jid) + ' 素材包发送中被置顶，剩余放弃');
@@ -1095,7 +1108,7 @@ async function deliver(chat, chatKey, msgId, sends, summary, tag, opts) {
     if (!ok && /发送太快|rate.?limit/i.test(String((r.body && r.body.error) || ''))) {
       await sleep(1500);
       const retryChat = getChat(chat.account_id, chat.jid);
-      if (!retryChat || isBlockedChat(retryChat) || logic.isPinned(retryChat) || isRelatedPinned(retryChat)) {
+      if (!retryChat || isBlockedChat(retryChat) || logic.isPinned(retryChat) || isRelatedPinned(retryChat) || (typeof isBotDisabled === 'function' && isBotDisabled(crm, retryChat))) {
         if (!sentCount) return { sent: false, skipped: true };
         break;
       }
@@ -1325,7 +1338,7 @@ async function processFollowup(q, fcfg) {
   const jid = parts.slice(1).join(':');
   if (!accountId || !jid) return;
   const chat = getChat(accountId, jid);
-  if (!chat || isBlockedChat(chat) || isCustomerBound(crm, chat)) {
+  if (!chat || isBlockedChat(chat) || isCustomerBound(crm, chat) || (typeof isBotDisabled === 'function' && isBotDisabled(crm, chat))) {
     clearManual();
     return;
   }
@@ -1557,6 +1570,7 @@ async function remindReviews() {
   for (const job of queue.reviews()) {
     const chat=getChat(job.account_id,job.chat_jid);
     if (!chat || !ownsChat(chat) || Number(chat.is_group) || isBlockedChat(chat) || isCustomerBound(crm,chat)
+        || (typeof isBotDisabled === 'function' && isBotDisabled(crm,chat))
         || logic.isPinned(chat) || isRelatedPinned(chat) || afterCustomer(chat,job.last_customer_id)) {
       queue.done(job);
       continue;

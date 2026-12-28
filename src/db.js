@@ -777,6 +777,7 @@ function migrate() {
   ensureColumn('wa_chats', 'ad_data', "TEXT DEFAULT ''");
   ensureColumn('wa_chats', 'ad_first_seen_at', "TEXT");
   ensureColumn('wa_chats', 'ad_last_seen_at', "TEXT");
+  ensureColumn('wa_chats', 'bot_enabled', "INTEGER DEFAULT 1");
   ensureColumn('wa_messages', 'ad_source_id', "TEXT DEFAULT ''");
   ensureColumn('wa_messages', 'ad_source_type', "TEXT DEFAULT ''");
   ensureColumn('wa_messages', 'ad_source_url', "TEXT DEFAULT ''");
