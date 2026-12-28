@@ -7,7 +7,11 @@ uploads/
 WhatsApp聊天记录/
 *.sqlite
 *.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
 *.db
+*.db-wal
+*.db-shm
 
 # ===== V2 小程序私密配置（真实环境ID + 真实数据，绝不公开）=====
 crm-miniprogram-v2/tools/cloud-import/
