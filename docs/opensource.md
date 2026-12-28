@@ -1,5 +1,9 @@
 # 开源选型记录
 
+## 2026-12-28 · CRM 自动回复机器人对抗训练测试模式（增量跑批与超时保护）
+
+需求：为 CRM 自动回复机器人（DeepSeek）增加零发送副作用的测试/演练模式，复用生产完整提示词与规则管线（目录拦截、语言规则、置顶跳过、人工介入、转人工、unsafeDraft）跑通对抗测试集，并支持单次调用 60 秒超时、单场景 3 分钟总超时跳过与逐场景增量落盘。候选对比：[promptfoo](https://github.com/promptfoo/promptfoo)（MIT，约 28.9k 星，TypeScript/Node.js，支持声明式多轮评估与红队测试）与 [DeepEval](https://github.com/confident-ai/deepeval)（Apache-2.0，约 15k 星，Python）。两者均为通用外部评估框架，直接套用难以无失真驱动本项目 `auto-reply/worker.js` + `node:sqlite` + `deliver/unsafeDraft/prepareMaterial` 完整状态机，且会引入重依赖。选中方案：零新增依赖，沿用仓库现有 Node.js + `node:sqlite` 内存库，在 `auto-reply/worker.js` 导出 `createTestHarness` 注入记录型传输层（拦截 `/whatsapp/send` 与通知接口），在 `auto-reply/qualify.js` 增加可配置的 `aiTimeoutMs`（默认保持 90000ms 兼容生产），配套 `tools/adversarial-scenarios-v1.json`、`tools/run-bot-adversarial.js` 与离线安全单测 `tools/test-adversarial-harness.js`。
+
 ## 按近期 WhatsApp 对话校正常见译文
 
 复查近 30 天当前账号的聊天文本，只从重复出现的通用短句提取校正规则，不保存客户身份信息。继续使用 [ELD](https://github.com/nitotm/efficient-language-detector-js) 2.1.1（Apache-2.0，133 星，2026-11-05 更新，2 个开放议题）与现有免费 Google、离线 CTranslate2 翻译链。用不换行空格和全角标点归一化后，仅匹配完整短句或受约束业务模板，明确支持“产品咨询、货代、最低价格、生产周期”，以及法语/葡萄牙语问候、法语价格和阿拉伯语摩洛哥方言。未经完整匹配的句子继续走原翻译服务。

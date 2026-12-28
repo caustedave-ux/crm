@@ -31,6 +31,8 @@ let crm = null;
 let running = true;
 let inTick = false;
 let cookieUserId = 0; // session 解析出的 user_id
+let testTransport = null; // 仅测试/演练模式注入：拦截所有真实 HTTP/WhatsApp 发送与日志写盘
+let customMaterialsDir = '';
 
 function pidAlive(pid) {
   const n = Number(pid) || 0;
@@ -79,6 +81,10 @@ function todayStr() { return nowStr().slice(0, 10); }
 
 let logWriteCount = 0;
 function log(level, msg) {
+  if (testTransport && typeof testTransport.log === 'function') {
+    testTransport.log(level, msg);
+    return;
+  }
   const line = '[' + nowStr() + '] [' + level + '] ' + msg;
   console.log(line);
   try {
@@ -93,7 +99,7 @@ function log(level, msg) {
   } catch (e) { /* 日志写失败不影响主流程 */ }
 }
 
-function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function sleep(ms) { return testTransport ? Promise.resolve() : new Promise(r => setTimeout(r, ms)); }
 
 /* ---------------- 本地状态库 ---------------- */
 function initState() {
@@ -247,6 +253,10 @@ function cookieHeader() {
 }
 
 async function apiGet(urlPath) {
+  if (testTransport) {
+    if (typeof testTransport.apiGet === 'function') return testTransport.apiGet(urlPath);
+    throw new Error('测试模式禁止真实 HTTP GET：' + urlPath);
+  }
   const resp = await fetch(cfg.crmBaseUrl + urlPath, {
     method: 'GET',
     headers: { Cookie: cookieHeader(), Accept: 'application/json' },
@@ -258,6 +268,10 @@ async function apiGet(urlPath) {
 }
 
 async function apiPostForm(urlPath, form) {
+  if (testTransport) {
+    if (typeof testTransport.apiPostForm === 'function') return testTransport.apiPostForm(urlPath, form);
+    throw new Error('测试模式禁止真实 HTTP POST：' + urlPath);
+  }
   const resp = await fetch(cfg.crmBaseUrl + urlPath, {
     method: 'POST',
     headers: {
@@ -276,11 +290,19 @@ async function apiPostForm(urlPath, form) {
 
 /** 发送文本（v1 原有通道，抽出来复用） */
 async function sendText(chatId, text) {
+  if (testTransport) {
+    if (typeof testTransport.sendText === 'function') return testTransport.sendText(chatId, text);
+    throw new Error('测试模式禁止真实 WhatsApp 文本发送');
+  }
   return apiPostForm('/whatsapp/send', { chat_id: chatId, text, auto_reply: '1' });
 }
 
 /** 用 multipart 发送一个文件（画册/报价/现货图），caption 作为附言 */
 async function sendFile(chatId, absPath, caption) {
+  if (testTransport) {
+    if (typeof testTransport.sendFile === 'function') return testTransport.sendFile(chatId, absPath, caption);
+    throw new Error('测试模式禁止真实 WhatsApp 文件发送');
+  }
   const fd = new FormData();
   fd.append('chat_id', String(chatId));
   fd.append('auto_reply', '1');
@@ -1056,6 +1078,7 @@ function ownsChat(chat) {
 
 /* ---------------- 素材准备（v2） ---------------- */
 function materialsDir() {
+  if (customMaterialsDir) return customMaterialsDir;
   return path.join(DIR, (cfg.qualify && cfg.qualify.materialsDir) || 'materials');
 }
 
@@ -1083,6 +1106,10 @@ function findStockImages(queryText) {
   const resolveImg = (img) => {
     const s = String(img || '').trim();
     if (!s) return '';
+    if (testTransport && testTransport.assetRoot) {
+      const fromRoot = path.resolve(testTransport.assetRoot, s.replace(/^\//, ''));
+      if (fs.existsSync(fromRoot)) return fromRoot;
+    }
     const abs = path.resolve(DIR, '..', s.replace(/^\//, ''));
     return fs.existsSync(abs) ? abs : '';
   };
@@ -1565,5 +1592,95 @@ function shutdown() {
   setTimeout(() => process.exit(0), 300);
 }
 
-process.on('exit', releaseWorkerPid);
-main().catch(e => { releaseWorkerPid(); log('FATAL', (e && e.stack) || String(e)); process.exit(1); });
+/**
+ * 测试/演练模式入口（零真实 WhatsApp 发送、零写生产库、零写生产日志）。
+ * 直接复用本模块完整的生产规则管线（processChat / processQualified / processFollowup / deliver / prepareMaterial）。
+ */
+function createTestHarness(opts) {
+  const o = opts || {};
+  if (!o.crm) throw new Error('createTestHarness 需要注入隔离的 crm 数据库实例');
+  if (!o.transport || typeof o.transport !== 'object') {
+    throw new Error('createTestHarness 需要注入 transport，确保禁止真实 WhatsApp 发送');
+  }
+  crm = o.crm;
+  cfg = o.cfg || loadConfig();
+  cookieUserId = Number(o.cookieUserId) || 0;
+  hasWaPinnedCol = null;
+  customMaterialsDir = o.materialsDir || '';
+  testTransport = o.transport;
+  state = o.state || new DatabaseSync(':memory:');
+  state.exec(`
+    PRAGMA busy_timeout=4000;
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE IF NOT EXISTS sent_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      msg_db_id INTEGER,
+      chat_key TEXT,
+      chat_name TEXT,
+      action TEXT,
+      reason TEXT,
+      draft TEXT,
+      message_count INTEGER DEFAULT 0,
+      file_count INTEGER DEFAULT 0,
+      at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_sent_log_chat ON sent_log(chat_key, at);
+    CREATE INDEX IF NOT EXISTS idx_sent_log_at ON sent_log(at);
+    CREATE TABLE IF NOT EXISTS qualification (
+      chat_key TEXT PRIMARY KEY,
+      status TEXT NOT NULL DEFAULT 'pending',
+      precision TEXT DEFAULT '',
+      purpose TEXT DEFAULT '',
+      language TEXT DEFAULT '',
+      evidence TEXT DEFAULT '',
+      ask_rounds INTEGER DEFAULT 0,
+      confidence REAL DEFAULT 0,
+      signals TEXT DEFAULT '{}',
+      risk_flags TEXT DEFAULT '[]',
+      prompt_version TEXT DEFAULT '',
+      updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS followup (
+      chat_key TEXT PRIMARY KEY,
+      followups_sent INTEGER DEFAULT 0,
+      last_followup_at TEXT DEFAULT '',
+      last_followup_text TEXT DEFAULT '',
+      closing_sent INTEGER DEFAULT 0,
+      not_interested_until TEXT DEFAULT '',
+      next_followup_at TEXT DEFAULT '',
+      manual_requested INTEGER DEFAULT 0,
+      target_msg_id INTEGER DEFAULT 0,
+      updated_at TEXT
+    );
+  `);
+  queue = openQueue(state);
+  require('./qualify').init(cfg, crm, log);
+  return {
+    processChat,
+    processQualified,
+    processFollowup,
+    runJob,
+    deliver,
+    buildJudgeContext,
+    prepareMaterial,
+    getQualification,
+    saveQualification,
+    getFollowup,
+    saveFollowup,
+    humanTookOver,
+    isRelatedPinned,
+    afterCustomer,
+    metaGet,
+    metaSet,
+    state,
+    queue,
+    cfg,
+  };
+}
+
+if (require.main === module) {
+  process.on('exit', releaseWorkerPid);
+  main().catch(e => { releaseWorkerPid(); log('FATAL', (e && e.stack) || String(e)); process.exit(1); });
+}
+
+module.exports = { createTestHarness };
