@@ -646,6 +646,13 @@ t('unsafeDraft 放行知识库已核实目录链接、CRM 参考价与 8 位 HS 
   assert.strictEqual(L.unsafeDraft('You can reach Dave at +86 13868965673', { ...allowed, allowedPhones: ['+86 13868965673'] }), '');
   assert.strictEqual(L.unsafeDraft('Call +86 13900001111', { ...allowed, allowedPhones: ['+86 13868965673'] }), '含疑似联系电话');
   assert.strictEqual(L.unsafeDraft('HS code 83014000 for 500 pcs'), '');
+  // 严禁机器人发送中文，语言不明或中文默认回英文
+  assert.strictEqual(L.unsafeDraft('我们义乌店面的地址是 F2-13453'), '含中文字符，禁止自动回复发中文');
+  assert.strictEqual(L.normalizeReplyLanguage('zh'), 'en');
+  assert.strictEqual(L.normalizeReplyLanguage('zh-CN'), 'en');
+  assert.strictEqual(L.normalizeReplyLanguage(''), 'en');
+  assert.strictEqual(L.normalizeReplyLanguage('fr'), 'fr');
+  assert.match(L.facebookInvitation('zh'), /^Feel free to follow our Facebook page/);
 });
 
 t('runtime 配置分离：config.json 不存明文 sessionCookie，且可合并读取 .runtime.json', () => {

@@ -6,7 +6,6 @@ const regionNames = new Intl.DisplayNames(['zh-CN'], { type: 'region' });
 const FACEBOOK_URL = 'https://www.facebook.com/caustechina/';
 const FACEBOOK_INVITATIONS = {
   en: 'Feel free to follow our Facebook page for new door hardware designs.',
-  zh: '欢迎关注我们的 Facebook 主页，看看最新的门锁五金款式。',
   pt: 'Siga nossa página no Facebook para conhecer as novidades em ferragens para portas.',
   fr: 'Suivez notre page Facebook pour découvrir nos nouveautés en quincaillerie de porte.',
   ar: 'يمكنك متابعة صفحتنا على فيسبوك للاطلاع على أحدث تصاميم مستلزمات الأبواب.',
@@ -15,8 +14,18 @@ const FACEBOOK_INVITATIONS = {
   sw: 'Unaweza kufuata ukurasa wetu wa Facebook kuona miundo mipya ya vifaa vya milango.',
 };
 
+function hasChinese(text) {
+  return /\p{Script=Han}/u.test(String(text || ''));
+}
+
+function normalizeReplyLanguage(language) {
+  const key = String(language || '').trim().toLowerCase();
+  if (!key || /^zh\b/.test(key) || /chinese|中文/.test(key)) return 'en';
+  return key.slice(0, 12);
+}
+
 function facebookInvitation(language) {
-  const key = String(language || '').toLowerCase().split(/[-_]/)[0];
+  const key = normalizeReplyLanguage(language).split(/[-_]/)[0];
   return (FACEBOOK_INVITATIONS[key] || FACEBOOK_INVITATIONS.en) + '\n' + FACEBOOK_URL;
 }
 
@@ -429,6 +438,7 @@ function isAllowedPhone(digits, allowedPhoneDigits) {
 
 function unsafeDraft(text, opts) {
   const s = String(text || '').normalize('NFKC');
+  if (hasChinese(s)) return '含中文字符，禁止自动回复发中文';
   const allowedUrlSet = new Set(((opts && opts.allowedUrls) || []).map(normalizeUrlToken).filter(Boolean));
   const urls = s.match(URL_TOKEN_RE) || [];
   for (const u of urls) {
@@ -453,7 +463,7 @@ function unsafeDraft(text, opts) {
 }
 function stockCap(n) { return Math.min(5, Math.max(1, Math.floor(Number(n) || 5))); }
 module.exports = {
-  isWelcome, unsafeDraft, extractAllowedContext, stockCap,
+  isWelcome, unsafeDraft, extractAllowedContext, hasChinese, normalizeReplyLanguage, stockCap,
   facebookInvitation, shouldCloseOffTopic,
   phoneNumberRegion, hasBlockedQuestion, trimRepeatedGreeting, PAYMENT_SECURITY_RE,
   isPinned, humanReplied, isSensitive, isCoolingDown, quotaExceeded, chooseDecision,

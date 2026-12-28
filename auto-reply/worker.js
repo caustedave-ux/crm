@@ -811,7 +811,7 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
 }
 
 function materialCaption(purpose, material) {
-  if (material.fallback) return '正式报价我们正在准备，稍后发您。先附上产品资料供参考。';
+  if (material.fallback) return 'We are preparing the formal quotation and will send it to you shortly. Here is our product information for your reference first.';
   return '';
 }
 

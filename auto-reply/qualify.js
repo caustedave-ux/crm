@@ -13,7 +13,7 @@ const cfgRef = { value: null };   // 由 worker 注入 config
 const crmRef = { value: null };   // 由 worker 注入只读连接
 const logRef = { value: () => {} };
 const icebreakersRef = { value: {} }; // 由 icebreakers.md 解析出的场景打法行：{ scene: [行, ...] }
-const { hasBlockedQuestion, trimRepeatedGreeting } = require('./logic');
+const { hasBlockedQuestion, trimRepeatedGreeting, hasChinese, normalizeReplyLanguage } = require('./logic');
 const { chatCompletion } = require('../src/aiProvider');
 const { shopAddress, verifiedCompanyAddress, companyLocationPrompt, renderCompanyLocation } = require('../src/waCompanyLocation');
 
@@ -205,7 +205,7 @@ const SYSTEM_PROMPT = [
   '- 参考话术仅指导表达。知识库与打法中提供的多版情境话术仅供语义和语气启发，必须结合当前对话上下文、客户角色、语气和语言自动挑选最贴合的一版并自然改写，绝不原样照抄或千篇一律；其中标明「硬规则」的业务口径（如 20 pcs/ctn、现货混批 3 天发货、非现货 200 pcs 起订、定制 25 天、OEM 100 箱免额外费、30%/70% 付款等）必须严格遵守。视频案例和客户提到的数字不代表我方报价或政策。不得自行承诺优惠、样品、试单、付款条款、物流服务或售后赔付；相关条件以已核实的 CRM 资料或人工确认为准。',
   '- 回复必须与 evidence/signals/precision 相互一致。客户回答过的产品、数量、城市、角色不能在 evidence 里说成未知；有冲突时按完整对话事实重新判断。',
   '- low：用客户语言礼貌收尾，不纠缠。',
-  '- 必须使用客户自己的语言和接近客户的语气；禁止中文回复非中文客户；不要 Markdown、标题或解释。',
+  '- 【严禁发中文】绝对禁止在 reply 中出现任何中文汉字！即使客户发来中文、或无法识别客户语言，也一律默认用英文（en）回复；客户使用非中文外语（如英语、法语、阿语、葡语、西语、俄语、斯瓦希里语）时使用对应外语回复；不要 Markdown、标题或解释。',
 ].join('\n');
 
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
@@ -250,7 +250,7 @@ async function judge(ctx, previousFailure = '') {
   const userPrompt = conversationContext(ctx).join('\n');
   // 破冰打法：优先结合客户最近几条连续消息判场景，避免先发文字后补图时退回 general
   const sceneLines = icebreakerLines(sceneOfText(ctx.recentCustomerText || ctx.customerText), 2);
-  const systemPrompt = SYSTEM_PROMPT + '\n按客户最近的语言回复，葡萄牙语使用 pt，无法判断用英语。收到无说明的图片、视频或文件时，不得虚构内容，只询问客户希望了解的型号或需求。若已有具体要求，结合上下文处理。不得编造报价、电话或网址。' + '\n\n' + companyLocationPrompt(address, shop) + phonePrompt + (sceneLines.length ?
+  const systemPrompt = SYSTEM_PROMPT + '\n按客户最近的非中文语言回复（葡萄牙语使用 pt）；如果客户发中文或无法判断语言，一律默认用英文（en）回复，严禁输出任何中文汉字。收到无说明的图片、视频或文件时，不得虚构内容，只询问客户希望了解的型号或需求。若已有具体要求，结合上下文处理。不得编造报价、电话或网址。' + '\n\n' + companyLocationPrompt(address, shop) + phonePrompt + (sceneLines.length ?
     '\n\n【破冰打法】（本次只用以下 ' + sceneLines.length + ' 条）\n' + sceneLines.map(x => '- ' + x).join('\n') : '');
   const runOnce = (extraHint) => requestReply([
     { role: 'system', content: extraHint ? systemPrompt + '\n\n【重写要求】' + extraHint : systemPrompt },
@@ -259,7 +259,7 @@ async function judge(ctx, previousFailure = '') {
   let r = await runOnce('');
   if (!r.ok) return { ok: false, error: r.error };
   let verdict = r.value;
-  let language = String(verdict.language || 'en').slice(0, 12);
+  let language = normalizeReplyLanguage(verdict.language);
   let draft = trimRepeatedGreeting(verdict.reply, ctx.hasOutgoing).slice(0, 4000);
   let reply = renderCompanyLocation(draft, address, language, shop);
   if (reply === null) return { ok: true, locationBlocked: true };
@@ -269,15 +269,19 @@ async function judge(ctx, previousFailure = '') {
     customerText: ctx.recentCustomerText || ctx.customerText || '',
     allowShippingQuestion: shippingMentioned,
   });
-  let suppressed = hasBlockedQuestion(reply, ctx.previousQuestions || [], checkOpts(verdict));
-  // 若草稿因一次多问、重复提问、过早问货代、已报数量仍反问数量或询问国家被拦截，自动带纠错提示重写 1 次
+  let suppressed = hasChinese(reply) || hasBlockedQuestion(reply, ctx.previousQuestions || [], checkOpts(verdict));
+  // 若草稿含中文，或因一次多问、重复提问、过早问货代、已报数量仍反问数量或询问国家被拦截，自动带纠错提示重写 1 次
   if (suppressed && verdict.precision !== 'low') {
-    const retry = await runOnce('上一版 reply 未通过检查（原因可能是：包含两个及以上问号、重复已问问题、客户已报数量仍反问数量、未谈运输就问货代仓库、或询问国家）。请严格只留 1 个问号，按「品类→市场定位→采购量→供应商短板」顺序选一个尚未回答的问题重写 reply。');
+    const chineseHit = hasChinese(reply);
+    const hint = chineseHit
+      ? '上一版 reply 含有中文汉字！绝对禁止发中文，即使客户发中文或语言不明也必须全部用英文（或客户使用的非中文外语）重写 reply！'
+      : '上一版 reply 未通过检查（原因可能是：包含两个及以上问号、重复已问问题、客户已报数量仍反问数量、未谈运输就问货代仓库、或询问国家）。请严格只留 1 个问号，按「品类→市场定位→采购量→供应商短板」顺序选一个尚未回答的问题重写 reply，且绝不可含中文。';
+    const retry = await runOnce(hint);
     if (retry.ok) {
-      const retryLang = String(retry.value.language || language).slice(0, 12);
+      const retryLang = normalizeReplyLanguage(retry.value.language || language);
       const retryDraft = trimRepeatedGreeting(retry.value.reply, ctx.hasOutgoing).slice(0, 4000);
       const retryReply = renderCompanyLocation(retryDraft, address, retryLang, shop);
-      if (retryReply !== null && !hasBlockedQuestion(retryReply, ctx.previousQuestions || [], checkOpts(retry.value))) {
+      if (retryReply !== null && !hasChinese(retryReply) && !hasBlockedQuestion(retryReply, ctx.previousQuestions || [], checkOpts(retry.value))) {
         r = retry;
         verdict = retry.value;
         language = retryLang;
@@ -338,7 +342,7 @@ async function generateFollowup(ctx) {
   const contactPhone = String(getSetting('company.tel', '') || '').trim();
   const phonePrompt = contactPhone ? '【我方已核实联系电话】' + contactPhone + '（仅在客户索要电话或来访联系时提供，不得编造其他号码）。' : '';
   const angle = ctx.angle === 'closing' ? 'closing' : (ctx.angle === 'offer' ? 'offer' : 'new');
-  const lang = String(ctx.language || 'en').slice(0, 12);
+  const lang = normalizeReplyLanguage(ctx.language);
   const angleHint = angle === 'closing'
     ? '这是最后一次跟进：用一句话礼貌收尾，告诉客户有需要可以再联系。'
     : angle === 'offer'
@@ -357,7 +361,7 @@ async function generateFollowup(ctx) {
   const systemPrompt = [
     '你是门锁五金外贸业务员，在 WhatsApp 上跟进一位聊过但最近没回音的客户。',
     '只输出一个 JSON 对象，唯一字段 reply 填写给客户的消息，不要代码块、解释、Markdown 或标题。',
-    '用客户的语言（' + lang + '）写，1–3 句短句，像真人在聊天，不卑不亢，不催单。',
+    '用客户的非中文语言（' + lang + '）写，1–3 句短句，像真人在聊天，不卑不亢，不催单。绝对禁止输出任何中文汉字，语言不明一律用英文。',
     '严禁使用“Just checking in”“Following up”“Checking in”等模板套话开头，直接切入具体产品或对客户有帮助的信息。',
     ...CONVERSATION_RULES,
     companyLocationPrompt(address, shop),
@@ -387,11 +391,14 @@ async function generateFollowup(ctx) {
   if (text === null) return { ok: true, locationBlocked: true };
   const fuShipping = /货代|仓库|运费|运输|发货|物流|\b(?:freight|shipping|shipper|forwarder|warehouse|transitaire|entrepôt|flete|almacén)\b|شحن|مستودع/iu.test((ctx.transcript || '') + '\n' + (ctx.customerText || ''));
   const fuCheckOpts = { customerText: ctx.recentCustomerText || ctx.customerText || '', allowShippingQuestion: fuShipping };
-  if (hasBlockedQuestion(text, ctx.previousQuestions || [], fuCheckOpts)) {
-    const retry = await runFollowup('上一版跟进未通过检查（一次多问、重复已问问题、过早问货代或询问国家）。请严格只留 1 个问号，换个自然角度重写。');
+  if (hasChinese(text) || hasBlockedQuestion(text, ctx.previousQuestions || [], fuCheckOpts)) {
+    const hint = hasChinese(text)
+      ? '上一版跟进含有中文汉字！严禁发中文，请完全用英文（或客户使用的非中文外语 ' + lang + '）重写！'
+      : '上一版跟进未通过检查（一次多问、重复已问问题、过早问货代或询问国家）。请严格只留 1 个问号，换个自然角度重写，且绝不可含中文。';
+    const retry = await runFollowup(hint);
     if (retry.ok) {
       const retryText = cleanText(retry.value.reply);
-      if (retryText !== null && !hasBlockedQuestion(retryText, ctx.previousQuestions || [], fuCheckOpts)) {
+      if (retryText !== null && !hasChinese(retryText) && !hasBlockedQuestion(retryText, ctx.previousQuestions || [], fuCheckOpts)) {
         r = retry;
         text = retryText;
       } else {
