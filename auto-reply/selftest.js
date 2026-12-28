@@ -611,10 +611,13 @@ t('公司地址从义乌登记资料填入，拦截误报并保留客户地址',
   assert.equal(renderCompanyLocation('Our address is [[COMPANY_ADDRESS]].', address), 'Our address is ' + address + '.');
   assert.equal(renderCompanyLocation('我方位于[[COMPANY_CITY]]。', address, 'zh'), '我方位于中国浙江省义乌市。');
   assert.equal(renderCompanyLocation('Nous sommes basés à [[COMPANY_CITY]].', address), 'Nous sommes basés à Yiwu, Zhejiang, China.');
+  assert.equal(renderCompanyLocation('Our factory is in [[FACTORY_CITY]].', address, 'en'), 'Our factory is in Wenzhou, Zhejiang, China.');
+  assert.equal(renderCompanyLocation('我们的工厂在[[FACTORY_CITY]]。', address, 'zh'), '我们的工厂在中国浙江省温州市。');
+  assert.equal(renderCompanyLocation('Our Yiwu showroom is at [[YIWU_SHOP_ADDRESS]].', address, 'en', address), 'Our Yiwu showroom is at ' + address + '.');
   for (const bad of [
     'Our factory and showroom are in Guangdong, China.',
     'Our showroom is in Foshan, China.',
-    'Our factory is in Wenzhou, Zhejiang.',
+    'Our factory is in Zhongshan, Guangdong.',
     'Nous sommes basés en Chine, à Foshan.',
     '工厂在广东中山，出货港口走中山或深圳都方便。',
     'Our address is 123 Fake Road, Yiwu.',
