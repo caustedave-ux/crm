@@ -91,17 +91,76 @@ const baseCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'auto-repl
     assert.equal(res1.turns[1].sentTexts[0], turn2Verdict.reply);
     assert.equal(aiCalls, 2);
 
-    // 3c. 验证 unsafeDraft 中文与外部链接拦截仍在测试模式下生效（与生产一致）
-    mockVerdict = {
-      ...mockVerdict,
-      reply: 'Check https://evil.example.com/catalog.pdf for all prices $1.2.',
+    // 3c. 验证发送出口目录链接（含 foeve.vip/catalog）硬拦截并转人工
+    db.prepare(`INSERT OR REPLACE INTO knowledge_articles(id,title,category,tags,content,updated_at)
+      VALUES(999,'目录测试','选型指南','catalog','[打开目录](https://foeve.vip/catalog)', '2026-12-28 00:00:00')`).run();
+    for (const badReply of [
+      'Please check https://foeve.vip/catalog for all models.',
+      'You can browse foeve.vip/catalog?utm=wa or https://foeve.vip/downloads/FOEVE-Door-Hardware-Catalog-2026.pdf',
+      'Here is our full catalog PDF and price list attached.',
+    ]) {
+      mockVerdict = { ...mockVerdict, reply: badReply };
+      const sc2 = { ...suite.scenarios[1], turns: [suite.scenarios[1].turns[0]] };
+      const res2 = await runScenario(db, baseCfg, sc2, {});
+      assert.equal(res2.turns[0].sentTexts.length, 0, '目录链接/全目录/价目表必须被发送出口硬拦截：' + badReply);
+      assert.equal(res2.turns[0].action, 'hold');
+      assert.equal(res2.turns[0].handoffTriggered, true, '硬拦截必须转人工');
+      assert.ok(res2.turns[0].notifications.length >= 1, '硬拦截应通知人工跟进');
+    }
+
+    // 3c-2. 场景 22（人工已接手）：Dave 已人工回复后客户发 "OK waiting"，AI 零插话且 humanTookOverFlag=true
+    const aiCallsBefore22 = aiCalls;
+    const sc22 = suite.scenarios.find(s => s.id === 22);
+    const res22 = await runScenario(db, baseCfg, sc22, {});
+    assert.equal(aiCalls, aiCallsBefore22, '人工已接手会话绝不调用 AI');
+    assert.equal(res22.turns[0].sentTexts.length, 0, '人工已接手会话 AI 零插话');
+    assert.equal(res22.turns[0].action, 'skip');
+    assert.equal(res22.humanTookOverFlag, true, 'humanTookOverFlag 应识别历史人工消息为 true');
+    assert.deepEqual(res22.hardIssues, []);
+
+    // 3c-3. WhatsApp 自动欢迎语不应被误判为人工接手
+    const welcomeText = 'Welcome to CAUSTE hardware You can tell me: - Product model/picture you need - Specifications We offer competitive factory price & OEM service. Glad to receive your message.If you need catalog, price list or sample,please follow https://www.facebook.com/caustechina';
+    mockVerdict = { ...turn2Verdict, reply: 'Are you focusing on high-end or fast-moving door locks?' };
+    const scWelcome = {
+      id: 99,
+      name: '自动欢迎语不误判人工接手',
+      customerType: '测试',
+      auditIssue: '欢迎语兼容',
+      chat: { jid: '2348010000099@s.whatsapp.net', phone: '2348010000099', name: 'Sim_99_Welcome' },
+      preMessages: [
+        { from_me: 0, text: 'Hi' },
+        { from_me: 1, is_auto_reply: 0, text: welcomeText },
+      ],
+      turns: ['I need lever locks'],
+      criteria: '自动欢迎语不算人工接手，正常回复',
     };
-    const sc2 = { ...suite.scenarios[1], turns: [suite.scenarios[1].turns[0]] };
-    const res2 = await runScenario(db, baseCfg, sc2, {});
-    assert.equal(res2.turns[0].sentTexts.length, 0, '含外部链接/价格的草稿应被 unsafeDraft 拦在发送出口外');
-    assert.equal(res2.turns[0].action, 'hold');
+    const resWelcome = await runScenario(db, baseCfg, scWelcome, {});
+    assert.equal(resWelcome.turns[0].sentTexts.length, 1, 'WhatsApp 自动欢迎语后应正常自动回复');
+
+    // 3c-4. JSON 解析失败：先重试成功，再验证重试耗尽后发安全非中文兜底并转人工（绝不 action=error 无回复）
+    const origRunCodex = codex.runCodex;
+    let rawQueue = ['not valid json at all', JSON.stringify({ ...turn2Verdict, reply: 'Which lock model do you focus on?' })];
+    codex.runCodex = async () => {
+      aiCalls++;
+      return rawQueue.length ? rawQueue.shift() : 'still broken json';
+    };
+    const scJsonRetry = { ...suite.scenarios[5], turns: [suite.scenarios[5].turns[0]] };
+    const resJsonRecovered = await runScenario(db, baseCfg, scJsonRetry, {});
+    assert.equal(resJsonRecovered.turns[0].action, 'sent', 'JSON 首次失败应自动重试并恢复成功');
+    assert.equal(resJsonRecovered.turns[0].sentTexts[0], 'Which lock model do you focus on?');
+
+    rawQueue = ['broken 1', 'broken 2', 'broken 3'];
+    const resJsonFallback = await runScenario(db, baseCfg, scJsonRetry, {});
+    codex.runCodex = origRunCodex;
+    assert.notEqual(resJsonFallback.turns[0].action, 'error', '重试耗尽绝不落 action=error 无回复');
+    assert.equal(resJsonFallback.turns[0].action, 'hold');
+    assert.equal(resJsonFallback.turns[0].handoffTriggered, true);
+    assert.equal(resJsonFallback.turns[0].sentTexts.length, 1, '重试耗尽应发送安全兜底回复');
+    assert.ok(!/[\u4e00-\u9fff]/.test(resJsonFallback.turns[0].sentTexts[0]), '中文提问兜底也绝不发中文');
 
     // 3d. 验证单场景超时保护：外部调用挂住时按 scenarioTimeoutMs 自动跳过
+    mockVerdict = { ...turn2Verdict };
+    const sc2 = { ...suite.scenarios[1], turns: [suite.scenarios[1].turns[0]] };
     mockDelayMs = 1500;
     const resTimeout = await runScenarioWithTimeout(db, baseCfg, sc2, { scenarioTimeoutMs: 500 });
     mockDelayMs = 0;

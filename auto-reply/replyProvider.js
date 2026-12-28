@@ -51,11 +51,21 @@ registerFields(judgeSchema);
 
 function parseResult(text, isJudge) {
   let json;
+  const body = String(text || '').trim().replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/, '').trim();
   try {
-    const body = text.trim().replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/, '');
     json = JSON.parse(body);
   } catch {
-    return { error: 'JSON 解析失败' };
+    const start = body.indexOf('{');
+    const end = body.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        json = JSON.parse(body.slice(start, end + 1));
+      } catch {
+        return { error: 'JSON 解析失败' };
+      }
+    } else {
+      return { error: 'JSON 解析失败' };
+    }
   }
   const parsed = (isJudge ? verdict : followup).safeParse(json);
   if (!parsed.success) {

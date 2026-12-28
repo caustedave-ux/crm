@@ -429,9 +429,9 @@ t('问满 6 轮仍不明（没给具体需求）→ 转人工但不弹强通知'
 });
 t('判定提示词写明挖到具体需求为止、最多 6 轮', () => {
   assert(qualify.includes('挖到具体需求') && qualify.includes('最多 6 轮'));
-  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.15');
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.16');
   assert(qualify.includes('自然闲聊与破冰') && icebreakers.includes('[small_talk]'));
-  assert(qualify.includes('Importer / Wholesaler') && qualify.includes('5 cartons'));
+  assert(qualify.includes('Importer / Wholesaler') && qualify.includes('200 pcs / model'));
   assert(qualify.includes('身份待核实') && qualify.includes('身份真实'));
   assert(worker.includes('chat.ad_body') && worker.includes('adContext: adBits.join'));
 });
@@ -483,12 +483,12 @@ t('判定失败弹窗区分具体需求，旧通知中的纯标点昵称回退�
   assert(layout.includes('WhatsApp 会话 #') && worker.includes('WhatsApp 会话 #'));
   assert(layout.includes('WhatsApp 待人工处理'));
 });
-t('跟进先答客户问题，并优先使用已确认的上下文与目录链接', () => {
+t('跟进先答客户问题，并严禁发送目录链接/全目录/价目表', () => {
   assert(qualify.includes('先直接回答客户最新提出的问题'));
   assert(qualify.includes('不要让客户重复发已经看清'));
-  assert(qualify.includes('已核实的目录链接'));
+  assert(qualify.includes('严禁发目录链接/全目录/价目表'));
   assert(qualify.includes('不要把两项信息拼成一个问句'));
-  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.15');
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.16');
 });
 t('付款安全疑虑停止自动回复和主动跟进', () => {
   for (const text of [
@@ -633,12 +633,34 @@ t('公司地址从义乌登记资料填入，拦截误报并保留客户地址',
   assert.equal(renderCompanyLocation('Our address is [[COMPANY_ADDRESS]].', ''), null);
 });
 
-t('unsafeDraft 放行知识库已核实目录链接、CRM 参考价与 8 位 HS 编码，仍拦截未核实外链/价格/电话', () => {
-  const ctx = '【匹配到的真实产品】\n- 门锁 [8801]｜参考价:USD3.25\n【CRM 知识库参考】\n- [产品资料｜目录] 官网目录 https://causte.com/catalog.pdf';
+t('unsafeDraft 硬拦截目录/价目表链接（含 foeve.vip/catalog 等形态）与全目录/价目表发送表述，放行 CRM 参考价与 8 位 HS 编码', () => {
+  const ctx = '【匹配到的真实产品】\n- 门锁 [8801]｜参考价:USD3.25\n【CRM 知识库参考】\n- [产品资料｜目录] 官网目录 https://foeve.vip/catalog 与 https://foeve.vip/insights/door-handle-backset';
   const allowed = L.extractAllowedContext(ctx);
-  assert.deepStrictEqual(allowed.allowedUrls, ['causte.com/catalog.pdf']);
+  // extractAllowedContext 绝不把目录/下载/价目表链接加入白名单
+  assert.deepStrictEqual(allowed.allowedUrls, ['foeve.vip/insights/door-handle-backset']);
   assert.deepStrictEqual(allowed.allowedPrices, [3.25]);
-  assert.strictEqual(L.unsafeDraft('Here is our catalog: https://causte.com/catalog.pdf', allowed), '');
+  // 即使人为传入 allowedUrls，目录/价目表链接也必须硬拦截
+  const poisonedAllowed = { allowedUrls: ['foeve.vip/catalog', 'causte.com/catalog.pdf', 'foeve.vip/downloads/FOEVE-Door-Hardware-Catalog-2026.pdf'], allowedPrices: [3.25] };
+  for (const badUrlReply of [
+    'Check our catalog at https://foeve.vip/catalog',
+    'See http://www.foeve.vip/catalog/ for details',
+    'Browse foeve.vip/catalog?utm=wa now',
+    'Open foeve.vip/catalog#download',
+    'PDF: https://foeve.vip/downloads/FOEVE-Door-Hardware-Catalog-2026.pdf#page=1',
+    'Models: https://foeve.vip/collections/door-handles',
+    'Here is our catalog: https://causte.com/catalog.pdf',
+    'Download https://example.com/price-list.pdf',
+    'Check https://example.com/pricelist',
+  ]) {
+    assert.strictEqual(L.unsafeDraft(badUrlReply, poisonedAllowed), '含目录/价目表链接，禁止自动发送', badUrlReply);
+  }
+  // 宣称发全目录/价目表的文本也拦截；礼貌拒绝发全目录并提问的正常话术不误伤
+  assert.strictEqual(L.unsafeDraft('Here is our full catalog PDF for all locks.', allowed), '含全目录/价目表发送内容，禁止自动发送');
+  assert.strictEqual(L.unsafeDraft('Please find our price list attached below.', allowed), '含全目录/价目表发送内容，禁止自动发送');
+  assert.strictEqual(L.unsafeDraft('Instead of sending the full catalog right away, are you focusing on high-end or fast-moving locks?', allowed), '');
+  assert.strictEqual(L.unsafeDraft('Before preparing a price list, which lock models do you focus on?', allowed), '');
+  // 合法非目录链接、CRM 参考价、8 位 HS 编码、核实电话照常放行
+  assert.strictEqual(L.unsafeDraft('See measurement guide: https://foeve.vip/insights/door-handle-backset', allowed), '');
   assert.strictEqual(L.unsafeDraft('Reference price is USD 3.25, HS code 83014000.', allowed), '');
   assert.strictEqual(L.unsafeDraft('Visit https://evil.com/phish', allowed), '含外部链接');
   assert.strictEqual(L.unsafeDraft('Reference price is USD 9.99', allowed), '含疑似价格');
@@ -646,6 +668,10 @@ t('unsafeDraft 放行知识库已核实目录链接、CRM 参考价与 8 位 HS 
   assert.strictEqual(L.unsafeDraft('You can reach Dave at +86 13868965673', { ...allowed, allowedPhones: ['+86 13868965673'] }), '');
   assert.strictEqual(L.unsafeDraft('Call +86 13900001111', { ...allowed, allowedPhones: ['+86 13868965673'] }), '含疑似联系电话');
   assert.strictEqual(L.unsafeDraft('HS code 83014000 for 500 pcs'), '');
+  // 全目录/价目表文件拦截检测
+  assert.strictEqual(L.isBlockedCatalogOrPriceFile('/tmp/FOEVE-Catalog-2026.pdf'), true);
+  assert.strictEqual(L.isBlockedCatalogOrPriceFile('price_list.xlsx'), true);
+  assert.strictEqual(L.isBlockedCatalogOrPriceFile('demo.pdf'), false);
   // 严禁机器人发送中文，语言不明或中文默认回英文
   assert.strictEqual(L.unsafeDraft('我们义乌店面的地址是 F2-13453'), '含中文字符，禁止自动回复发中文');
   assert.strictEqual(L.normalizeReplyLanguage('zh'), 'en');
@@ -653,6 +679,15 @@ t('unsafeDraft 放行知识库已核实目录链接、CRM 参考价与 8 位 HS 
   assert.strictEqual(L.normalizeReplyLanguage(''), 'en');
   assert.strictEqual(L.normalizeReplyLanguage('fr'), 'fr');
   assert.match(L.facebookInvitation('zh'), /^Feel free to follow our Facebook page/);
+  // 安全兜底回复：绝不含中文/链接/价格，中文输入默认英文
+  for (const lang of ['zh', 'zh-CN', '', 'en', 'fr', 'ar', 'es', 'pt', 'ru', 'sw']) {
+    const fb = L.safeFallbackReply(lang);
+    assert.ok(fb && !L.hasChinese(fb), '兜底回复不含中文：' + lang);
+    assert.strictEqual(L.unsafeDraft(fb), '', '兜底回复必须通过 unsafeDraft：' + lang);
+  }
+  assert.strictEqual(L.detectFallbackLanguage('你好，发一下目录和价格', ''), 'en');
+  assert.strictEqual(L.detectFallbackLanguage('Bonjour, je veux le catalogue', ''), 'fr');
+  assert.strictEqual(L.detectFallbackLanguage('مرحبا، أريد كتالوج', ''), 'ar');
 });
 
 t('runtime 配置分离：config.json 不存明文 sessionCookie，且可合并读取 .runtime.json', () => {
@@ -681,8 +716,13 @@ t('12-25 审计修复：拦一次多问、拦已报数量仍反问、拦未谈�
   // 未聊到物流前禁止主动问货代/中国仓库；询价或聊到物流时放行清关能力/中国货代单问句
   assert.strictEqual(L.hasBlockedQuestion('Do you have a shipping agent in China?', [], { allowShippingQuestion: false }), true);
   assert.strictEqual(L.hasBlockedQuestion('Do you have customs clearance capability locally, or a shipping agent in China to receive the goods?', [], { allowShippingQuestion: true }), false);
-  // MOQ 统一 200 pcs/model + 5 cartons 转人工核对
-  assert(qualify.includes('200 pcs / model') && qualify.includes('5 箱广告活动款'));
+  // MOQ 统一 200 pcs/model、不混款、交期 15-20 天；清零 5-carton / mixed / promo 旧口径残留
+  assert(qualify.includes('200 pcs / model') && qualify.includes('不支持混款') && qualify.includes('15-20 天'));
+  assert(!/5[\s-]?cartons?|5\s*箱|混批|支持混款拼单|promo/i.test(qualify));
+  assert(!/5[\s-]?cartons?|5\s*箱|混批|支持混款拼单|promo/i.test(icebreakers));
+  const sanitizedKb = C.sanitizeKnowledgeForBot('[目录](https://foeve.vip/catalog)\n硬规则：有现货的款式支持混款拼单；5箱广告解释型：5-carton promo style');
+  assert(!/foeve\.vip\/catalog|5[\s-]?carton|5箱|promo|支持混款拼单/i.test(sanitizedKb));
+  assert(sanitizedKb.includes('200 pcs/model') && sanitizedKb.includes('不支持混款'));
   // 按日审计导出接口存在
   const arStats = require('../src/autoReplyStats');
   assert.strictEqual(typeof arStats.dailyAudit, 'function');

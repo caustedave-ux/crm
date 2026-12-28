@@ -189,6 +189,25 @@ function formatProductLine(p) {
   return '- ' + parts.join('｜');
 }
 
+const { isCatalogOrPriceUrl } = require('./logic');
+
+const BOT_MD_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi;
+const BOT_BARE_URL_RE = /(?:https?:\/\/[^\s<>()[\]"'，。！？；、]+|www\.[^\s<>()[\]"'，。！？；、]+)/gi;
+const LEGACY_MOQ_LINE_RE = /(?:5[\s-]?cartons?|5\s*箱|promo\s+style|广告活动款|现货友好型|支持混款拼单|mix(?:ed)?\s+models?\s+(?:from|work)|ready[\s-]?stock\s+items\s+can\s+be\s+mixed|混批起订量)/i;
+
+/** 喂给自动回复机器人的知识库净化：剥离目录/价目表链接，清除 5-carton/mixed/promo 旧口径残留 */
+function sanitizeKnowledgeForBot(raw) {
+  let text = String(raw || '');
+  text = text.replace(BOT_MD_LINK_RE, (m, label, url) => (isCatalogOrPriceUrl(url) ? String(label || '').trim() : m));
+  text = text.replace(BOT_BARE_URL_RE, (url) => (isCatalogOrPriceUrl(url) ? '' : url));
+  if (LEGACY_MOQ_LINE_RE.test(text)) {
+    const kept = text.split(/\r?\n/).filter(line => !LEGACY_MOQ_LINE_RE.test(line));
+    kept.push('【起订量 MOQ 与混款统一硬规则】标准起订量 200 pcs/model（每款 200 件），不支持混款（no mixed models），标准生产交期 15-20 天；不得承诺低于 200 pcs/model 或混款接单。');
+    text = kept.join('\n');
+  }
+  return text.replace(/\s+/g, ' ').trim();
+}
+
 /** 组装喂给 DeepSeek 的产品与知识库上下文 */
 function formatBusinessContext(crm, queryText, opts) {
   if (!crm) return '';
@@ -202,10 +221,10 @@ function formatBusinessContext(crm, queryText, opts) {
   const articles = matchKnowledge(crm, queryText, 3);
   if (articles.length) {
     const kbText = articles.map(a => {
-      const body = String(a.content || '').replace(/\s+/g, ' ').trim().slice(0, 520);
+      const body = sanitizeKnowledgeForBot(a.content).slice(0, 520);
       return `- [${a.category}｜${a.title}] ${body}`;
     }).join('\n');
-    blocks.push('【CRM 知识库参考（客户问及选型/参数/包装/交期/贸易条款时优先依据此回答）】\n' + kbText);
+    blocks.push('【CRM 知识库参考（客户问及选型/参数/包装/交期/贸易条款时优先依据此回答；严禁引用任何目录/价目表链接）】\n' + kbText);
   }
   return blocks.join('\n\n').slice(0, 4200);
 }
@@ -216,5 +235,6 @@ module.exports = {
   summarizeCatalog,
   matchProducts,
   matchKnowledge,
+  sanitizeKnowledgeForBot,
   formatBusinessContext,
 };

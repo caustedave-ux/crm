@@ -408,6 +408,25 @@ function isWelcome(msg, incoming) {
 const URL_TOKEN_RE = /(?:https?:\/\/[^\s<>()[\]"'，。！？；、]+|www\.[^\s<>()[\]"'，。！？；、]+|wa\.me\/[^\s<>()[\]"'，。！？；、]+|(?:\b[\w-]+\.)+(?:com|net|org|vip|cn|io|co|me)(?:\/[^\s<>()[\]"'，。！？；、]*)?)/gi;
 const PRICE_TOKEN_RE = /(?:(?:[$€£¥₹]|(?:USD|CNY|RMB|EUR|GBP|AED|SAR|DHS|MAD|BRL|US\$|د\.إ)\s*)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:USD|CNY|RMB|EUR|GBP|AED|SAR|DHS|MAD|BRL|dollars?|euros?|元|美元|دولار|[$€£¥₹])|(?:price|cost|prix|precio|preço|单价|价格|السعر)\s*(?:is|of|est|es|为|是|[:=])?\s*(\d+(?:\.\d+)?))/gi;
 const PHONE_TOKEN_RE = /(?:\+\s*\d[\d\s().-]{6,}\d|\(0?\d{1,4}\)[\s.-]*\d[\d\s.-]{5,}\d|\b\d[\d\s.-]{7,}\d\b)/g;
+const CATALOG_OR_PRICE_FILE_RE = /(?:catalog|catalogue|price[-_\s]?list|pricelist|brochure|目录|画册|价目表|报价单)/i;
+const CATALOG_DELIVERY_PATTERNS = [
+  /(?:here(?:'s|\s+is|\s+are)|attached(?:\s+is|\s+are)?|enclosed(?:\s+is|\s+are)?|below(?:\s+is|\s+are)?|i(?:'ve|\s+have)?\s+(?:sent|attached|shared)|sending\s+you|please\s+(?:find|check|download|open|view|see))\s+(?:our\s+|the\s+|a\s+)?(?:full\s+|complete\s+|full\s+product\s+|online\s+)?(?:product\s+)?(?:catalog(?:ue)?(?:\s*pdf)?|price\s*list|brochure)/gi,
+  /(?:full\s+|complete\s+)?(?:catalog(?:ue)?(?:\s*pdf)?|price\s*list)\s+(?:is\s+)?(?:attached|enclosed|below|sent|ready\s+to\s+download)/gi,
+  /(?:download|view|browse|open|check)\s+(?:our|the)\s+(?:full\s+|complete\s+|online\s+)?(?:product\s+)?(?:catalog(?:ue)?|price\s*list|brochure)(?:\s+pdf)?/gi,
+  /(?:全目录|完整目录|全部目录|价目表|全部价格表).{0,12}(?:已发|附上|见下|点击|下载|链接)/gi,
+  /(?:已发|附上|见下|点击|下载).{0,12}(?:全目录|完整目录|全部目录|价目表|全部价格表)/gi,
+];
+const NEGATIVE_DELIVERY_PREFIX_RE = /(?:instead\s+of|rather\s+than|before|not|don'?t|do\s+not|won'?t|will\s+not|cannot|can'?t|without|avoid|不发|不要发|暂不发|不直接发)\s*$/i;
+
+const FALLBACK_REPLIES = {
+  en: 'Thanks for your message. I have passed your request to our sales specialist, who will reply to you shortly.',
+  fr: "Merci pour votre message. J'ai transmis votre demande à notre spécialiste commercial qui vous répondra rapidement.",
+  ar: 'شكرًا لرسالتك. لقد قمت بتحويل طلبك إلى مختص المبيعات لدينا وسيتواصل معك قريبًا.',
+  es: 'Gracias por su mensaje. He pasado su consulta a nuestro especialista de ventas, quien le responderá en breve.',
+  pt: 'Obrigado pela sua mensagem. Encaminhei seu pedido ao nosso especialista de vendas, que responderá em breve.',
+  ru: 'Спасибо за ваше сообщение. Я передал ваш запрос нашему специалисту по продажам, он скоро ответит вам.',
+  sw: 'Asante kwa ujumbe wako. Nimefikisha ombi lako kwa mtaalamu wetu wa mauzo na atakujibu hivi karibuni.',
+};
 
 function normalizeUrlToken(u) {
   return String(u || '').trim().toLowerCase()
@@ -416,9 +435,61 @@ function normalizeUrlToken(u) {
     .replace(/\/+$/, '');
 }
 
+function isCatalogOrPriceUrl(u) {
+  const norm = normalizeUrlToken(u).replace(/^www\./, '');
+  if (!norm) return false;
+  if (/^foeve\.vip\/(?:catalog|catalogue|downloads|collections|price[-_]?list|pricelist)/i.test(norm)) return true;
+  if (/(?:^|\/)(?:catalog(?:ue)?|brochure|price[-_]?list|pricelist|product[-_]?list)(?:$|[/?#._-])/i.test(norm)) return true;
+  if (/\/downloads\/.*\.(?:pdf|xlsx?|csv)(?:$|[?#])/i.test(norm)) return true;
+  if (/\.(?:pdf|xlsx?|csv)(?:$|[?#])/i.test(norm) && /(?:catalog|catalogue|price|brochure|list)/i.test(norm)) return true;
+  return false;
+}
+
+function isBlockedCatalogOrPriceFile(filePath) {
+  const base = String(filePath || '').split(/[\\/]/).pop() || '';
+  return !!base && CATALOG_OR_PRICE_FILE_RE.test(base);
+}
+
+function hasCatalogOrPriceDelivery(text) {
+  const s = String(text || '').normalize('NFKC');
+  for (const re of CATALOG_DELIVERY_PATTERNS) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const prefix = s.slice(Math.max(0, m.index - 32), m.index);
+      if (NEGATIVE_DELIVERY_PREFIX_RE.test(prefix)) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+function detectFallbackLanguage(text, preferredLang) {
+  const pref = String(preferredLang || '').trim().toLowerCase();
+  if (pref && !/^zh\b/.test(pref) && !/chinese|中文/.test(pref)) {
+    const code = pref.split(/[-_]/)[0];
+    if (FALLBACK_REPLIES[code]) return code;
+  }
+  const s = String(text || '');
+  if (/[\u0600-\u06FF]/.test(s)) return 'ar';
+  if (/[\u0400-\u04FF]/.test(s)) return 'ru';
+  if (/\b(?:bonjour|serrure|serrures|catalogue|prix|merci|poign[ée]e)\b/i.test(s)) return 'fr';
+  if (/\b(?:hola|cerradura|precio|cat[áa]logo|gracias|manija)\b/i.test(s)) return 'es';
+  if (/\b(?:ol[áa]|fechadura|pre[çc]o|obrigado|ma[çc]aneta)\b/i.test(s)) return 'pt';
+  if (/\b(?:habari|jambo|kufuli|asante|bei)\b/i.test(s)) return 'sw';
+  return 'en';
+}
+
+function safeFallbackReply(language) {
+  const key = normalizeReplyLanguage(language).split(/[-_]/)[0];
+  return FALLBACK_REPLIES[key] || FALLBACK_REPLIES.en;
+}
+
 function extractAllowedContext(businessContext) {
   const s = String(businessContext || '').normalize('NFKC');
-  const allowedUrls = [...new Set((s.match(URL_TOKEN_RE) || []).map(normalizeUrlToken).filter(Boolean))];
+  const allowedUrls = [...new Set((s.match(URL_TOKEN_RE) || [])
+    .map(normalizeUrlToken)
+    .filter(u => u && !isCatalogOrPriceUrl(u)))];
   const allowedPrices = [];
   for (const m of s.matchAll(/参考价:(?:[A-Z]{2,4})?\s*(\d+(?:\.\d+)?)/gi)) {
     const n = Number(m[1]);
@@ -439,11 +510,15 @@ function isAllowedPhone(digits, allowedPhoneDigits) {
 function unsafeDraft(text, opts) {
   const s = String(text || '').normalize('NFKC');
   if (hasChinese(s)) return '含中文字符，禁止自动回复发中文';
-  const allowedUrlSet = new Set(((opts && opts.allowedUrls) || []).map(normalizeUrlToken).filter(Boolean));
+  const allowedUrlSet = new Set(((opts && opts.allowedUrls) || [])
+    .map(normalizeUrlToken)
+    .filter(u => u && !isCatalogOrPriceUrl(u)));
   const urls = s.match(URL_TOKEN_RE) || [];
   for (const u of urls) {
+    if (isCatalogOrPriceUrl(u)) return '含目录/价目表链接，禁止自动发送';
     if (!allowedUrlSet.has(normalizeUrlToken(u))) return '含外部链接';
   }
+  if (hasCatalogOrPriceDelivery(s)) return '含全目录/价目表发送内容，禁止自动发送';
   const allowedPhoneDigits = ((opts && opts.allowedPhones) || []).map(normalizePhoneDigits).filter(d => d.length >= 8);
   const phones = s.match(PHONE_TOKEN_RE) || [];
   for (const p of phones) {
@@ -464,6 +539,7 @@ function unsafeDraft(text, opts) {
 function stockCap(n) { return Math.min(5, Math.max(1, Math.floor(Number(n) || 5))); }
 module.exports = {
   isWelcome, unsafeDraft, extractAllowedContext, hasChinese, normalizeReplyLanguage, stockCap,
+  isCatalogOrPriceUrl, isBlockedCatalogOrPriceFile, hasCatalogOrPriceDelivery, detectFallbackLanguage, safeFallbackReply,
   facebookInvitation, shouldCloseOffTopic,
   phoneNumberRegion, hasBlockedQuestion, trimRepeatedGreeting, PAYMENT_SECURITY_RE,
   isPinned, humanReplied, isSensitive, isCoolingDown, quotaExceeded, chooseDecision,

@@ -893,6 +893,41 @@ ensureColumn('wa_messages', 'pinned_at', "TEXT DEFAULT ''");
       console.log('删除服装示例文章：', g.title);
     }
   } catch (e) {}
+  // 清理知识库中 5-carton / mixed models / promo 旧口径残留，统一 MOQ 200 pcs/model、不混款、交期 15-20 天（幂等）
+  try {
+    const legacyMoqArticles = all(`SELECT id, title, tags, content FROM knowledge_articles WHERE
+      content LIKE '%5箱广告%' OR content LIKE '%5-carton%' OR content LIKE '%5 cartons%'
+      OR content LIKE '%混款拼单%' OR content LIKE '%mix models from our in-stock%'
+      OR content LIKE '%Mixed models work well%' OR content LIKE '%promo style%'`);
+    const UNIFIED_MOQ_SECTION = [
+      '【2. 起订量 MOQ 与混款口径】',
+      '硬规则：标准起订量统一为 200 pcs/model（每款 200 件），不支持混款（no mixed models），标准生产交期 15-20 天；不得承诺低于 200 pcs/model 或混款接单。',
+      '情境变体：',
+      '- 明确纠正型（客户问小单或混款）："Our standard MOQ is 200 pcs per model without mixing models, and standard production lead time is 15–20 days. Which model would you like to start with?"',
+      '- 聚焦主力款型（客户预算紧）："To keep quality and factory pricing consistent, our MOQ is 200 pcs per model (no mixed models) with a 15–20 day lead time. Many buyers start with 1–2 main designs—which style fits your market best?"',
+    ].join('\n');
+    for (const art of legacyMoqArticles) {
+      let nextContent = String(art.content || '');
+      if (/【2\.\s*能否混款拼单[\s\S]*?(?=\n【3\.|$)/.test(nextContent)) {
+        nextContent = nextContent.replace(/【2\.\s*能否混款拼单[\s\S]*?(?=\n【3\.|$)/, UNIFIED_MOQ_SECTION);
+      } else {
+        const cleanedLines = nextContent.split(/\r?\n/).filter(l => !/(?:5[\s-]?cartons?|5\s*箱|promo\s+style|混款拼单|mix(?:ed)?\s+models?)/i.test(l));
+        cleanedLines.push(UNIFIED_MOQ_SECTION);
+        nextContent = cleanedLines.join('\n');
+      }
+      const nextTitle = String(art.title || '').replace(/混批起订量/g, '起订量');
+      const nextTags = String(art.tags || '')
+        .split(',')
+        .map(s => s.trim())
+        .filter(s => s && !/^(?:混款|拼单|mixed\s*models?|5[\s-]?cartons?|promo)$/i.test(s))
+        .join(',');
+      if (nextContent !== art.content || nextTitle !== art.title || nextTags !== art.tags) {
+        run('UPDATE knowledge_articles SET title=?, tags=?, content=?, updated_at=? WHERE id=?',
+          nextTitle, nextTags, nextContent, nowStr(), art.id);
+        console.log('已清理知识库旧 5-carton/混款 口径：', nextTitle);
+      }
+    }
+  } catch (e) {}
   ensureColumn('documents', 'remark_images', "TEXT DEFAULT ''");
   // 跟进历史数据回填所属账号（按创建人名称匹配，匹配不到归第一个管理员）
   try {

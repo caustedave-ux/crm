@@ -1,5 +1,9 @@
 # 开源选型记录
 
+## 2026-12-28 · CRM 自动回复硬问题修复（目录链接硬拦截 + 人工接手标记 + 清 5-carton 旧口径 + JSON 失败重试兜底）
+
+需求：在发送出口对 `foeve.vip/catalog` 等目录链接、全目录与价目表做硬拦截并转人工；识别历史人工介入避免 AI 抢话（保持置顶零触碰）；清理 5-carton/mixed/promo 旧口径残留；DeepSeek JSON 解析失败时自动重试并走安全非中文兜底回复与转人工。候选对比：输出护栏对比 [Guardrails AI](https://github.com/guardrails-ai/guardrails)（Apache-2.0，Python）与 [NeMo Guardrails](https://github.com/NVIDIA-NeMo/Guardrails)（Apache-2.0，Python），JSON 容错对比 [jsonrepair](https://github.com/josdejong/jsonrepair)（ISC，JS）与 [instructor-js](https://github.com/instructor-ai/instructor-js)（Apache-2.0，TS），人工接管语义参考 [Chatwoot](https://github.com/chatwoot/chatwoot)（MIT）。前两者需引入独立 Python 服务不适配本机零构建 Node.js 局域网部署，本项目已有 [Zod](https://github.com/colinhacks/zod) 4.6.7（MIT）做强类型 Schema 校验与字段诊断。选中方案：零新增依赖，沿用现有 `Zod 4.6.7` + `node:sqlite` + 原生正则/URL 校验，在 `auto-reply/logic.js`、`auto-reply/worker.js`、`auto-reply/replyProvider.js`、`auto-reply/qualify.js`、`auto-reply/context.js`、`auto-reply/icebreakers.md`、`src/db.js` 落地四项修复并补充离线单测。
+
 ## 2026-12-28 · CRM 自动回复机器人对抗训练测试模式（增量跑批与超时保护）
 
 需求：为 CRM 自动回复机器人（DeepSeek）增加零发送副作用的测试/演练模式，复用生产完整提示词与规则管线（目录拦截、语言规则、置顶跳过、人工介入、转人工、unsafeDraft）跑通对抗测试集，并支持单次调用 60 秒超时、单场景 3 分钟总超时跳过与逐场景增量落盘。候选对比：[promptfoo](https://github.com/promptfoo/promptfoo)（MIT，约 28.9k 星，TypeScript/Node.js，支持声明式多轮评估与红队测试）与 [DeepEval](https://github.com/confident-ai/deepeval)（Apache-2.0，约 15k 星，Python）。两者均为通用外部评估框架，直接套用难以无失真驱动本项目 `auto-reply/worker.js` + `node:sqlite` + `deliver/unsafeDraft/prepareMaterial` 完整状态机，且会引入重依赖。选中方案：零新增依赖，沿用仓库现有 Node.js + `node:sqlite` 内存库，在 `auto-reply/worker.js` 导出 `createTestHarness` 注入记录型传输层（拦截 `/whatsapp/send` 与通知接口），在 `auto-reply/qualify.js` 增加可配置的 `aiTimeoutMs`（默认保持 90000ms 兼容生产），配套 `tools/adversarial-scenarios-v1.json`、`tools/run-bot-adversarial.js` 与离线安全单测 `tools/test-adversarial-harness.js`。

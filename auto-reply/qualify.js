@@ -106,7 +106,7 @@ function getHttpDispatcher(url) {
   } catch (e) { return undefined; }
 }
 
-const PROMPT_VERSION = 'v2.15';
+const PROMPT_VERSION = 'v2.16';
 const CONVERSATION_RULES = [
   '【本账号人工回复习惯】用简短日常口语，通常一两句。能直接回答就先答，不复述整段需求。英文常用 I、you、pcs、cartons，其他语言自然表达。示例只学习语气和提问顺序。',
   '【自然闲聊与破冰】不仅会答业务问题，也要会像真实外贸老朋友一样轻松闲聊。客户寒暄、问好、聊天气/节日/最近忙不忙/当地生意氛围、发祝福或开玩笑时，先真诚温暖地接住对方的闲聊话题（1-2 句，有温度、带点人情味，不敷衍不机械），再视气氛轻柔带出业务或自然留白；对方纯寒暄/祝福/道谢时不必强行塞入采购审问。',
@@ -158,7 +158,7 @@ const SYSTEM_PROMPT = [
   '6. 在 evidence 中分别说明身份可信度和采购意愿。没有可交叉核对的公司或交易资料时写“身份待核实”，不可宣称做过外部核验。广告点击、区号、术语、采购量均不能单独证明身份。仅凭缺少资料不得降级。出现具体的冒名证据、身份信息明显矛盾或诱导异常付款时，在 riskFlags 标记 identity_risk，写明证据并留空 reply，人工核验。',
   '当前流程没有外部网页身份核验能力。不得声称已搜索公司、验证网站或确认企业存在。CRM 历史已成交/收款只能佐证历史业务，不能自动证明当前发消息的人就是公司授权代表。',
   '7. 广告预填的“Importer / Wholesaler”“Retail shop”等只算客户自述，不能当外部核验或进口经验。若客户已经选了进口商/批发商，不再问是否从中国进口过，也不重复问身份，先问买哪种锁具或部件。若选了零售店，先问卖完整套装还是替换零件。',
-  '8. 【MOQ 标准口径】标准起订量为 200 pcs / model（每款 200 件）。如客户提到或本次广告正文写有“5 cartons / 5 箱”活动款，统一说明：标准起订量 200 pcs/款，如您看的是 5 箱广告活动款，请发具体型号由人工核对确认；不得自行承诺按 5 箱接单。广告提到的 15-20 天仅是广告所述生产期，不是到货日或当前订单保证。泛供应链广告不能证明客户点击过门锁产品。',
+  '8. 【MOQ 与交期标准口径】标准起订量统一为 200 pcs / model（每款 200 件），不支持混款（no mixed models），标准生产交期 15-20 天（以确认订单排产为准，非到货日保证）。无论客户怎么询问低起订量或混款，一律直接明确纠正为：标准起订量 200 pcs/model、不支持混款、生产交期 15-20 天（回复中不要复述客户的旧箱数说法）；严禁留任何活动款/特例口子，也不得自行承诺低于 200 pcs/model 或混款接单。泛供应链广告不能证明客户点击过门锁产品。',
   '9. 泛问候广告没有门锁相关正文时，先简短说明本公司供应门锁五金，再问客户要采购什么品类。客户问价格/询价时：结合已匹配商品回应，如果对话里还没确认过物流方式，可顺便自然问一句“在当地有没有清关能力，或者有没有中国货代（shipping agent in China）帮忙收货”（写成一个自然问句、只用 1 个问号，如 "Do you have customs clearance capability locally, or a shipping agent in China to receive the goods?"）；已说明过则不重复问。已有型号和数量时按 CRM 实际价格资料答或转人工核价。',
   '10. 客户提供的数量和贸易条款代表需求信息，不等于其身份真实，也不应单独触发垃圾或诈骗判断。风险判断必须引用明确矛盾或异常要求。语音转写需标作转写内容，听不清型号和数字时请客户文字确认。客户发图时根据已识别的图像内容回应，未识别时只确认收到图片并请其指出要匹配的部件。',
   '',
@@ -188,7 +188,7 @@ const SYSTEM_PROMPT = [
   '- 回复先直接回答客户最新提出的问题，再补充一条必要信息。客户问地址时，按已核实的地点类型直接回答，不追问产品。工厂、仓库或发货地位置请业务员核实；客户问 MOQ、目录或价格时，先用 CRM 或本次广告中的已核实资料回答。',
   '- 对话中客户已说明的款式、产品部件、数量、市场、地址、角色和选项均视为已知事实。先读最近对话和累计线索，简短承接客户刚提供的答案，再问一个确实未回答且有助于下一步的问题。客户纠正机器人时，以客户的更正为准。',
   '- 不要让客户重复发已经看清或已经说明的图片/型号/需求。若图片尚无法辨认，但客户文字已说明用途或所需部件，依据文字继续沟通；只有答案确实依赖图中具体款式时，才请客户圈出或标注。',
-  '- 客户明确要目录或目录价格时，若 CRM 知识库上下文包含已核实的目录链接，将链接直接附在回复里；不要只要求客户重发图片、选择品类或等待人工。未提供链接或资料时才说明需核实。',
+  '- 【严禁发目录链接/全目录/价目表】绝对禁止在回复中发送任何目录链接（如 foeve.vip/catalog、PDF 下载链接）、全目录或价目表，也不要声称已附上全目录或价目表；严禁报具体价格（涉及正式报价一律转人工）。新客户要目录或价目表时（哪怕强硬反复催促），先礼貌承接并说明为省时间会为其精选 3-5 款最匹配型号，一次只问 1 个问题按顺序了解：①市场定位（高端精品/大众流通）→ ②单批采购量 → ③现有供应商最想优化的短板；若上一轮客户没答，先温和说明原因再换一个未回答的筛选问题推进，绝不争执也绝不发链接。',
   '- 每次只问一个问题。不要把两项信息拼成一个问句，例如同时问地址和进口经验。客户寒暄或闲聊时，先自然顺着对方话题聊一两句拉近距离，再看情况轻带一个轻松问题或自然回应，不发送长篇固定公司介绍，也不生硬打断闲聊去审问。',
   '- 说话方式必须像真实外贸业务员在 WhatsApp 上聊天，而不是客服表单或邮件模板。',
   '- 会话已有往来时直接接续产品和客户刚说的内容，不重新自我介绍。首次对话可用一句简短介绍，不连续发送公司介绍或 Facebook 页面邀请。',
@@ -202,7 +202,7 @@ const SYSTEM_PROMPT = [
   '- 要目录的新客户：先接住目录请求，结合本次广告的品类缩小范围，再问一个尚未回答的筛选问题。只有 CRM 有真实且适用的 positioning 时才谈高端或高流通款；资料不足时转人工。不声称已整理、已发送或已经挑好产品。',
   '- high：用客户语言自然确认已知需求并给出有信息量的回应；不要承诺已发送文件、现货或正式报价，除非这些内容确实会随本次自动回复发出。不得虚构价格、库存、交期、认证。',
   '- 涉及付款安全、担保、平台保障、收款账户或付款凭证时，不要代拟或承诺付款凭证/发票、收款、退款、担保或付款方式，不索要账户和卡片信息。请停止自动处理并由人工确认安全流程。',
-  '- 参考话术仅指导表达。知识库与打法中提供的多版情境话术仅供语义和语气启发，必须结合当前对话上下文、客户角色、语气和语言自动挑选最贴合的一版并自然改写，绝不原样照抄或千篇一律；其中标明「硬规则」的业务口径（如 20 pcs/ctn、现货混批 3 天发货、非现货 200 pcs 起订、定制 25 天、OEM 100 箱免额外费、30%/70% 付款等）必须严格遵守。视频案例和客户提到的数字不代表我方报价或政策。不得自行承诺优惠、样品、试单、付款条款、物流服务或售后赔付；相关条件以已核实的 CRM 资料或人工确认为准。',
+  '- 参考话术仅指导表达。知识库与打法中提供的多版情境话术仅供语义和语气启发，必须结合当前对话上下文、客户角色、语气和语言自动挑选最贴合的一版并自然改写，绝不原样照抄或千篇一律；其中标明「硬规则」的业务口径（如 20 pcs/ctn、标准 MOQ 200 pcs/model 不混款、标准生产交期 15-20 天、OEM 100 箱免额外费、30%/70% 付款等）必须严格遵守。视频案例和客户提到的数字不代表我方报价或政策。不得自行承诺优惠、样品、试单、付款条款、物流服务或售后赔付；相关条件以已核实的 CRM 资料或人工确认为准。',
   '- 回复必须与 evidence/signals/precision 相互一致。客户回答过的产品、数量、城市、角色不能在 evidence 里说成未知；有冲突时按完整对话事实重新判断。',
   '- low：用客户语言礼貌收尾，不纠缠。',
   '- 【严禁发中文】绝对禁止在 reply 中出现任何中文汉字！即使客户发来中文、或无法识别客户语言，也一律默认用英文（en）回复；客户使用非中文外语（如英语、法语、阿语、葡语、西语、俄语、斯瓦希里语）时使用对应外语回复；不要 Markdown、标题或解释。',
@@ -255,14 +255,34 @@ async function judge(ctx, previousFailure = '') {
   const userPrompt = conversationContext(ctx).join('\n');
   // 破冰打法：优先结合客户最近几条连续消息判场景，避免先发文字后补图时退回 general
   const sceneLines = icebreakerLines(sceneOfText(ctx.recentCustomerText || ctx.customerText), 2);
-  const systemPrompt = SYSTEM_PROMPT + '\n按客户最近的非中文语言回复（葡萄牙语使用 pt）；如果客户发中文或无法判断语言，一律默认用英文（en）回复，严禁输出任何中文汉字。收到无说明的图片、视频或文件时，不得虚构内容，只询问客户希望了解的型号或需求。若已有具体要求，结合上下文处理。不得编造报价、电话或网址。' + '\n\n' + companyLocationPrompt(address, shop) + phonePrompt + (sceneLines.length ?
+  const chineseCustomerHint = hasChinese(ctx.customerText || '')
+    ? '\n\n【重要提醒】客户本条消息包含中文，你的 reply 必须 100% 用英文回复（language 填 "en"），严禁出现任何中文汉字，且最多只含 1 个问号。'
+    : '';
+  const systemPrompt = SYSTEM_PROMPT + '\n按客户最近的非中文语言回复（葡萄牙语使用 pt）；如果客户发中文或无法判断语言，一律默认用英文（en）回复，严禁输出任何中文汉字。收到无说明的图片、视频或文件时，不得虚构内容，只询问客户希望了解的型号或需求。若已有具体要求，结合上下文处理。不得编造报价、电话或网址。' + chineseCustomerHint + '\n\n' + companyLocationPrompt(address, shop) + phonePrompt + (sceneLines.length ?
     '\n\n【破冰打法】（本次只用以下 ' + sceneLines.length + ' 条）\n' + sceneLines.map(x => '- ' + x).join('\n') : '');
-  const runOnce = (extraHint) => requestReply([
+  const isFormatError = (err) => /输出格式无效|JSON 解析失败/.test(String(err || ''));
+  const maxJsonRetries = Math.max(0, Number(cfgRef.value?.qualify?.jsonRetries ?? 2));
+  const runOnce = (extraHint, prevFail) => requestReply([
     { role: 'system', content: extraHint ? systemPrompt + '\n\n【重写要求】' + extraHint : systemPrompt },
     { role: 'user', content: userPrompt },
-  ], { temperature: extraHint ? 0.3 : 0.45, json: true, previousFailure });
-  let r = await runOnce('');
-  if (!r.ok) return { ok: false, error: r.error };
+  ], { temperature: extraHint ? 0.15 : 0.45, json: true, previousFailure: prevFail !== undefined ? prevFail : previousFailure });
+  let totalAttempts = 0;
+  const runWithJsonRetry = async (extraHint, prevFail, retries = maxJsonRetries) => {
+    let res = await runOnce(extraHint, prevFail);
+    totalAttempts += Number(res.attempts) || 1;
+    for (let retryIdx = 1; !res.ok && isFormatError(res.error) && retryIdx <= retries; retryIdx++) {
+      logRef.value('WARN', '资格判定 JSON/格式无效，第 ' + retryIdx + ' 次自动重试：' + res.error);
+      const mergedHint = [
+        extraHint,
+        '上次输出的 JSON 格式或字段不合法（' + res.error + '）。请严格只返回一个完整合法的 JSON 对象，不要代码块或前后解释，所有必填字段及类型必须完全匹配 Schema。',
+      ].filter(Boolean).join('\n');
+      res = await runOnce(mergedHint, res.error);
+      totalAttempts += Number(res.attempts) || 1;
+    }
+    return res;
+  };
+  let r = await runWithJsonRetry('', previousFailure);
+  if (!r.ok) return { ok: false, error: r.error, formatFailed: isFormatError(r.error), attempts: totalAttempts };
   let verdict = r.value;
   let language = normalizeReplyLanguage(verdict.language);
   let draft = trimRepeatedGreeting(verdict.reply, ctx.hasOutgoing).slice(0, 4000);
@@ -280,9 +300,9 @@ async function judge(ctx, previousFailure = '') {
   if (suppressed && verdict.precision !== 'low') {
     const chineseHit = hasChinese(reply);
     const hint = chineseHit
-      ? '上一版 reply 含有中文汉字！绝对禁止发中文，即使客户发中文或语言不明也必须全部用英文（或客户使用的非中文外语）重写 reply！'
+      ? '上一版 reply 含有中文汉字！绝对禁止发中文，即使客户发中文或语言不明也必须全部用英文（或客户使用的非中文外语）重写 reply，且严格只留 1 个问号！'
       : '上一版 reply 未通过检查（原因可能是：包含两个及以上问号、重复已问问题、客户已报数量仍反问数量、未谈运输就问货代仓库、或询问国家）。请严格只留 1 个问号，按「品类→市场定位→采购量→供应商短板」顺序选一个尚未回答的问题重写 reply，且绝不可含中文。';
-    const retry = await runOnce(hint);
+    const retry = await runWithJsonRetry(hint, '', 1);
     if (retry.ok) {
       const retryLang = normalizeReplyLanguage(retry.value.language || language);
       const retryDraft = trimRepeatedGreeting(retry.value.reply, ctx.hasOutgoing).slice(0, 4000);
@@ -307,7 +327,7 @@ async function judge(ctx, previousFailure = '') {
     ok: true,
     provider: r.provider,
     promptVersion: PROMPT_VERSION + '/' + r.provider,
-    attempts: Number(r.attempts) || 1,
+    attempts: totalAttempts,
     verdict: {
       language,
       purpose: String(verdict.purpose || 'other').slice(0, 20),
@@ -380,14 +400,15 @@ async function generateFollowup(ctx) {
     '业务事实只可引用客户档案、CRM 产品与知识库参考、或最近对话中明确证实且适用于该客户的信息。破冰打法只供语气参考，不能当成业务事实。资料缺失时，不声称有新品、市场需求、混装、试单政策、价格、库存、交期或认证。',
     '先回答客户最新提出的问题。已在对话或 CRM 中明确的信息不得再次询问或要求重发。',
     '对付款安全、平台保障、收款账户、付款凭证和付款方式的顾虑，不生成销售跟进或付款承诺，转由人工核实；不要索要银行、卡片或账户信息。',
-    '若客户直接要目录且本上下文含已核实的目录链接，直接给出链接，再最多问一个能帮助筛选的具体问题。',
+    '严禁发送任何目录链接（如 foeve.vip/catalog）、全目录或价目表；新客户要目录时只引导精选 3-5 款，每次最多问 1 个筛选问题。',
     '最多询问一个尚未回答的字段，同一句也不能把产品和数量等两个字段一起问。',
     sceneLines.length ? '【破冰打法】（本次只用以下 ' + sceneLines.length + ' 条）\n' + sceneLines.map(x => '- ' + x).join('\n') : '',
   ].filter(Boolean).join('\n');
+  const isFormatError = (err) => /输出格式无效|JSON 解析失败/.test(String(err || ''));
   const runFollowup = (extraHint) => requestReply([
     { role: 'system', content: extraHint ? systemPrompt + '\n【重写要求】' + extraHint : systemPrompt },
     { role: 'user', content: userPrompt },
-  ], { temperature: extraHint ? 0.35 : 0.65 });
+  ], { temperature: extraHint ? 0.2 : 0.65 });
   const cleanText = (raw) => {
     let t = String(raw || '')
       .replace(/^```(?:\w+)?\s*/i, '').replace(/\s*```$/, '').trim()
@@ -396,7 +417,12 @@ async function generateFollowup(ctx) {
     return renderCompanyLocation(t.slice(0, 1000), address, lang, shop);
   };
   let r = await runFollowup('');
-  if (!r.ok) return { ok: false, error: r.error };
+  const maxJsonRetries = Math.max(0, Number(cfgRef.value?.qualify?.jsonRetries ?? 2));
+  for (let retryIdx = 1; !r.ok && isFormatError(r.error) && retryIdx <= maxJsonRetries; retryIdx++) {
+    logRef.value('WARN', '跟进生成 JSON/格式无效，第 ' + retryIdx + ' 次自动重试：' + r.error);
+    r = await runFollowup('上次输出格式不合法（' + r.error + '），请只返回一个包含 reply 字段的合法 JSON 对象。');
+  }
+  if (!r.ok) return { ok: false, error: r.error, formatFailed: isFormatError(r.error) };
   let text = cleanText(r.value.reply);
   if (text === null) return { ok: true, locationBlocked: true };
   const fuShipping = /货代|仓库|运费|运输|发货|物流|清关|报价|价格|多少钱|\b(?:freight|shipping|shipper|forwarder|warehouse|customs|clearance|price|prices|pricing|quote|quotation|how\s+much|cost|transitaire|entrepôt|flete|almacén)\b|شحن|مستودع|سعر/iu.test((ctx.transcript || '') + '\n' + (ctx.customerText || ''));

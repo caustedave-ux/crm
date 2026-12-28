@@ -360,6 +360,15 @@ function chatTableHasWaPinned() {
   return hasWaPinnedCol;
 }
 
+let hasAutoReplyCol = null;
+function messageTableHasAutoReply() {
+  if (hasAutoReplyCol !== null) return hasAutoReplyCol;
+  try {
+    hasAutoReplyCol = crm.prepare('PRAGMA table_info(wa_messages)').all().some(c => c.name === 'is_auto_reply');
+  } catch (e) { hasAutoReplyCol = false; }
+  return hasAutoReplyCol;
+}
+
 /** 关联会话置顶检查：同账号下同手机号（如 @lid 与 @s.whatsapp.net 双地址）或同一绑定客户的任意会话被 CRM 或 WhatsApp 置顶，均视为置顶 */
 function isRelatedPinned(chat) {
   if (!chat) return false;
@@ -400,42 +409,69 @@ function getLastCustomerMsg(accountId, jid) {
 }
 
 /**
- * 人工是否已接手该会话（跟进轮次专用）。
- * 规则：最后一条我方消息是我方自动回复的，不算接手；否则算人工接手，跟进停下。
- * “是我方自动回复”的判断：文本与 sent_log 里该会话的已发草稿能对上，
- * 或是文件类消息（text 只有“[文件]/[图片]”这类种类标签、比对不上草稿），且 sent_log 里
- * 有机器人在该消息前后 30 分钟内发过文件——机器人自己发的素材包不能算人工接手。
+ * 人工是否已接手该会话（新消息处理、发送前复查与跟进轮次共用）。
+ * 规则：扫描会话历史中所有我方消息（from_me=1），逐条排除机器人自动回复与自动欢迎语：
+ *  1. is_auto_reply=1（CRM/worker 自动回复通道发出）；
+ *  2. last_out_id（worker 最近一次自动回复消息 ID）；
+ *  3. WhatsApp Business 自动欢迎语（logic.isWelcome）；
+ *  4. 兼容旧数据：文本与 sent_log 已发草稿匹配（120 秒内），或文件类消息（text 仅种类标签）
+ *     且 sent_log 在前后 30 分钟内有机器人发文件记录。
+ * 只要存在任意一条非上述机器人/自动欢迎语的我方消息，即判定人工已接手，AI 不再插话。
  */
 function humanTookOver(chat, chatKey) {
-  const last = getLastMsg(chat.account_id, chat.jid);
-  if (!last || Number(last.from_me) !== 1) return false;
-  const ownId=Number(metaGet('last_out_id:'+chatKey,'0'));
-  if (ownId) return Number(last.id)!==ownId;
-  const text = String(last.text || '');
-  if (text) {
+  if (!chat || !crm) return false;
+  let outs = [];
+  try {
+    const hasAuto = typeof messageTableHasAutoReply === 'function' ? messageTableHasAutoReply() : false;
+    outs = crm.prepare(`SELECT id, from_me, text, kind, ts, ${hasAuto ? 'COALESCE(is_auto_reply,0)' : '0'} AS is_auto_reply
+      FROM wa_messages WHERE account_id=? AND chat_jid=? AND from_me=1 ORDER BY id DESC LIMIT 30`)
+      .all(chat.account_id, chat.jid);
+  } catch (e) { return false; }
+  if (!outs.length) return false;
+  const ownId = Number(metaGet('last_out_id:' + chatKey, '0'));
+  let sentRows = [];
+  try {
+    sentRows = state.prepare("SELECT draft, at, file_count FROM sent_log WHERE chat_key=? AND action='sent' ORDER BY id DESC LIMIT 30").all(chatKey);
+  } catch (e) {}
+  for (const m of outs) {
+    if (Number(m.is_auto_reply) === 1) continue;
+    if (ownId && Number(m.id) === ownId) continue;
     try {
-      const drafts = state.prepare("SELECT draft,at FROM sent_log WHERE chat_key=? AND action='sent' AND COALESCE(draft,'')<>'' ORDER BY id DESC LIMIT 20").all(chatKey);
-      for (const d of drafts) {
+      const prevIn = crm.prepare('SELECT ts FROM wa_messages WHERE account_id=? AND chat_jid=? AND from_me=0 AND id<? ORDER BY id DESC LIMIT 1')
+        .get(chat.account_id, chat.jid, m.id);
+      if (prevIn && logic.isWelcome(m, prevIn)) continue;
+    } catch (e) {}
+    const text = String(m.text || '');
+    let matchedBot = false;
+    if (text) {
+      for (const d of sentRows) {
         const dt = String(d.draft || '');
-        if (dt && dt===text && Math.abs(logic.parseTs(last.ts)-logic.parseTs(d.at))<120000) return false;
+        const msgAt = logic.parseTs(m.ts);
+        const logAt = logic.parseTs(d.at);
+        if (dt && dt === text && msgAt !== null && logAt !== null && Math.abs(msgAt - logAt) < 120000) {
+          matchedBot = true;
+          break;
+        }
       }
-    } catch (e) {}
-  }
-
-  // 文件类消息走不到草稿比对：用 sent_log 的发件记录 + 时间 proximity 再认一次机器人
-  const isFileLike = !text || KIND_LABEL_TEXTS.has(text) || String(last.kind || 'text') !== 'text';
-  if (isFileLike) {
-    try {
-      const sent = state.prepare("SELECT at, file_count FROM sent_log WHERE chat_key=? AND action='sent' ORDER BY id DESC LIMIT 1").get(chatKey);
-      if (sent) {
-        const sentAt = logic.parseTs(sent.at);
-        const msgAt = logic.parseTs(last.ts);
-        const fileOk = String(last.kind || 'text') === 'text' || Number(sent.file_count) > 0;
-        if (fileOk && sentAt !== null && msgAt !== null && Math.abs(msgAt - sentAt) <= 30 * 60 * 1000) return false;
+    }
+    if (matchedBot) continue;
+    // 文件类消息走不到草稿比对：用 sent_log 的发件记录 + 时间 proximity 再认一次机器人
+    const isFileLike = !text || KIND_LABEL_TEXTS.has(text) || String(m.kind || 'text') !== 'text';
+    if (isFileLike) {
+      const msgAt = logic.parseTs(m.ts);
+      for (const d of sentRows) {
+        const sentAt = logic.parseTs(d.at);
+        const fileOk = String(m.kind || 'text') === 'text' || Number(d.file_count) > 0;
+        if (fileOk && sentAt !== null && msgAt !== null && Math.abs(msgAt - sentAt) <= 30 * 60 * 1000) {
+          matchedBot = true;
+          break;
+        }
       }
-    } catch (e) {}
+    }
+    if (matchedBot) continue;
+    return true;
   }
-  return true;
+  return false;
 }
 
 function lastAutoReplyAt(chatKey) {
@@ -541,6 +577,11 @@ async function processChat(item) {
 
   if (logic.isPinned(chat) || isRelatedPinned(chat) || afterCustomer(chat,msgId)) {
     recordLog({msgDbId:msgId,chatKey,chatName:chat.name,action:'skip',reason:'置顶、人工接手或已有更新消息'});
+    return true;
+  }
+  if (typeof humanTookOver === 'function' && humanTookOver(chat, chatKey)) {
+    recordLog({ msgDbId: msgId, chatKey, chatName: chat.name, action: 'skip', reason: '人工已接手会话，跳过自动回复' });
+    log('INFO', (chat.name || item.chat_jid) + ' 人工已接手会话，跳过自动回复');
     return true;
   }
   await updateDeepChatStage(item,chat,chatKey);
@@ -691,6 +732,28 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
     }
     if (judge.ok) metaSet('ai_errors',0);
     if (!judge.ok) {
+      if (judge.formatFailed) {
+        const fallbackLang = logic.detectFallbackLanguage
+          ? logic.detectFallbackLanguage(customerText, q && q.language)
+          : logic.normalizeReplyLanguage(q && q.language);
+        const fallbackText = logic.safeFallbackReply
+          ? logic.safeFallbackReply(fallbackLang)
+          : 'Thanks for your message. I have passed your request to our sales specialist, who will reply to you shortly.';
+        log('WARN', '资格判定 JSON/格式连续失败，发送安全兜底并转人工 ' + name + '：' + judge.error);
+        const delivered = await deliver(chat, chatKey, msgId, [{ type: 'text', text: fallbackText }], fallbackText, 'json_fallback', { allowedContext });
+        recordLog({
+          msgDbId: msgId,
+          chatKey,
+          chatName: name,
+          action: 'hold',
+          reason: 'AI JSON解析失败重试后已发安全兜底并转人工：' + judge.error,
+          draft: fallbackText,
+          messageCount: delivered && delivered.sent ? 1 : 0,
+        });
+        const notified = cfg.enabled && typeof notifyHandoff === 'function'
+          && await notifyHandoff(chat, chatKey, 'AI JSON解析失败已发安全兜底：' + judge.error, '已向客户发送安全兜底回复，请人工及时接手', true);
+        return { review: 'AI JSON解析失败，已发安全兜底并转人工', notified };
+      }
       const consecutive=Number(metaGet('ai_errors','0'))+1;
       metaSet('ai_errors',consecutive);
       if (consecutive>=3) {
@@ -700,7 +763,7 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
       const failures = priorErrors.length;
       if (failures >= 2) {
         recordLog({ msgDbId: msgId, chatKey, chatName: name, action: 'hold', reason: 'AI 连续判定失败，转人工：' + judge.error });
-        const notified=cfg.enabled && await notifyHandoff(chat, chatKey, judge.error, '连续三次判定失败，未向客户发送消息', true);
+        const notified=cfg.enabled && typeof notifyHandoff === 'function' && await notifyHandoff(chat, chatKey, judge.error, '连续三次判定失败，未向客户发送消息', true);
         return {review:'AI 连续三次判定失败，需人工处理',notified};
       }
       recordLog({ msgDbId: msgId, chatKey, chatName: name, action: 'error', reason: '资格判定失败：' + judge.error });
@@ -974,16 +1037,27 @@ async function deliver(chat, chatKey, msgId, sends, summary, tag, opts) {
     return { sent: false, skipped: true };
   }
   const freshLast = getLastMsg(chat.account_id, chat.jid);
+  const humanActive = typeof humanTookOver === 'function' && humanTookOver(chat, chatKey);
+  if (humanActive) {
+    recordLog({ msgDbId: msgId, chatKey, chatName: chat.name, action: 'skip', reason: '发送前检测到人工已接手，放弃' });
+    return { skipped: true };
+  }
   if (freshLast && (opts?.skipHumanCheck
-      ? (Number(getLastCustomerMsg(chat.account_id,chat.jid)?.id)!==Number(msgId) || humanTookOver(chat,chatKey))
+      ? (Number(getLastCustomerMsg(chat.account_id,chat.jid)?.id)!==Number(msgId))
       : afterCustomer(chat,msgId))) return {skipped:true};
-  const unsafe=sends.filter(s=>s.type==='text').map(s=>logic.unsafeDraft(s.text, opts?.allowedContext)).find(Boolean);
-  if (unsafe && tag!==FACEBOOK_CLOSING_TAG) {
-    recordLog({msgDbId:msgId,chatKey,chatName:chat.name,action:'hold',reason:unsafe+'，请人工审核'});
-    if (cfg.enabled && opts?.skipHumanCheck) {
-      await notifyHandoff(chat,chatKey,unsafe,'跟进草稿已拦截',true);
+  const unsafeText = sends.filter(s => s.type === 'text').map(s => logic.unsafeDraft(s.text, opts?.allowedContext)).find(Boolean);
+  const unsafeFile = sends.filter(s => s.type === 'file')
+    .map(s => (logic.isBlockedCatalogOrPriceFile && logic.isBlockedCatalogOrPriceFile(s.path)) ? '含全目录/价目表文件，禁止自动发送' : '')
+    .find(Boolean);
+  const unsafe = unsafeText || unsafeFile;
+  if (unsafe && tag !== FACEBOOK_CLOSING_TAG) {
+    recordLog({ msgDbId: msgId, chatKey, chatName: chat.name, action: 'hold', reason: unsafe + '，已拦截并转人工', draft: summary });
+    log('WARN', (chat.name || chat.jid) + ' 发送出口硬拦截：' + unsafe + '，转人工');
+    if (cfg.enabled && typeof notifyHandoff === 'function') {
+      const note = opts?.skipHumanCheck ? '跟进草稿已拦截' : '自动回复命中发送出口拦截，请人工跟进';
+      await notifyHandoff(chat, chatKey, unsafe, note, !!opts?.skipHumanCheck);
     }
-    return {skipped:true};
+    return { skipped: true, held: true, reason: unsafe };
   }
   const job=queue?.get(chatKey);
   if (job && job.last_customer_id!==msgId) return {skipped:true};
@@ -1606,6 +1680,7 @@ function createTestHarness(opts) {
   cfg = o.cfg || loadConfig();
   cookieUserId = Number(o.cookieUserId) || 0;
   hasWaPinnedCol = null;
+  hasAutoReplyCol = null;
   customMaterialsDir = o.materialsDir || '';
   testTransport = o.transport;
   state = o.state || new DatabaseSync(':memory:');
