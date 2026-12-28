@@ -246,7 +246,11 @@ async function judge(ctx, previousFailure = '') {
   const shop = shopAddress(getSetting);
   const address = verifiedCompanyAddress(getSetting('company.address', ''));
   const contactPhone = String(getSetting('company.tel', '') || '').trim();
-  const phonePrompt = contactPhone ? '\n\n【我方已核实联系电话】' + contactPhone + '。仅在客户主动索要联系电话、WhatsApp/电话沟通方式或来访联系号码时如实提供该号码；不得主动群发推销，不得编造其他号码。' : '';
+  const contactWechat = String(getSetting('company.wechat', '') || '').trim();
+  const contactBits = [];
+  if (contactPhone) contactBits.push('电话/WhatsApp：' + contactPhone);
+  if (contactWechat) contactBits.push('WeChat（微信）：' + contactWechat);
+  const phonePrompt = contactBits.length ? '\n\n【我方已核实联系方式】' + contactBits.join('；') + '。仅在客户主动索要联系电话、微信（WeChat）、通话方式或来访联系号码时如实提供；不得主动推销，不得编造其他号码。' : '';
   const userPrompt = conversationContext(ctx).join('\n');
   // 破冰打法：优先结合客户最近几条连续消息判场景，避免先发文字后补图时退回 general
   const sceneLines = icebreakerLines(sceneOfText(ctx.recentCustomerText || ctx.customerText), 2);
@@ -340,7 +344,11 @@ async function generateFollowup(ctx) {
   const shop = shopAddress(getSetting);
   const address = verifiedCompanyAddress(getSetting('company.address', ''));
   const contactPhone = String(getSetting('company.tel', '') || '').trim();
-  const phonePrompt = contactPhone ? '【我方已核实联系电话】' + contactPhone + '（仅在客户索要电话或来访联系时提供，不得编造其他号码）。' : '';
+  const contactWechat = String(getSetting('company.wechat', '') || '').trim();
+  const contactBits = [];
+  if (contactPhone) contactBits.push('电话/WhatsApp：' + contactPhone);
+  if (contactWechat) contactBits.push('WeChat：' + contactWechat);
+  const phonePrompt = contactBits.length ? '【我方已核实联系方式】' + contactBits.join('；') + '（仅在客户索要电话、微信或来访联系时提供，不得编造其他号码）。' : '';
   const angle = ctx.angle === 'closing' ? 'closing' : (ctx.angle === 'offer' ? 'offer' : 'new');
   const lang = normalizeReplyLanguage(ctx.language);
   const angleHint = angle === 'closing'
