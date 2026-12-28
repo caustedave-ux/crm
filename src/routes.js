@@ -1875,6 +1875,27 @@ function registerRoutes(app, router) {
     const dest = /^\/(?!\/)/.test(back) ? back.replace(/[\r\n]/g, '') : '/products';
     ok(ctx, '进货价已更新：' + p.name, dest);
   });
+  router.post('/products/:id/ready-stock', (ctx) => {
+    const wantsJson = String(ctx.req.headers['x-requested-with'] || '').toLowerCase() === 'xmlhttprequest'
+      || String(ctx.req.headers.accept || '').includes('application/json');
+    const p = get('SELECT id, ready_stock FROM products WHERE id=?', ctx.params.id);
+    if (!p) {
+      if (wantsJson) return ctx.res.json(404, { ok: false, error: '产品不存在' });
+      return fail(ctx, '产品不存在', '/products');
+    }
+    const nextVal = ctx.body.ready_stock !== undefined ? (String(ctx.body.ready_stock) === '1' ? 1 : 0) : (Number(p.ready_stock) ? 0 : 1);
+    run('UPDATE products SET ready_stock=?, updated_at=? WHERE id=?', nextVal, nowStr(), p.id);
+    if (wantsJson) return ctx.res.json(200, { ok: true, id: p.id, ready_stock: nextVal });
+    const back = String(ctx.body.back || '');
+    const dest = /^\/(?!\/)/.test(back) ? back.replace(/[\r\n]/g, '') : '/products';
+    ok(ctx, nextVal ? '已加入现货发图池' : '已移出现货发图池', dest);
+  });
+  router.post('/products/ready-stock/sync-from-stock', (ctx) => {
+    const r = run("UPDATE products SET ready_stock=1, updated_at=? WHERE COALESCE(stock,0)>0 AND COALESCE(image,'')<>'' AND COALESCE(status,'在售')<>'停产'", nowStr());
+    const back = String(ctx.body.back || '');
+    const dest = /^\/(?!\/)/.test(back) ? back.replace(/[\r\n]/g, '') : '/products?ready_stock=1';
+    ok(ctx, `已按库存 > 0 自动标记 ${Number(r.changes) || 0} 款有图产品为现货可发图`, dest);
+  });
   router.post('/products/:id/delete', (ctx) => {
     const p = get('SELECT * FROM products WHERE id=?', ctx.params.id);
     if (!p) return fail(ctx, '产品不存在', '/products');

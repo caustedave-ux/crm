@@ -1738,6 +1738,7 @@ function productsPage(ctx) {
   const matFilter = String(ctx.query.material || '').trim();
   const statusFilter = String(ctx.query.status || '').trim();
   const posFilter = String(ctx.query.positioning || '').trim();
+  const readyStockOnly = String(ctx.query.ready_stock || '') === '1';
   const where = ['1=1']; const params = [];
   // LIKE 通配符转义（L8）：搜“%”不能匹配全部产品；ESCAPE '\' 让 \% \_ 按字面匹配
   const likeEsc = (s) => '%' + String(s).replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_') + '%';
@@ -1747,6 +1748,8 @@ function productsPage(ctx) {
   if (statusFilter) { where.push("COALESCE(status,'在售')=?"); params.push(statusFilter); }
   if (posFilter === '__none__') { where.push("COALESCE(positioning,'')=''"); }
   else if (posFilter) { where.push('positioning=?'); params.push(posFilter); }
+  if (readyStockOnly) { where.push('COALESCE(ready_stock,0)=1'); }
+  const readyStockTotal = Number((get("SELECT COUNT(*) n FROM products WHERE COALESCE(ready_stock,0)=1 AND COALESCE(status,'在售')<>'停产'") || {}).n) || 0;
   let rows = all(`SELECT * FROM products WHERE ${where.join(' AND ')} ORDER BY id DESC`, ...params);
   const en = ctx.query.en || "";
   const sortParam = ctx.query.sort || "";
@@ -1774,7 +1777,7 @@ function productsPage(ctx) {
   const catName = {}; categories.forEach(c => { catName[c.id] = c.name; });
   const materials = all("SELECT DISTINCT material FROM products WHERE material<>'' ORDER BY material").map(r => r.material);
   const keepParams = (overrides) => {
-    const o = Object.assign({ sort: sortParam, en: en, search: kw, category: catFilter || '', material: matFilter, status: statusFilter, positioning: posFilter }, overrides || {});
+    const o = Object.assign({ sort: sortParam, en: en, search: kw, category: catFilter || '', material: matFilter, status: statusFilter, positioning: posFilter, ready_stock: readyStockOnly ? '1' : '' }, overrides || {});
     return Object.entries(o).filter(([, v]) => v !== '' && v !== undefined && v !== null).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
   };
   const allEn = all("SELECT name_en FROM products");
@@ -1798,7 +1801,7 @@ function productsPage(ctx) {
   const enOptions = [['', '全部英文品名'], ...grpNames.map(k => [k, `${k === '__none__' ? '未填英文品名' : k} (${counts[k]})`])];
   const sorts = [['', '品名 A–Z'], ['stock_desc', '库存从高到低'], ['stock_asc', '库存从低到高'], ['low', '缺货优先']];
   const extraCount = [catFilter, matFilter, statusFilter, posFilter].filter(Boolean).length;
-  const hasFilters = Boolean(extraCount || kw || en);
+  const hasFilters = Boolean(extraCount || kw || en || readyStockOnly);
   const pageLink = (n, label, icon) => n < 1 || n > pageCount ? `<button disabled aria-label="${label}" class="btn btn-sm"><i class="bi bi-${icon}"></i></button>`
     : `<a class="btn btn-sm" aria-label="${label}" href="/products?${esc(keepParams({ page: n }))}"><i class="bi bi-${icon}"></i></a>`;
   const pager = pageCount > 1 ? `<nav class="pc-pager" aria-label="产品翻页">
@@ -1838,6 +1841,7 @@ function productsPage(ctx) {
           <small class="pc-state ${stock > 0 ? stockLabel === '正常' ? 'pc-good' : 'pc-warning' : ''}">${stockLabel}</small></span>
         <span class="pc-cost"><span class="pc-mobile">进货价 </span><small>${currency}</small> ${priceFormat.format(Number(p.cost_price) || 0)}</span>
         <div class="pc-actions">
+          <button type="button" class="btn btn-sm ${Number(p.ready_stock) ? 'btn-success' : 'btn-outline-secondary'} js-ready-stock-btn" data-id="${p.id}" data-val="${Number(p.ready_stock) ? '1' : '0'}" title="开启后客户问现货时机器人可自动发送该产品图片">${Number(p.ready_stock) ? '<i class="bi bi-check-circle-fill"></i> 现货发图' : '设为现货'}</button>
           <a href="${url}/edit?back=${encodeURIComponent(backTarget)}">编辑</a>
           <button type="button" class="btn btn-sm" data-bs-toggle="collapse" data-bs-target="#ops-${p.id}" aria-expanded="false" aria-controls="ops-${p.id}" aria-label="${esc(p.name)} 的更多操作">更多 <i class="bi bi-chevron-down"></i></button>
         </div>
@@ -1874,6 +1878,9 @@ function productsPage(ctx) {
     <div class="pc-head">
       <h1>产品信息 <small>${hasFilters ? '筛选结果 ' : ''}${totalCount} 个产品</small></h1>
       <div class="pc-buttons">
+        <a class="btn ${readyStockOnly ? 'btn-outline-secondary' : 'btn-dark'}" href="/products">全部产品</a>
+        <a class="btn ${readyStockOnly ? 'btn-success' : 'btn-outline-success'}" href="/products?ready_stock=1"><i class="bi bi-box-seam"></i> 现货 / Stock (${readyStockTotal})</a>
+        <form method="post" action="/products/ready-stock/sync-from-stock" class="d-inline" onsubmit="return confirm('将所有当前库存 > 0 且有图的产品自动标为「现货可发图」？')"><input type="hidden" name="back" value="${esc(backTarget)}"><button class="btn btn-outline-success" type="submit" title="按库存>0批量勾选现货发图"><i class="bi bi-magic"></i> 按库存同步现货</button></form>
         <button class="btn btn-outline-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#pc-import" aria-controls="pc-import" aria-expanded="false"><i class="bi bi-upload"></i> Excel 导入</button>
         <a class="btn btn-primary" href="/products/new"><i class="bi bi-plus-lg"></i> 新建产品</a>
       </div>
@@ -1890,6 +1897,7 @@ function productsPage(ctx) {
     </div>
     <div class="pc-sheet">
       <form class="pc-filters" action="/products" method="get" role="search" aria-label="产品筛选">
+        ${readyStockOnly ? '<input type="hidden" name="ready_stock" value="1">' : ''}
         <div class="pc-toolbar">
           <div class="pc-search"><i class="bi bi-search"></i><input type="search" class="form-control" name="search" value="${esc(kw)}" aria-label="搜索品名、型号或颜色" placeholder="搜索品名、型号或颜色"></div>
           ${pick('en', '英文品名', en, enOptions, true)}
@@ -1912,7 +1920,7 @@ function productsPage(ctx) {
         ${rowsHtml}<footer class="pc-foot"><span>第 ${(safePage - 1) * PAGE_SIZE + 1}–${Math.min(totalCount, safePage * PAGE_SIZE)} 个，共 ${totalCount} 个</span>${pager}</footer>`
         : `<div class="pc-empty">${hasFilters ? '没有符合条件的产品　<a href="/products">清空筛选</a>' : '还没有产品　<a href="/products/new">新建产品</a>'}</div>`}
     </div>
-  </div>${addCategoryModalHtml(categories, backTarget)}`;
+  </div>${addCategoryModalHtml(categories, backTarget)}<script>(function(){document.querySelectorAll('.js-ready-stock-btn').forEach(function(btn){btn.addEventListener('click',async function(){var id=btn.dataset.id,next=btn.dataset.val==='1'?'0':'1';btn.disabled=true;try{var r=await fetch('/products/'+encodeURIComponent(id)+'/ready-stock',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Requested-With':'XMLHttpRequest','Accept':'application/json'},body:'ready_stock='+next});var d=await r.json();if(!d.ok)throw Error(d.error||'操作失败');btn.dataset.val=d.ready_stock?'1':'0';btn.className='btn btn-sm '+(d.ready_stock?'btn-success':'btn-outline-secondary')+' js-ready-stock-btn';btn.innerHTML=d.ready_stock?'<i class="bi bi-check-circle-fill"></i> 现货发图':'设为现货';}catch(e){alert(e.message);}finally{btn.disabled=false;}});});})();</script>`;
   return page({ title: '产品信息', productCatalog: true, active: 'products', user: ctx.user, content, flash: ctx.flash() });
 }
 
@@ -2405,9 +2413,12 @@ function miniStat(label, value) {
   const kw = ctx.query.search || '';
   const en = ctx.query.en || '';
   const includeZero = ctx.query.inc === '1';
+  const readyStockOnly = String(ctx.query.ready_stock || '') === '1';
   const where = ['1=1']; const params = [];
   if (kw) { where.push('(name LIKE ? OR name_en LIKE ? OR model LIKE ? OR color LIKE ?)'); const k = '%' + kw + '%'; params.push(k, k, k, k); }
-  if (!includeZero) where.push('stock <> 0');
+  if (!includeZero && !readyStockOnly) where.push('stock <> 0');
+  if (readyStockOnly) where.push('COALESCE(ready_stock,0)=1');
+  const readyStockTotal = Number((get("SELECT COUNT(*) n FROM products WHERE COALESCE(ready_stock,0)=1 AND COALESCE(status,'在售')<>'停产'") || {}).n) || 0;
   let rows = all(`SELECT * FROM products WHERE ${where.join(' AND ')} ORDER BY id DESC`, ...params);
   const normEn = function (p) { return String(p.name_en || '').trim(); };
   if (en) {
@@ -2447,7 +2458,7 @@ function miniStat(label, value) {
   const pageOptions = Array.from({ length: pageCount }, function (_, i) {
     return '<option value="' + (i + 1) + '"' + ((i + 1) === safePage ? ' selected' : '') + '>' + (i + 1) + '</option>';
   }).join('');
-  const baseQs = (kw ? '&search=' + encodeURIComponent(kw) : '') + (en ? '&en=' + encodeURIComponent(en) : '') + (includeZero ? '&inc=1' : '');
+  const baseQs = (kw ? '&search=' + encodeURIComponent(kw) : '') + (en ? '&en=' + encodeURIComponent(en) : '') + (includeZero ? '&inc=1' : '') + (readyStockOnly ? '&ready_stock=1' : '');
   const pagination = pageCount >= 1 ? '<nav><ul class="pagination pagination-sm mb-0">' + (function () {
     let h = '';
     for (let i = 1; i <= pageCount; i++) h += '<li class="page-item ' + (i === safePage ? 'active' : '') + '"><a class="page-link" href="/stock?page=' + i + baseQs + '">' + i + '</a></li>';
@@ -2481,20 +2492,25 @@ function miniStat(label, value) {
           <input type="number" name="delta" step="any" value="0" class="form-control form-control-sm" style="width:78px">
           <button class="btn btn-sm btn-outline-success" style="white-space:nowrap">出入库</button>
         </form>
-        <a class="btn btn-sm btn-outline-primary" href="/products/${p.id}/edit?back=${encodeURIComponent(stockBack)}">编辑</a>
+        <div class="d-flex gap-1 justify-content-end">
+          <button type="button" class="btn btn-sm ${Number(p.ready_stock) ? 'btn-success' : 'btn-outline-secondary'} js-ready-stock-btn" data-id="${p.id}" data-val="${Number(p.ready_stock) ? '1' : '0'}" title="开启后机器人可发送该产品现货图">${Number(p.ready_stock) ? '<i class="bi bi-check-circle-fill"></i> 现货发图' : '设为现货'}</button>
+          <a class="btn btn-sm btn-outline-primary" href="/products/${p.id}/edit?back=${encodeURIComponent(stockBack)}">编辑</a>
+        </div>
       </td>
     </tr>`;
   }).join('') || emptyRow(9, '暂无产品，先到产品信息新建');
   const content = `
-    ${pageHead('库存管理', '库存集中看板：箱数 / 装箱数 / 总数量 / 进货价 / 客户平均卖价', `<a class="btn btn-outline-primary" href="/stock/movements"><i class="bi bi-journal-text"></i> 库存流水</a> <a class="btn btn-primary" href="/products/new"><i class="bi bi-plus-lg"></i> 新建产品</a>`)}
+    ${pageHead('库存管理', '库存集中看板：箱数 / 装箱数 / 总数量 / 进货价 / 客户平均卖价', `<a class="btn ${readyStockOnly ? 'btn-success' : 'btn-outline-success'}" href="${readyStockOnly ? '/stock' : '/stock?ready_stock=1'}"><i class="bi bi-box-seam"></i> ${readyStockOnly ? '查看全部库存' : '现货发图池 (' + readyStockTotal + ')'}</a> <form method="post" action="/products/ready-stock/sync-from-stock" class="d-inline" onsubmit="return confirm('将所有当前库存 > 0 且有图的产品自动标为「现货可发图」？')"><input type="hidden" name="back" value="${esc(stockBack)}"><button class="btn btn-outline-success" type="submit"><i class="bi bi-magic"></i> 按库存同步现货</button></form> <a class="btn btn-outline-primary" href="/stock/movements"><i class="bi bi-journal-text"></i> 库存流水</a> <a class="btn btn-primary" href="/products/new"><i class="bi bi-plus-lg"></i> 新建产品</a>`)}
     <div class="row g-3 mb-3">
       ${miniStat('产品款数', totalCount + ' 款')}
       ${miniStat('在库总数量', numFmt(sumStock) + ' 件')}
+      ${miniStat('机器人现货发图池', readyStockTotal + ' 款')}
       ${miniStat('待补货', lowCount + ' 款')}
     </div>
     ${card({ body: `
       <form class="row g-2 mb-3 align-items-center" method="get">
         ${includeZero ? '<input type="hidden" name="inc" value="1">' : ''}
+        ${readyStockOnly ? '<input type="hidden" name="ready_stock" value="1">' : ''}
         <div class="col-md-3"><input class="form-control" name="search" value="${esc(kw)}" placeholder="搜索品名 / 货号 / 颜色"></div>
         <div class="col-md-3 d-flex align-items-center gap-1"><span class="text-muted small text-nowrap">产品分类</span>${enSelect}</div>
         <div class="col-auto"><button class="btn btn-outline-primary"><i class="bi bi-search"></i> 搜索</button></div>
@@ -2507,7 +2523,8 @@ function miniStat(label, value) {
       <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
         <span class="text-muted small">共 ${totalCount} 款 · 第 ${safePage}/${pageCount} 页 · 说明：箱数×装箱数=总数量参考值；实际库存以当前库存为准</span>
         ${pagination}
-      </div>` })}`;
+      </div>` })}
+    <script>(function(){document.querySelectorAll('.js-ready-stock-btn').forEach(function(btn){btn.addEventListener('click',async function(){var id=btn.dataset.id,next=btn.dataset.val==='1'?'0':'1';btn.disabled=true;try{var r=await fetch('/products/'+encodeURIComponent(id)+'/ready-stock',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Requested-With':'XMLHttpRequest','Accept':'application/json'},body:'ready_stock='+next});var d=await r.json();if(!d.ok)throw Error(d.error||'操作失败');btn.dataset.val=d.ready_stock?'1':'0';btn.className='btn btn-sm '+(d.ready_stock?'btn-success':'btn-outline-secondary')+' js-ready-stock-btn';btn.innerHTML=d.ready_stock?'<i class="bi bi-check-circle-fill"></i> 现货发图':'设为现货';}catch(e){alert(e.message);}finally{btn.disabled=false;}});});})();</script>`;
   return page({ title: '库存管理', active: 'stock', user: ctx.user, content, flash: ctx.flash() });
 }
 

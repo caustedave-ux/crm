@@ -98,15 +98,17 @@ function matchProducts(crm, queryText, opts) {
   const posHint = o.positioningHint || detectPositioningHint(queryText);
   const terms = extractSearchTerms(queryText);
   try {
+    const hasReadyCol = crm.prepare('PRAGMA table_info(products)').all().some(c => c.name === 'ready_stock');
     const rows = crm.prepare(`
       SELECT p.id, p.name, p.name_en, p.model, p.unit, p.price, p.currency,
              p.material, p.finish, p.moq, p.moq_unit, p.lead_time_days,
-             p.pcs_per_ctn, p.stock, p.positioning, p.specs, p.description, p.notes,
+             p.pcs_per_ctn, p.stock, ${hasReadyCol ? 'COALESCE(p.ready_stock,0)' : '0'} AS ready_stock,
+             p.positioning, p.specs, p.description, p.notes,
              c.name AS category_name
       FROM products p
       LEFT JOIN product_categories c ON c.id = p.category_id
       WHERE COALESCE(p.status,'在售')<>'停产'
-      ORDER BY p.updated_at DESC, p.id DESC
+      ORDER BY ${hasReadyCol ? 'COALESCE(p.ready_stock,0) DESC,' : ''} p.updated_at DESC, p.id DESC
       LIMIT 300
     `).all();
     if (!rows.length) return [];
@@ -131,7 +133,7 @@ function matchProducts(crm, queryText, opts) {
       if (!terms.length && p.positioning) score += 1;
       if (score > 0 || !terms.length) scored.push({ p, score });
     }
-    scored.sort((a, b) => b.score - a.score || (Number(b.p.stock) > 0 ? 1 : 0) - (Number(a.p.stock) > 0 ? 1 : 0) || b.p.id - a.p.id);
+    scored.sort((a, b) => b.score - a.score || (Number(b.p.ready_stock) ? 1 : 0) - (Number(a.p.ready_stock) ? 1 : 0) || (Number(b.p.stock) > 0 ? 1 : 0) - (Number(a.p.stock) > 0 ? 1 : 0) || b.p.id - a.p.id);
     return scored.slice(0, limit).map(x => x.p);
   } catch (e) {
     return [];
@@ -180,7 +182,8 @@ function formatProductLine(p) {
   if (Number(p.moq) > 0) parts.push('MOQ:' + Number(p.moq) + (p.moq_unit || p.unit || 'PCS'));
   if (Number(p.pcs_per_ctn) > 0) parts.push('装箱:' + Number(p.pcs_per_ctn) + 'pcs/ctn');
   if (Number(p.lead_time_days) > 0) parts.push('交期:' + Number(p.lead_time_days) + '天');
-  if (Number(p.stock) > 0) parts.push('有现货');
+  if (Number(p.ready_stock) === 1) parts.push('【现货·3天发货】');
+  else if (Number(p.stock) > 0) parts.push('有现货');
   if (Number(p.price) > 0) parts.push('参考价:' + (p.currency || 'USD') + Number(p.price));
   if (p.specs) parts.push('规格:' + String(p.specs).replace(/\s+/g, ' ').slice(0, 80));
   return '- ' + parts.join('｜');

@@ -864,6 +864,7 @@ ensureColumn('wa_messages', 'pinned_at', "TEXT DEFAULT ''");
   ensureColumn('products', 'description', "TEXT DEFAULT ''");
   // 产品定位分类（2026-11-23）：''=未分类、'高端款'、'高流通款'；自动回复挑款按此字段选，未分类不参与自动挑款
   ensureColumn('products', 'positioning', "TEXT DEFAULT ''");
+  ensureColumn('products', 'ready_stock', "INTEGER DEFAULT 0");
   ensureColumn('knowledge_articles', 'product_id', "INTEGER");
   run('CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id)');
   run('CREATE INDEX IF NOT EXISTS idx_knowledge_articles_product ON knowledge_articles(product_id)');

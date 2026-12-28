@@ -759,8 +759,8 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
     }
     return !!(delivered && (delivered.sent || delivered.dry || delivered.skipped));
   }
-  // send_material：按目的准备素材
-  const material = prepareMaterial(decision.purpose);
+  // send_material：按目的准备素材（现货场景传客户需求文本，优先匹配现货发图池中最相关产品图）
+  const material = prepareMaterial(decision.purpose, customerText);
   // 额度/缺素材类 hold 不走“客户给出具体需求”类型的强通知（M3）：不调 notifyHandoff，
   // 否则会占 24 小时去重位并顶着转人工标题弹窗，之后真正的转人工通知会被服务端去重吞掉；
   // AI 已生成的回复有就照常发给客户，不丢弃。
@@ -1075,9 +1075,48 @@ function findCatalogFile() {
   return files.length ? path.join(dir, files[0]) : '';
 }
 
-/** 找现货图片：优先 materials/stock 目录，再按配置从 products 表取 image 路径 */
-function findStockImages() {
+/** 找现货图片：优先从 products 表标记了 ready_stock=1 的现货发图池按客户需求智能匹配；若未标记则回退 materials/stock 目录或最近更新产品图 */
+function findStockImages(queryText) {
   const q = cfg.qualify || {};
+  const stockLimit = logic.stockCap(q.maxStockImages);
+  const limitStock = list => list.slice(0, stockLimit);
+  const resolveImg = (img) => {
+    const s = String(img || '').trim();
+    if (!s) return '';
+    const abs = path.resolve(DIR, '..', s.replace(/^\//, ''));
+    return fs.existsSync(abs) ? abs : '';
+  };
+
+  // 1) 优先读 CRM 产品库「现货发图池（ready_stock=1）」，并按客户聊到的关键词智能挑图
+  if (q.stockFromProducts !== false && crm) {
+    try {
+      const hasReadyCol = crm.prepare('PRAGMA table_info(products)').all().some(c => c.name === 'ready_stock');
+      if (hasReadyCol) {
+        const readyRows = crm.prepare(`
+          SELECT p.id, p.name, p.name_en, p.model, p.color, p.material, p.finish, p.positioning, p.image, p.stock,
+                 c.name AS category_name
+          FROM products p LEFT JOIN product_categories c ON c.id=p.category_id
+          WHERE COALESCE(p.ready_stock,0)=1 AND COALESCE(p.image,'')<>'' AND COALESCE(p.status,'在售')<>'停产'
+          ORDER BY p.updated_at DESC, p.id DESC
+          LIMIT 200
+        `).all();
+        if (readyRows.length) {
+          const terms = queryText && contextHelper && contextHelper.extractSearchTerms ? contextHelper.extractSearchTerms(queryText) : [];
+          const scored = readyRows.map(p => {
+            const hay = [p.name, p.name_en, p.model, p.color, p.material, p.finish, p.positioning, p.category_name].filter(Boolean).join(' ').toLowerCase();
+            let score = 0;
+            for (const t of terms) if (hay.includes(t)) score += t.length > 2 ? 5 : 2;
+            return { p, score, abs: resolveImg(p.image) };
+          }).filter(x => x.abs);
+          scored.sort((a, b) => b.score - a.score || (Number(b.p.stock) > 0 ? 1 : 0) - (Number(a.p.stock) > 0 ? 1 : 0) || b.p.id - a.p.id);
+          const picked = [...new Set(scored.map(x => x.abs))];
+          if (picked.length) return limitStock(picked);
+        }
+      }
+    } catch (e) { log('WARN', '读取现货发图池失败：' + e.message); }
+  }
+
+  // 2) 回退 materials/stock 目录（含 PDF 优先规则）
   const out = [];
   const stockDir = path.join(materialsDir(), 'stock');
   if (fs.existsSync(stockDir)) {
@@ -1088,11 +1127,9 @@ function findStockImages() {
     const selected = q.stockPreferPdf !== false && pdfs.length ? pdfs : pdfs.concat(images);
     for (const f of selected) out.push(path.join(stockDir, f));
   }
-  const stockLimit = logic.stockCap(q.maxStockImages);
-  const limitStock = list => list.slice(0, stockLimit);
   if (out.length || !q.stockFromProducts) return limitStock(out);
 
-  // 从主库 products 取图片路径
+  // 3) 兜底：按 stockProductIds 或最近更新的产品图
   try {
     let rows;
     const ids = String(q.stockProductIds || '').split(',').map(s => parseInt(s, 10)).filter(Boolean);
@@ -1104,21 +1141,17 @@ function findStockImages() {
       rows = stockLimit > 0 ? crm.prepare(sql).all(stockLimit) : crm.prepare(sql).all();
     }
     for (const r of rows) {
-      const img = String(r.image || '');
-      if (!img) continue;
-      // image 形如 /uploads/products/xxx.jpg → 映射到磁盘
-      const rel = img.replace(/^\//, '');
-      const abs = path.resolve(DIR, '..', rel);
-      if (fs.existsSync(abs)) out.push(abs);
+      const abs = resolveImg(r.image);
+      if (abs) out.push(abs);
     }
   } catch (e) { log('WARN', '读取产品图片失败：' + e.message); }
   return limitStock(out);
 }
 
 /** 按目的准备素材文件列表 */
-function prepareMaterial(purpose) {
+function prepareMaterial(purpose, queryText) {
   const p = logic.normalizePurpose(purpose);
-  if (p === 'stock') return { kind: 'stock', files: findStockImages() };
+  if (p === 'stock') return { kind: 'stock', files: findStockImages(queryText) };
   if (p === 'quote') {
     // 报价：若 materials 里有专门报价文件就用，否则回落到画册（并提示人工补正式报价）
     const dir = materialsDir();
