@@ -105,8 +105,8 @@
 - [catalog] 严禁一次问两个问题，也不要在未聊到运输前主动问货代地址或中国仓库。客户选了几款后可问 “How many pcs of each do you need?”，标准起订量 200 pcs/款（如看 5 箱广告活动款，请发具体型号由人工核对）。
 - [catalog] 老客户（已有成交或报价记录）要目录：不走三个问题，直接给目录和报价。
 - [catalog] 挑款只按产品定位字段 positioning 选：高端精品客户只挑定位=高端款，大众流通客户只挑定位=高流通款，定位为空的产品不参与自动挑款（人工可手动补）；不按材质推断定位。
-- [quote] 发图或问价先回应客户要买的产品。只有当前型号、规格、数量档和贸易条款对应的有效报价资料时，才可说明参考价及其依据。缺资料时只问一个直接影响价格且没问过的信息。
-- [quote] 只问价格且没说哪款，可问 “Which item would you like a price for?” 款式规格已定，问 “How many pcs do you need?” 数量已明时，按实际需要确认是否含锁芯、材质或包装中的一项。
+- [quote] 发图或问价先回应客户要买的产品。若尚未确认物流方式，可顺便自然问一句在当地有没有清关能力或有没有中国货代（shipping agent in China）帮忙收货（合并为一个问句、仅 1 个问号，如 “Do you handle customs clearance locally, or do you have a shipping agent in China to receive the goods?”）。
+- [quote] 只有当前型号、规格、数量档和贸易条款对应的有效报价资料时，才可说明参考价及其依据。只问价格且没说哪款时，先问 “Which item would you like a price for?”；款式已定但缺数量时问 “How many pcs do you need?”。
 - [shipping] 客户无中国货代、问门到门/DDP 运费时：先确认目的地与订单数量，再交由人工核算 DDP 费用；不自行编造运费、清关或到货日期。
 - [shipping] 客户已有中国货代且进入发货阶段时，再核对仓库地址和唛头。
 - [smart_lock] 智能锁和酒店锁目前为主推产品，发卡器（encoder）和卡片（card）均可单卖；具体型号、门厚或数量明确后按流程报价或转人工。

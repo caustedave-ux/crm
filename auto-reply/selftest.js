@@ -678,9 +678,9 @@ t('12-25 审计修复：拦一次多问、拦已报数量仍反问、拦未谈�
   assert.strictEqual(L.hasBlockedQuestion('How many sets do you need?', [], { customerText: 'I need 10000 sets' }), true);
   assert.strictEqual(L.hasBlockedQuestion('How many sets do you need?', [], { quantityGiven: true }), true);
   assert.strictEqual(L.hasBlockedQuestion('Are you targeting premium or mass market?', [], { quantityGiven: true }), false);
-  // 未聊到物流前禁止主动问货代/中国仓库
+  // 未聊到物流前禁止主动问货代/中国仓库；询价或聊到物流时放行清关能力/中国货代单问句
   assert.strictEqual(L.hasBlockedQuestion('Do you have a shipping agent in China?', [], { allowShippingQuestion: false }), true);
-  assert.strictEqual(L.hasBlockedQuestion('Do you have a shipping agent in China?', [], { allowShippingQuestion: true }), false);
+  assert.strictEqual(L.hasBlockedQuestion('Do you have customs clearance capability locally, or a shipping agent in China to receive the goods?', [], { allowShippingQuestion: true }), false);
   // MOQ 统一 200 pcs/model + 5 cartons 转人工核对
   assert(qualify.includes('200 pcs / model') && qualify.includes('5 箱广告活动款'));
   // 按日审计导出接口存在

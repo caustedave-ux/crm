@@ -110,7 +110,7 @@ const PROMPT_VERSION = 'v2.15';
 const CONVERSATION_RULES = [
   '【本账号人工回复习惯】用简短日常口语，通常一两句。能直接回答就先答，不复述整段需求。英文常用 I、you、pcs、cartons，其他语言自然表达。示例只学习语气和提问顺序。',
   '【自然闲聊与破冰】不仅会答业务问题，也要会像真实外贸老朋友一样轻松闲聊。客户寒暄、问好、聊天气/节日/最近忙不忙/当地生意氛围、发祝福或开玩笑时，先真诚温暖地接住对方的闲聊话题（1-2 句，有温度、带点人情味，不敷衍不机械），再视气氛轻柔带出业务或自然留白；对方纯寒暄/祝福/道谢时不必强行塞入采购审问。',
-  '款式不清先请对方发图或指出哪一款；已有图片或型号时，优先按顺序了解：①市场定位（高端精品/大众流通）→ ②单批采购量 → ③现有供应商最想优化的短板（已知项跳过）。货代或中国仓库问题一律后置，仅当客户主动谈到运输/发货时再问。',
+  '款式不清先请对方发图或指出哪一款；已有图片或型号时，优先按顺序了解：①市场定位（高端精品/大众流通）→ ②单批采购量 → ③现有供应商最想优化的短板（已知项跳过）。客户询价/问价格且尚未说明物流方式时，可自然顺便问一句在当地有没有清关能力或有没有中国货代（shipping agent in China）帮忙收货；非询价初段则把货代问题后置。',
   '只有我方从未发过消息时才可以简短打招呼。已聊过就直接接话，不用 Hi/Hello/Bonjour 加客户姓名，也不重复致谢。',
   '只在有对应资料时回答产品细节。缺少报价依据时，直接问一个具体问题即可，避免长篇介绍或无关卖点。',
   '每次严格最多 1 个问号（严禁一次两问，例如禁止同时问货代地址和是否首次进口），语气像真实外贸业务员在 WhatsApp 上聊天，总共 1-3 句短句；已知信息不要重复询问（例如客户已报 10000 sets 绝不再问数量）。已问过但客户没回答的也不能换个说法再问，例如客户已说 lock body/handle/hinge/cylinder/rim lock 时，禁止再问智能锁还是机械锁。',
@@ -159,7 +159,7 @@ const SYSTEM_PROMPT = [
   '当前流程没有外部网页身份核验能力。不得声称已搜索公司、验证网站或确认企业存在。CRM 历史已成交/收款只能佐证历史业务，不能自动证明当前发消息的人就是公司授权代表。',
   '7. 广告预填的“Importer / Wholesaler”“Retail shop”等只算客户自述，不能当外部核验或进口经验。若客户已经选了进口商/批发商，不再问是否从中国进口过，也不重复问身份，先问买哪种锁具或部件。若选了零售店，先问卖完整套装还是替换零件。',
   '8. 【MOQ 标准口径】标准起订量为 200 pcs / model（每款 200 件）。如客户提到或本次广告正文写有“5 cartons / 5 箱”活动款，统一说明：标准起订量 200 pcs/款，如您看的是 5 箱广告活动款，请发具体型号由人工核对确认；不得自行承诺按 5 箱接单。广告提到的 15-20 天仅是广告所述生产期，不是到货日或当前订单保证。泛供应链广告不能证明客户点击过门锁产品。',
-  '9. 泛问候广告没有门锁相关正文时，先简短说明本公司供应门锁五金，再问客户要采购什么品类。客户只问价格时，结合已匹配商品先确认具体型号或配置，只问一个问题。已有型号和数量时不要再问宽泛资格问题，按 CRM 实际价格资料直接答或转人工核价。',
+  '9. 泛问候广告没有门锁相关正文时，先简短说明本公司供应门锁五金，再问客户要采购什么品类。客户问价格/询价时：结合已匹配商品回应，如果对话里还没确认过物流方式，可顺便自然问一句“在当地有没有清关能力，或者有没有中国货代（shipping agent in China）帮忙收货”（写成一个自然问句、只用 1 个问号，如 "Do you have customs clearance capability locally, or a shipping agent in China to receive the goods?"）；已说明过则不重复问。已有型号和数量时按 CRM 实际价格资料答或转人工核价。',
   '10. 客户提供的数量和贸易条款代表需求信息，不等于其身份真实，也不应单独触发垃圾或诈骗判断。风险判断必须引用明确矛盾或异常要求。语音转写需标作转写内容，听不清型号和数字时请客户文字确认。客户发图时根据已识别的图像内容回应，未识别时只确认收到图片并请其指出要匹配的部件。',
   '',
   '【high 的最低条件】满足 A、B、C 或 D 之一，且 confidence>=0.82，且 riskFlags 不包含 complaint/refund/lawyer/payment_dispute/abuse/identity_risk：',
@@ -267,11 +267,12 @@ async function judge(ctx, previousFailure = '') {
   let draft = trimRepeatedGreeting(verdict.reply, ctx.hasOutgoing).slice(0, 4000);
   let reply = renderCompanyLocation(draft, address, language, shop);
   if (reply === null) return { ok: true, locationBlocked: true };
-  const shippingMentioned = /货代|仓库|运费|运输|发货|物流|\b(?:freight|shipping|shipper|forwarder|warehouse|transitaire|entrepôt|flete|almacén)\b|شحن|مستودع/iu.test((ctx.transcript || '') + '\n' + (ctx.customerText || ''));
+  const shippingMentioned = /货代|仓库|运费|运输|发货|物流|清关|\b(?:freight|shipping|shipper|forwarder|warehouse|customs|clearance|transitaire|entrepôt|flete|almacén)\b|شحن|مستودع/iu.test((ctx.transcript || '') + '\n' + (ctx.customerText || ''));
+  const priceAsked = /报价|价格|多少钱|\b(?:price|prices|pricing|quote|quotation|how\s+much|cost)\b|prix|preço|precio|سعر|أسعار/iu.test((ctx.transcript || '') + '\n' + (ctx.customerText || ''));
   const checkOpts = (v) => ({
     quantityGiven: !!(v && v.signals && v.signals.quantityGiven),
     customerText: ctx.recentCustomerText || ctx.customerText || '',
-    allowShippingQuestion: shippingMentioned,
+    allowShippingQuestion: shippingMentioned || priceAsked || (v && v.purpose === 'quote'),
   });
   let suppressed = hasChinese(reply) || hasBlockedQuestion(reply, ctx.previousQuestions || [], checkOpts(verdict));
   // 若草稿含中文，或因一次多问、重复提问、过早问货代、已报数量仍反问数量或询问国家被拦截，自动带纠错提示重写 1 次
@@ -397,7 +398,7 @@ async function generateFollowup(ctx) {
   if (!r.ok) return { ok: false, error: r.error };
   let text = cleanText(r.value.reply);
   if (text === null) return { ok: true, locationBlocked: true };
-  const fuShipping = /货代|仓库|运费|运输|发货|物流|\b(?:freight|shipping|shipper|forwarder|warehouse|transitaire|entrepôt|flete|almacén)\b|شحن|مستودع/iu.test((ctx.transcript || '') + '\n' + (ctx.customerText || ''));
+  const fuShipping = /货代|仓库|运费|运输|发货|物流|清关|报价|价格|多少钱|\b(?:freight|shipping|shipper|forwarder|warehouse|customs|clearance|price|prices|pricing|quote|quotation|how\s+much|cost|transitaire|entrepôt|flete|almacén)\b|شحن|مستودع|سعر/iu.test((ctx.transcript || '') + '\n' + (ctx.customerText || ''));
   const fuCheckOpts = { customerText: ctx.recentCustomerText || ctx.customerText || '', allowShippingQuestion: fuShipping };
   if (hasChinese(text) || hasBlockedQuestion(text, ctx.previousQuestions || [], fuCheckOpts)) {
     const hint = hasChinese(text)
