@@ -214,12 +214,53 @@ function sanitizeKnowledgeForBot(raw) {
   return text.replace(/\s+/g, ' ').trim();
 }
 
+/** 提取主推现货款式（新询盘优先推荐，优先 ready_stock=1，其次 stock>0；若客户有定位偏向则同步按 positioning 过滤） */
+function matchReadyStockProducts(crm, queryText, opts) {
+  if (!crm) return [];
+  const o = typeof opts === 'number' ? { limit: opts } : (opts || {});
+  const maxLimit = Math.max(1, Math.min(8, Number(o.limit) || 5));
+  const posHint = o.positioningHint || detectPositioningHint(queryText);
+  const terms = extractSearchTerms(queryText);
+  try {
+    const hasReadyCol = crm.prepare('PRAGMA table_info(products)').all().some(c => c.name === 'ready_stock');
+    const cond = hasReadyCol ? '(COALESCE(p.ready_stock,0)=1 OR COALESCE(p.stock,0)>0)' : 'COALESCE(p.stock,0)>0';
+    const rows = crm.prepare(`
+      SELECT p.id, p.name, p.name_en, p.model, p.unit, p.price, p.currency,
+             p.material, p.finish, p.moq, p.moq_unit, p.lead_time_days,
+             p.pcs_per_ctn, p.stock, ${hasReadyCol ? 'COALESCE(p.ready_stock,0)' : '0'} AS ready_stock,
+             p.positioning, p.specs, p.description, p.notes,
+             c.name AS category_name
+      FROM products p
+      LEFT JOIN product_categories c ON c.id = p.category_id
+      WHERE COALESCE(p.status,'在售')<>'停产' AND ${cond}
+      ORDER BY ${hasReadyCol ? 'COALESCE(p.ready_stock,0) DESC,' : ''} p.stock DESC, p.updated_at DESC, p.id DESC
+      LIMIT 120
+    `).all();
+    if (!rows.length) return [];
+    const filtered = posHint ? rows.filter(p => String(p.positioning || '').trim() === posHint) : rows;
+    const scored = filtered.map(p => {
+      const hay = [p.model, p.name, p.name_en, p.category_name, p.material, p.finish, p.positioning].filter(Boolean).join(' ').toLowerCase();
+      let score = Number(p.ready_stock) ? 10 : 0;
+      for (const term of terms) if (hay.includes(term)) score += term.length > 2 ? 6 : 3;
+      return { p, score };
+    });
+    scored.sort((a, b) => b.score - a.score || (Number(b.p.stock) || 0) - (Number(a.p.stock) || 0) || b.p.id - a.p.id);
+    return scored.slice(0, maxLimit).map(x => x.p);
+  } catch (e) {
+    return [];
+  }
+}
+
 /** 组装喂给 DeepSeek 的产品与知识库上下文 */
 function formatBusinessContext(crm, queryText, opts) {
   if (!crm) return '';
   const blocks = [];
   const overview = summarizeCatalog(crm);
   if (overview) blocks.push('【产品线概览】\n' + overview);
+  const readyStock = matchReadyStockProducts(crm, queryText, { ...(opts || {}), limit: 5 });
+  if (readyStock.length) {
+    blocks.push('【主推现货款式（新询盘优先主推以下真实有现货款式，未写价格绝不编造价格）】\n' + readyStock.map(formatProductLine).join('\n'));
+  }
   const products = matchProducts(crm, queryText, opts);
   if (products.length) {
     blocks.push('【匹配到的真实产品（仅作选型/介绍参考，未写价格的绝不编造价格）】\n' + products.map(formatProductLine).join('\n'));
@@ -239,6 +280,7 @@ module.exports = {
   extractSearchTerms,
   detectPositioningHint,
   summarizeCatalog,
+  matchReadyStockProducts,
   matchProducts,
   matchKnowledge,
   sanitizeKnowledgeForBot,

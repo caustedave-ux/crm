@@ -778,6 +778,18 @@ t('单会话机器人开关默认开启，关闭后同号关联拦截，且置�
   assert(waPage.includes('/bot-toggle') && waPage.includes('机器人：关（人工）'));
 });
 
+t('新询盘优先主推现货款式：上下文输出主推现货块且提示词写明优先推现货', () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const ctxHelper = require('./context');
+  const mem = new DatabaseSync(':memory:');
+  mem.exec("CREATE TABLE product_categories(id INTEGER PRIMARY KEY, name TEXT); CREATE TABLE products(id INTEGER PRIMARY KEY, name TEXT, name_en TEXT, model TEXT, unit TEXT, price REAL, currency TEXT, material TEXT, finish TEXT, moq REAL, moq_unit TEXT, lead_time_days INTEGER, pcs_per_ctn INTEGER, stock REAL, ready_stock INTEGER DEFAULT 0, positioning TEXT, specs TEXT, description TEXT, notes TEXT, category_id INTEGER, status TEXT DEFAULT '在售', updated_at TEXT); CREATE TABLE knowledge_articles(id INTEGER PRIMARY KEY, title TEXT, category TEXT, tags TEXT, content TEXT, product_id INTEGER, updated_at TEXT);");
+  mem.prepare("INSERT INTO products(id,name,name_en,model,pcs_per_ctn,stock,ready_stock,status,updated_at) VALUES(1,'黑执手锁','Black Door Lock','BK-101',20,500,1,'在售','2026-12-29')").run();
+  const out = ctxHelper.formatBusinessContext(mem, 'hello door lock');
+  assert(out.includes('【主推现货款式') && out.includes('BK-101') && out.includes('【现货·3天发货】'));
+  assert(qualify.includes('新询盘优先主推现货'));
+  mem.close();
+});
+
 t('修复2：文件问询转人工 + 春节口径种子 + TT1073D参数/无数据转人工 + hold承接语 + 报价触发', () => {
   // 1) SONCAP / Form M 文件问询强制转人工强提醒
   assert.strictEqual(L.isCustomsDocInquiry('Do you provide SONCAP / Form M documents for Nigeria?'), true);
