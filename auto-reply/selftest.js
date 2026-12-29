@@ -439,7 +439,7 @@ t('问满 6 轮仍不明（没给具体需求）→ 转人工但不弹强通知'
 });
 t('判定提示词写明挖到具体需求为止、最多 6 轮', () => {
   assert(qualify.includes('挖到具体需求') && qualify.includes('最多 6 轮'));
-  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.18');
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.19');
   assert(qualify.includes('自然闲聊与破冰') && icebreakers.includes('[small_talk]'));
   assert(qualify.includes('Importer / Wholesaler') && qualify.includes('200 pcs / model'));
   assert(qualify.includes('身份待核实') && qualify.includes('身份真实'));
@@ -498,7 +498,7 @@ t('跟进先答客户问题，并严禁发送目录链接/全目录/价目表', 
   assert(qualify.includes('不要让客户重复发已经看清'));
   assert(qualify.includes('严禁发目录链接/全目录/价目表'));
   assert(qualify.includes('不要把两项信息拼成一个问句'));
-  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.18');
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.19');
 });
 t('付款安全疑虑停止自动回复和主动跟进', () => {
   for (const text of [
@@ -938,6 +938,105 @@ t('进口经验+货代仓筛选首问 + 多语种/永不中文 + 降优先级/�
   assert.strictEqual(L.ensureForwarderFirstAskReply('您好请问您需要什么锁？', 'zh'), EXACT_EN);
   assert(qualify.includes(EXACT_EN));
   assert(worker.includes("priority TEXT DEFAULT 'normal'"));
+});
+
+t('修复3：零售小量/end_user 不触发 qualified_handoff，告知 MOQ 200 门槛并问批发/进口批量；批发>=200不退化', () => {
+  // 1) 数量解析：件/套/门/复数锁/箱(20pcs/ctn)/整柜，绝不误把 8545 型号当数量，排除 20 pcs/ctn 装箱规格
+  assert.strictEqual(L.extractOrderQuantityPcs('Hi, I need 14 sets of 8545 lever locks for my own house, send price list.'), 14);
+  assert.strictEqual(L.extractOrderQuantityPcs('How much for 8545 lever locks?'), null);
+  assert.strictEqual(L.extractOrderQuantityPcs('我想买14套门锁自己家用，发一下价目表'), 14);
+  assert.strictEqual(L.extractOrderQuantityPcs('Can I start with 5 cartons mixed models?'), 100);
+  assert.strictEqual(L.extractOrderQuantityPcs('We need 10 cartons of 8545 lock body'), 200);
+  assert.strictEqual(L.extractOrderQuantityPcs('How much is 8545 lock body, 500 pcs?'), 500);
+  assert.strictEqual(L.extractOrderQuantityPcs('8545 lock body, 1000 pcs, matte black'), 1000);
+  assert.strictEqual(L.extractOrderQuantityPcs('Need hinges + 8545 bodies + cylinders matching for 200 doors, project in Amman.'), 200);
+  assert.strictEqual(L.extractOrderQuantityPcs('Can you pack 20 pcs/ctn? We need 1,500 pcs.'), 1500);
+  assert.strictEqual(L.extractOrderQuantityPcs('I need 14 door locks for my apartment'), 14);
+  assert.strictEqual(L.extractOrderQuantityPcs('We want 1x20ft container of door locks'), 10000);
+  assert.strictEqual(L.extractOrderQuantityPcs('How much is 8545 lock body?'), null);
+
+  // 2) 终端自用识别：命中自用描述，不误伤面向家装市场的批发商
+  assert.strictEqual(L.isEndUserText('I need 14 sets for my own house renovation'), true);
+  assert.strictEqual(L.isEndUserText('Buying 10 sets for personal use'), true);
+  assert.strictEqual(L.isEndUserText('14套自己家里装修用'), true);
+  assert.strictEqual(L.isEndUserText('We wholesale home door locks for houses and apartments, 500 pcs'), false);
+
+  // 3) isQuoteModelQtyReady：零售/低于MOQ200/end_user 一律返回 false；批发>=200 或明确批发商保持 true
+  const retailVerdict = {
+    precision: 'high', purpose: 'quote', confidence: 0.92, riskFlags: [],
+    signals: { purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, destinationGiven: true, buyerRole: 'end_user' },
+  };
+  assert.strictEqual(L.isQuoteModelQtyReady(retailVerdict, { customerText: 'I need 14 sets of 8545 lever locks for my own house, send price list' }), false);
+  // 即使 AI 漏标 buyerRole=end_user（标为 unknown），仅凭 14 sets (<200) 也拦截
+  assert.strictEqual(L.isQuoteModelQtyReady(
+    { ...retailVerdict, signals: { ...retailVerdict.signals, buyerRole: 'unknown' } },
+    { customerText: 'How much for 14 sets of 8545 lock?' }
+  ), false);
+  // 未报具体数量但明确 end_user 也拦截
+  assert.strictEqual(L.isQuoteModelQtyReady(
+    retailVerdict,
+    { customerText: 'How much for 8545 lock for my own house?' }
+  ), false);
+  // 批发报价（具体型号 + 500 pcs）保持 true
+  const wholesaleVerdict = {
+    precision: 'unknown', purpose: 'quote', confidence: 0.7, riskFlags: [],
+    signals: { purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, buyerRole: 'unknown' },
+  };
+  assert.strictEqual(L.isQuoteModelQtyReady(wholesaleVerdict, { customerText: 'How much is 8545 lock body, 500 pcs?' }), true);
+  assert.strictEqual(L.isQuoteModelQtyReady(
+    { ...wholesaleVerdict, signals: { ...wholesaleVerdict.signals, buyerRole: 'importer_distributor' } },
+    { customerText: 'Quote for 8545 lock body, 1000 pcs CIF Lagos' }
+  ), true);
+
+  // 4) decideQualification：零售 14 套无论 purpose=quote 还是 purpose=catalog，均不触发 qualified_handoff、不升 high
+  for (const purpose of ['quote', 'catalog']) {
+    const dRetail = L.decideQualification(
+      { ...retailVerdict, purpose },
+      null, cfg6,
+      { customerBound: false, customerText: 'Hi, I need 14 sets of 8545 locks for my own house. Send price list.' }
+    );
+    assert.strictEqual(dRetail.action, 'ask', '零售14套应走ask筛选而非hold转人工: ' + purpose);
+    assert.strictEqual(dRetail.status, 'pending');
+    assert.strictEqual(dRetail.precision, 'unknown');
+    assert.strictEqual(dRetail.priority, 'low');
+    assert.strictEqual(dRetail.retailOrBelowMoq, true);
+    assert.strictEqual(dRetail.orderQuantityPcs, 14);
+    assert.strictEqual(dRetail.notify, undefined, '零售14套绝不可触发 qualified_handoff: ' + purpose);
+  }
+
+  // 5) 批发报价（具体型号 + 500 pcs）保持 hold + notify=true + holdKind='quote' 不退化
+  const dWholesale = L.decideQualification(
+    wholesaleVerdict,
+    null, cfg6,
+    { customerBound: false, customerText: 'How much is 8545 lock body, 500 pcs?' }
+  );
+  assert.strictEqual(dWholesale.action, 'hold');
+  assert.strictEqual(dWholesale.notify, true);
+  assert.strictEqual(dWholesale.holdKind, 'quote');
+  assert.strictEqual(dWholesale.retailOrBelowMoq, false);
+
+  // 6) 多轮恢复：首轮 14 套被降为低优先级后，第二轮客户改口批发 500 pcs 应立即恢复触发正式报价转人工
+  const dUpgraded = L.decideQualification(
+    { ...wholesaleVerdict, signals: { ...wholesaleVerdict.signals, buyerRole: 'importer_distributor' } },
+    { ask_rounds: 1, priority: 'low', signals: JSON.stringify({ buyerRole: 'end_user', orderQuantityPcs: 14, retailOrBelowMoq: true }) },
+    cfg6,
+    { customerBound: false, customerText: 'Actually I am a wholesaler, quote 8545 lock body 500 pcs.' }
+  );
+  assert.strictEqual(dUpgraded.action, 'hold');
+  assert.strictEqual(dUpgraded.notify, true);
+  assert.strictEqual(dUpgraded.holdKind, 'quote');
+  assert.strictEqual(dUpgraded.retailOrBelowMoq, false);
+
+  // 7) 零售 MOQ 引导话术：7 语种 + 中文/未知回退英文，均无中文、通过 unsafeDraft 与 hasRetailMoqGuidance
+  for (const lang of ['en', 'fr', 'ar', 'es', 'pt', 'ru', 'sw', 'zh', 'zh-CN', '', 'unknown']) {
+    const r = L.retailMoqReply(lang);
+    assert.ok(r && !L.hasChinese(r), 'retailMoqReply 不可含中文: ' + lang);
+    assert.strictEqual(L.unsafeDraft(r), '', 'retailMoqReply 必须通过 unsafeDraft: ' + lang);
+    assert.strictEqual(L.hasRetailMoqGuidance(r), true, 'retailMoqReply 必须满足 MOQ200+不混款+批发询问: ' + lang);
+  }
+  assert.strictEqual(L.retailMoqReply('zh'), L.RETAIL_MOQ_REPLY_EN);
+  assert.strictEqual(L.hasRetailMoqGuidance('Our MOQ is 200 pcs/model (no mixed models). Are you buying for wholesale or import bulk orders?'), true);
+  assert.strictEqual(L.hasRetailMoqGuidance('What models do you want?'), false);
 });
 
 if (!process.exitCode) console.log('\n全部 ' + pass + ' 项通过 ✓');

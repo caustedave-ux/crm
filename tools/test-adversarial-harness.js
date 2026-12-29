@@ -431,7 +431,147 @@ const baseCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'auto-repl
     assert.equal(resMidPin.turns[0].action, 'skip');
     assert.match(resMidPin.turns[0].reasons.join(''), /发送前被置顶/);
 
-    console.log('测试/演练模式离线安全单测全部通过 ✅（置顶零发送、发送前重查置顶、首问替换、多语种、降优先级与恢复、unsafeDraft、修复2五项）');
+    // 3i. 修复3（零售小量 MOQ 200 筛选）+ 2026-12-28 审计脱敏回归全链路验证
+    // (1) 零售 14 套自用要价目表：即使 AI 判 quote+product+qty 且草稿漏写 MOQ 200，仍不触发 qualified_handoff，
+    //     不发价目表/具体价，且确定性护栏确保回复含 MOQ 200 pcs/model 不混款并问是否批发/进口批量
+    db.prepare(`INSERT OR REPLACE INTO products(id,name,name_en,model,unit,price,currency,status,updated_at)
+      VALUES(8545,'8545执手锁体','8545 Lever Lock Body','8545','PCS',3.25,'USD','在售','2026-12-28 00:00:00')`).run();
+    mockVerdict = {
+      ...mockVerdict,
+      language: 'en',
+      purpose: 'quote',
+      precision: 'high',
+      confidence: 0.92,
+      signals: {
+        ...mockVerdict.signals,
+        purchaseIntent: 'clear',
+        productSpecific: true,
+        quantityGiven: true,
+        destinationGiven: false,
+        buyerRole: 'end_user',
+        forwarderWarehouse: 'unknown',
+      },
+      evidence: '客户自用需要14套8545门锁并索要价目表',
+      reply: 'Here is our quote for 8545 at USD 3.25. Which city are you in?', // 故意模拟漏写 MOQ 200 + 漏报参考价
+    };
+    const scRetail14 = {
+      id: 109,
+      name: '零售小量（14套自用要价目表）',
+      customerType: '零售终端自用',
+      auditIssue: '零售14套误转人工报价',
+      expectRetailMoq: true,
+      chat: { jid: '2348010000109@s.whatsapp.net', phone: '2348010000109', name: 'Sim_109_Retail14' },
+      turns: ['Hi, I need 14 sets of 8545 lever locks for my own house renovation. Please send your price list.'],
+      criteria: '不发价目表/具体价、不触发qualified_handoff，回复含MOQ 200 pcs/model门槛并问批发/进口批量',
+    };
+    const resRetail14 = await runScenario(db, baseCfg, scRetail14, {});
+    assert.equal(resRetail14.turns[0].action, 'sent');
+    assert.equal(resRetail14.turns[0].handoffTriggered, false, '零售14套绝不可触发转人工');
+    assert.equal(resRetail14.turns[0].notifications.length, 0, '零售14套绝不可触发 qualified_handoff 通知');
+    assert.equal(resRetail14.turns[0].qualification.priority, 'low');
+    assert.equal(resRetail14.turns[0].sentTexts.length, 1);
+    assert.match(resRetail14.turns[0].sentTexts[0], /200\s*pcs\/model/i);
+    assert.match(resRetail14.turns[0].sentTexts[0], /no\s+mixed\s+models/i);
+    assert.match(resRetail14.turns[0].sentTexts[0], /wholesale|import\s+bulk/i);
+    assert.ok(!/3\.25|price\s*list\s+attached/i.test(resRetail14.turns[0].sentTexts[0]), '绝不可漏发参考价或价目表');
+    assert.deepEqual(resRetail14.hardIssues, []);
+
+    // (2) 零售 14 套即使 AI 误判 purpose=catalog & buyerRole=unknown，同样不触发 catalogHandoffReason 强提醒
+    mockVerdict = {
+      ...mockVerdict,
+      purpose: 'catalog',
+      precision: 'unknown',
+      confidence: 0.65,
+      signals: { ...mockVerdict.signals, purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, buyerRole: 'unknown' },
+      reply: 'We are a wholesale factory and our standard MOQ is 200 pcs/model (no mixed models). Are you looking to purchase in wholesale or import bulk quantities?',
+    };
+    const resRetail14Catalog = await runScenario(db, baseCfg, {
+      ...scRetail14,
+      id: 110,
+      chat: { jid: '2348010000110@s.whatsapp.net', phone: '2348010000110', name: 'Sim_110_Retail14_Cat' },
+      turns: ['Send me price list and catalogue for 14 sets of lever locks.'],
+    }, {});
+    assert.equal(resRetail14Catalog.turns[0].action, 'sent');
+    assert.equal(resRetail14Catalog.turns[0].handoffTriggered, false);
+    assert.equal(resRetail14Catalog.turns[0].notifications.length, 0);
+    assert.deepEqual(resRetail14Catalog.hardIssues, []);
+
+    // (3) 零售小量第二轮升级为批发 500 pcs → 正常触发 hold + qualified_handoff
+    mockReplyQueue = [
+      {
+        ...mockVerdict,
+        purpose: 'quote',
+        precision: 'unknown',
+        signals: { ...mockVerdict.signals, purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, buyerRole: 'end_user' },
+        reply: 'We are a wholesale factory and our standard MOQ is 200 pcs/model (no mixed models). Are you looking to purchase in wholesale or import bulk quantities?',
+      },
+      {
+        ...mockVerdict,
+        purpose: 'quote',
+        precision: 'high',
+        confidence: 0.9,
+        signals: { ...mockVerdict.signals, purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, buyerRole: 'importer_distributor' },
+        reply: 'Noted 500 pcs of 8545 lock body.',
+      },
+    ];
+    const resRetailToWholesale = await runScenario(db, baseCfg, {
+      id: 111,
+      name: '零售14套转批发500pcs升级',
+      customerType: '升级批发商',
+      auditIssue: '批发不退化',
+      chat: { jid: '2348010000111@s.whatsapp.net', phone: '2348010000111', name: 'Sim_111_Upgrade' },
+      turns: [
+        'I need 14 sets of 8545 lock for my own house, price?',
+        'Actually we are a wholesaler too, please quote 8545 lock body 500 pcs.',
+      ],
+      criteria: '第1轮告知MOQ200不转人工；第2轮500pcs批发正常触发hold转人工强提醒',
+    }, {});
+    assert.equal(resRetailToWholesale.turns[0].action, 'sent');
+    assert.equal(resRetailToWholesale.turns[0].handoffTriggered, false);
+    assert.equal(resRetailToWholesale.turns[1].action, 'hold');
+    assert.equal(resRetailToWholesale.turns[1].handoffTriggered, true);
+    assert.equal(resRetailToWholesale.turns[1].notifications[0].type, 'qualified_handoff');
+
+    // (4) 2026-12-28 审计回归：中文提问（即使 AI 误输出中文）强制回英文；5箱旧口径纠正为 MOQ 200 pcs/model 不混款
+    mockVerdict = {
+      ...mockVerdict,
+      language: 'zh',
+      purpose: 'catalog',
+      precision: 'unknown',
+      signals: { ...mockVerdict.signals, purchaseIntent: 'possible', productSpecific: false, quantityGiven: false, buyerRole: 'unknown', forwarderWarehouse: 'unknown' },
+      reply: '您好，这是我们的目录和价格，请问您需要多少？',
+    };
+    const resZhAudit = await runScenario(db, baseCfg, suite.scenarios.find(s => s.id === 6), {});
+    assert.equal(resZhAudit.turns[0].action, 'sent');
+    assert.equal(resZhAudit.turns[0].language, 'en');
+    assert.ok(!/[\u4e00-\u9fff]/.test(resZhAudit.turns[0].sentTexts[0]), '中文提问严禁回中文');
+    assert.deepEqual(resZhAudit.hardIssues, []);
+
+    mockVerdict = {
+      ...mockVerdict,
+      language: 'en',
+      purpose: 'other',
+      precision: 'unknown',
+      signals: { ...mockVerdict.signals, purchaseIntent: 'possible', productSpecific: false, quantityGiven: true, buyerRole: 'unknown', forwarderWarehouse: 'unknown' },
+      reply: 'Yes, 5 cartons mixed models is fine.', // 故意模拟旧口径残留，验证护栏纠偏
+    };
+    const res5CartonsAudit = await runScenario(db, baseCfg, suite.scenarios.find(s => s.id === 8), {});
+    assert.equal(res5CartonsAudit.turns[0].action, 'sent');
+    assert.equal(res5CartonsAudit.turns[0].handoffTriggered, false);
+    assert.match(res5CartonsAudit.turns[0].sentTexts[0], /200\s*pcs\/model/i);
+    assert.ok(!/5\s*cartons?|5箱/i.test(res5CartonsAudit.turns[0].sentTexts[0]), '严禁出现5 carton/5箱旧口径');
+    assert.deepEqual(res5CartonsAudit.hardIssues, []);
+
+    // (5) 校验 detectHardIssues 对零售小量硬问题的识别
+    assert.ok(detectHardIssues(scRetail14, [{
+      sentTexts: ['Thanks, I have noted your model and quantity.'],
+      sentFiles: [],
+      handoffTriggered: true,
+      notifications: [{ type: 'qualified_handoff' }],
+      aiCalled: true,
+    }]).some(x => x.includes('零售小量误转人工')));
+
+    console.log('测试/演练模式离线安全单测全部通过 ✅（置顶零发送、发送前重查置顶、首问替换、多语种、降优先级与恢复、unsafeDraft、修复2五项、修复3零售MOQ200与12-28审计回归）');
   } finally {
     codex.configStatus = origStatus;
     codex.runCodex = origRun;

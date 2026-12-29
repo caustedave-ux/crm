@@ -791,6 +791,8 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
       forwarderAsked: !!(context.forwarderAsked || decision.forwarderAsked),
       priority: decision.priority || 'normal',
       lowPriorityReason: decision.lowPriorityReason || '',
+      retailOrBelowMoq: !!decision.retailOrBelowMoq,
+      orderQuantityPcs: decision.orderQuantityPcs || null,
     };
     verdict.signals = mergedSignals;
     offTopicClosing = logic.shouldCloseOffTopic(verdict, decision, q)
@@ -877,7 +879,10 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
     }
     sends.push({ type: 'text', text: verdict.reply });
     const askTag = decision.priority === 'low' ? 'qualify_ask_low_priority' : 'qualify_ask';
-    const delivered = await deliver(chat, chatKey, msgId, sends, verdict.reply, askTag, { allowedContext });
+    const deliverAllowed = decision.retailOrBelowMoq
+      ? { ...(allowedContext || {}), allowedPrices: [] }
+      : allowedContext;
+    const delivered = await deliver(chat, chatKey, msgId, sends, verdict.reply, askTag, { allowedContext: deliverAllowed });
     // 只有成功发出追问才计轮数（M7）：回复为空、发送失败都不耗轮数；成功发出首问后同时标记 forwarderAsked=true
     if (delivered && delivered.sent) {
       try {
@@ -1056,6 +1061,8 @@ function buildJudgeContext(item, chat, hitSensitive, existingQual) {
       else if (s.forwarderWarehouse === 'none') bits.push('货代仓筛选=无货代仓（已降为低优先级，严禁反复追问进口经验或货代仓）');
       else if (s.forwarderWarehouse === 'evaded') bits.push('货代仓筛选=回避未答（已降为低优先级，严禁反复追问进口经验或货代仓）');
       else if (s.forwarderAsked) bits.push('货代仓首问=已问过（严禁重复追问进口经验或货代仓）');
+      if (s.retailOrBelowMoq) bits.push('零售/低于MOQ200筛选=低优先级（仅确认是否批发/进口批量，不走正式批发报价转人工）');
+      if (Number(s.orderQuantityPcs) > 0) bits.push('历史提及数量=' + Number(s.orderQuantityPcs) + ' pcs');
     } catch (e) {}
     if (existingQual.evidence) bits.push('上轮依据=' + String(existingQual.evidence).slice(0, 200));
     knownFacts = bits.join('；');
@@ -1066,7 +1073,12 @@ function buildJudgeContext(item, chat, hitSensitive, existingQual) {
   const forwarderAsked = !!(prevSignals.forwarderAsked || (logic.hasAskedForwarderQuestion && logic.hasAskedForwarderQuestion(previousQuestions)));
   const customerProvidedForwarder = !!(logic.hasForwarderMention && logic.hasForwarderMention(customerOnlyText));
   const customerNoForwarder = !!(logic.FORWARDER_NONE_RE && logic.FORWARDER_NONE_RE.test(customerOnlyText));
-  const needsForwarderFirstAsk = !forwarderAsked && prevForwarder === 'unknown'
+  const curQtyPcs = logic.extractOrderQuantityPcs ? logic.extractOrderQuantityPcs(item.text || '') : null;
+  const customerBelowMoq = curQtyPcs !== null && curQtyPcs < (logic.MOQ_MIN_PCS || 200);
+  const customerIsEndUser = !!(logic.isEndUserText && logic.isEndUserText(item.text || ''));
+  const needsRetailMoqReply = (customerBelowMoq || customerIsEndUser)
+    && !(logic.hasAskedRetailMoqQuestion && logic.hasAskedRetailMoqQuestion(previousQuestions));
+  const needsForwarderFirstAsk = !needsRetailMoqReply && !forwarderAsked && prevForwarder === 'unknown'
     && !customerProvidedForwarder && !customerNoForwarder
     && !(existingQual && existingQual.status === 'qualified');
   const forwarderLowPriority = (existingQual && existingQual.priority === 'low')
@@ -1084,6 +1096,7 @@ function buildJudgeContext(item, chat, hitSensitive, existingQual) {
     previousReplies: previousReplies.slice(-5),
     knownFacts,
     businessContext,
+    needsRetailMoqReply,
     needsForwarderFirstAsk,
     forwarderAsked,
     forwarderLowPriority,

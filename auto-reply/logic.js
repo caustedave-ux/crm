@@ -28,6 +28,19 @@ const FORWARDER_FIRST_ASK = {
   sw: 'Je, umewahi kuagiza bidhaa kutoka China hapo awali? Unatumia ghala gani la wakala wa usafirishaji?',
 };
 
+const MOQ_MIN_PCS = 200;
+const PCS_PER_CARTON = 20;
+const RETAIL_MOQ_REPLY_EN = 'We are a wholesale factory and our standard MOQ is 200 pcs/model (no mixed models). Are you looking to purchase in wholesale or import bulk quantities?';
+const RETAIL_MOQ_REPLIES = {
+  en: RETAIL_MOQ_REPLY_EN,
+  fr: "Nous sommes une usine de vente en gros et notre MOQ standard est de 200 pcs/model (sans panachage de modèles). Achetez-vous en gros ou en quantités d'importation ?",
+  ar: 'نحن مصنع للبيع بالجملة والحد الأدنى للطلب (MOQ) هو 200 pcs/model بدون خلط موديلات. هل تشتري بكميات الجملة أو للاستيراد التجاري؟',
+  es: 'Somos una fábrica mayorista y nuestro MOQ estándar es de 200 pcs/model (sin mezclar modelos). ¿Está comprando al por mayor o en cantidades de importación?',
+  pt: 'Somos uma fábrica atacadista e nosso MOQ padrão é de 200 pcs/model (sem misturar modelos). Você está comprando no atacado ou em quantidades de importação?',
+  ru: 'Мы оптовая фабрика, и наш стандартный MOQ составляет 200 pcs/model (без смешивания моделей). Вы планируете оптовую или импортную закупку?',
+  sw: 'Sisi ni kiwanda cha jumla na MOQ yetu ya kawaida ni 200 pcs/model (bila kuchanganya modeli). Je, unanunua kwa jumla au kwa kiasi kikubwa cha uagizaji?',
+};
+
 function hasChinese(text) {
   return /\p{Script=Han}/u.test(String(text || ''));
 }
@@ -72,10 +85,108 @@ const IMPORT_EXP_Q_RE = /\b(?:imported from china|import from china|import exper
 const FORWARDER_WAREHOUSE_Q_RE = /\b(?:forwarder warehouse|which forwarder|freight forwarder|shipping agent|warehouse in china|china warehouse|entrepôt de transitaire|quel transitaire|almac[eé]n de transitario|qu[eé] transitario|armaz[eé]m de agente|qual agente de carga|ghala.*wakala)\b|(?:货代仓|中国货代|哪个货代|货代地址|مستودع.*شحن|شركة الشحن|склад(?:ом)?\s*экспедитора|каким экспедитором)/i;
 const FORWARDER_NONE_RE = /\b(?:no\s+(?:freight\s+)?forwarder|don'?t\s+have\s+(?:a|any)\s+(?:freight\s+)?(?:forwarder|shipping\s+agent|warehouse|cargo\s+agent)|do\s+not\s+have\s+(?:a|any)\s+(?:freight\s+)?(?:forwarder|shipping\s+agent|warehouse|cargo\s+agent)|have\s+no\s+(?:freight\s+)?(?:forwarder|shipping\s+agent|warehouse|cargo\s+agent)|never\s+imported(?:\s+from\s+china)?|haven'?t\s+imported(?:\s+from\s+china)?|have\s+not\s+imported(?:\s+from\s+china)?|first\s+time\s+import(?:ing|er)?|don'?t\s+(?:know|use)\s+(?:any\s+)?(?:forwarder|warehouse|shipping\s+agent)|not\s+sure\s+(?:what|which)\s+(?:a\s+)?forwarder|what\s+is\s+(?:a\s+)?forwarder|no\s+(?:china\s+)?warehouse|no\s+shipping\s+agent|pas\s+de\s+transitaire|aucun\s+transitaire|jamais\s+import[ée]|pas\s+d'entrep[ôo]t|no\s+tengo\s+(?:transitario|agente\s+de\s+carga|almac[eé]n)|nunca\s+he\s+importado|n[ãa]o\s+tenho\s+(?:agente\s+de\s+carga|armaz[eé]m|despachante)|nunca\s+importei|sina\s+wakala|sijawahi\s+kuagiza)\b|(?:没有货代|没货代|无货代|没进口过|没有进口过|第一次进口|没有中国仓|不知道货代|ليس لدي\s*(?:شركة شحن|مستودع|وكيل شحن)|لا يوجد لدي\s*(?:شركة شحن|مستودع)|لم أستورد من الصين|أول مرة أستورد|нет\s+экспедитора|нет\s+склада|никогда\s+не\s+импортировал)/i;
 const FORWARDER_PROVIDED_RE = /(?:\b(?:my|our|we\s+use|i\s+use|use|using|via|through|ship\s+to|deliver\s+to|send\s+to|have\s+(?:a|an|my|our))\s+(?:[\w'’.-]+\s+){0,4}(?:forwarder|shipping\s+agent|cargo(?:\s+agent|\s+company)?|logistics|warehouse)\b|\b(?:forwarder|shipping\s+agent|cargo|warehouse|entrep[ôo]t|transitaire|almac[eé]n|armaz[eé]m|wakala|ghala)\b.{0,40}\b(?:guangzhou|yiwu|shenzhen|foshan|ningbo|shanghai|zhejiang|guangdong|china|baiyun)\b|\b(?:guangzhou|yiwu|shenzhen|foshan|ningbo|shanghai|baiyun)\b.{0,30}\b(?:forwarder|shipping\s+agent|cargo|warehouse|entrep[ôo]t|transitaire|almac[eé]n|armaz[eé]m)\b|(?:货代|仓库|货运代理).{0,20}(?:广州|义乌|深圳|佛山|宁波|上海|中国)|(?:广州|义乌|深圳|佛山|宁波|上海).{0,15}(?:货代|仓)|(?:مستودع|شركة\s*شحن|وكيل\s*شحن).{0,30}(?:قوانغتشو|إيوو|شنتشن|الصين|فوشان|نينغبو)|(?:экспедитор|склад).{0,30}(?:гуанчжоу|иу|шэньчжэнь|кита[еяй]))/i;
-const QUANTITY_GIVEN_RE = /\b\d[\d,]*\s*(?:sets?|pcs?|pieces?|cartons?|ctns?|boxes?|units?|pairs?)\b|\d+\s*[套箱件个对]/i;
+const QUANTITY_GIVEN_RE = /\b\d[\d,]*\s*(?:sets?|pcs?|pieces?|cartons?|ctns?|boxes?|units?|pairs?|doors?)\b|\d+\s*[套箱件个对扇]/i;
 const CUSTOMS_DOC_INQUIRY_RE = /\b(?:soncap|form[\s-]?[maef]|saber|saso|pvoc|ectn|besc|cnca|ciq|coc|co\s*certificate|certificate\s+of\s+(?:origin|conformity|analysis|inspection)|conformity\s+certificate|customs\s+(?:clearance\s+)?documents?|import\s+documents?|export\s+documents?|inspection\s+certificate|test\s+reports?|sgs|intertek|bureau\s+veritas)\b|(?:清关文件|清关单证|产地证|原产地证|符合性认证|装船前检验|检测报告)/i;
 const QUOTE_INTENT_TEXT_RE = /\b(?:how\s+much|price|prices|pricing|quote|quotation|cost|unit\s+price|fob|cif|exw)\b|报价|价格|多少钱|prix|pre[çc]o|precio|سعر|أسعار/i;
 const MODEL_CODE_IN_TEXT_RE = /\b(?:\d{4}[a-z]{0,3}|[a-z]{1,4}[-_]?\d{2,5}[a-z]{0,3})\b/i;
+
+const CONTAINER_QTY_RE = /\b(?:\d[\d,]*\s*x?\s*)?(?:20\s*ft|40\s*ft|40\s*hq|20\s*gp|40\s*gp|container|fcl)\b|整柜|货柜/i;
+const PIECE_QTY_RE = /(?:^|[^\d.])(\d[\d,]*)\s*(?:sets?|pcs?|pieces?|pi[èe]ces?|units?|unit[ée]s?|unidades?|pairs?|paires?|pares?|doors?|portes?|puertas?|portas?|ensembles?|juegos?|conjuntos?|套|件|个|对|扇|把|шт\.?|штук|قطعة|قطع|طقم|أطقم|مجموعة)(?![a-z\u00C0-\u024F])(?!\s*(?:\/|per\s+)(?:ctn|carton|box|箱))/giu;
+const PLURAL_LOCK_QTY_RE = /(?:^|[^\d.])(\d[\d,]*)\s+(?:(?:door|lever|smart|handle|mortise|rim)\s+)?locks\b/gi;
+const CARTON_QTY_RE = /(?:^|[^\d.])(\d[\d,]*)\s*(?:cartons?|ctns?|boxes?|bo[îi]tes?|cajas?|caixas?|箱|короб\p{L}*|كرتون|كراتين)(?![a-z\u00C0-\u024F])/giu;
+const LABELED_QTY_RE = /\b(?:qty|quantity)\s*[:=]?\s*(\d[\d,]*)\b/gi;
+const END_USER_TEXT_RE = /\b(?:for\s+(?:my|our)\s+(?:own\s+)?(?:new\s+)?(?:house|home|apartment|flat|villa|room|rooms|bedroom|bedrooms|renovation|personal\s+use)|personal\s+use|self[\s-]?use|home\s+use|own\s+use|private\s+use|end[\s-]?user|buying\s+for\s+myself|just\s+for\s+my\s+(?:house|home|apartment|villa)|renovat(?:e|ing)\s+my\s+(?:house|home|apartment|villa)|usage\s+personnel|pour\s+ma\s+maison|uso\s+personal|para\s+mi\s+casa|uso\s+pessoal|para\s+minha\s+casa)\b|(?:自用|自己家|自家用|家里装修|新房装修|个人使用|个人自用|零售自用|للاستخدام\s+الشخصي|لمنزلي|для\s+себя|для\s+своего\s+дома)/i;
+const WHOLESALE_ROLE_RE = /\b(?:wholesal(?:e|er|ers)|importer|importers|distributor|distributors|bulk\s+(?:order|orders|purchase|purchasing|buying|quantities)|hardware\s+store|trading\s+company|grossiste|mayorista|atacadista)\b|批发商|进口商|经销商|批量采购|جملة|مستورد|дистрибьютор|оптовик/i;
+const WHOLESALE_BULK_Q_RE = /\b(?:wholesale|bulk|import\s+(?:bulk|orders?|quantit\w+)|resale|distributor|grossiste|en\s+gros|mayorista|al\s+por\s+mayor|atacado|jumla)\b|(?:批发|进口批量|批量采购|الجملة|للاستيراد|оптов|импортн)/i;
+const MOQ_200_TEXT_RE = /\b200\s*(?:pcs?|pieces?|sets?)?\s*(?:\/\s*model|per\s+model|\/\s*style|per\s+style|each\s+model)?\b/i;
+const NO_MIX_TEXT_RE = /\b(?:no\s+mix(?:ed|ing)?|not\s+mix(?:ed|ing)?|cannot\s+mix|can'?t\s+mix|without\s+mix(?:ed|ing)?|same\s+model|per\s+model|\/\s*model|sans\s+panachage|sin\s+mezclar|sem\s+misturar|bila\s+kuchanganya)\b|不混款|不支持混款|بدون\s+خلط|без\s+смешивания/i;
+
+function retailMoqReply(language) {
+  const key = normalizeReplyLanguage(language).split(/[-_]/)[0];
+  return RETAIL_MOQ_REPLIES[key] || RETAIL_MOQ_REPLY_EN;
+}
+
+/** 从客户消息中提取换算为 pcs 的最大采购量（未识别返回 null；箱按 20 pcs/ctn 换算；整柜视为 >=10000） */
+function extractOrderQuantityPcs(text) {
+  const s = String(text || '').normalize('NFKC');
+  if (!s.trim()) return null;
+  const qtys = [];
+  if (CONTAINER_QTY_RE.test(s)) qtys.push(10000);
+  const collect = (re, multiplier) => {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const n = Number(String(m[1] || '').replace(/,/g, ''));
+      if (Number.isFinite(n) && n > 0) qtys.push(n * multiplier);
+    }
+  };
+  collect(PIECE_QTY_RE, 1);
+  collect(CARTON_QTY_RE, PCS_PER_CARTON);
+  collect(LABELED_QTY_RE, 1);
+  // 仅在未出现明确计量单位（sets/pcs/cartons/qty 等）时，再尝试匹配 "14 door locks" 等复数品类写法，并排除 4 位型号（如 8545 lever locks）
+  if (!qtys.length) {
+    PLURAL_LOCK_QTY_RE.lastIndex = 0;
+    let m;
+    while ((m = PLURAL_LOCK_QTY_RE.exec(s)) !== null) {
+      const rawNum = String(m[1] || '').replace(/,/g, '');
+      const n = Number(rawNum);
+      if (!Number.isFinite(n) || n <= 0) continue;
+      const prefix = s.slice(Math.max(0, m.index - 16), m.index);
+      if (/(?:model|code|no\.?|#|type|of)\s*$/i.test(prefix)) continue;
+      if (rawNum.length === 4 && n % 100 !== 0) continue;
+      qtys.push(n);
+    }
+  }
+  return qtys.length ? Math.max(...qtys) : null;
+}
+
+function isEndUserText(text) {
+  return END_USER_TEXT_RE.test(String(text || '').normalize('NFKC'));
+}
+
+/**
+ * 判断当前询盘是否属于零售/终端自用（end_user）或数量低于 MOQ 200 pcs/model。
+ * 若当前轮客户明确给出 >=200 数量且非 end_user，则自动解除小量标记（不卡死后续升级批发询价）。
+ */
+function isRetailOrBelowMoq(verdict, existingQual, opts) {
+  const v = verdict || {};
+  const signals = v.signals || {};
+  const o = opts || {};
+  const prevSignals = parseSignalsObj(existingQual && existingQual.signals);
+  const curText = String(o.customerText || '');
+  const curQty = extractOrderQuantityPcs(curText);
+  const prevQtyNum = Number(prevSignals.orderQuantityPcs);
+  const prevQty = Number.isFinite(prevQtyNum) && prevQtyNum > 0 ? prevQtyNum : null;
+  const quantityPcs = curQty !== null ? curQty : prevQty;
+  const belowMoq = quantityPcs !== null && quantityPcs < MOQ_MIN_PCS;
+  const aiRole = String(signals.buyerRole || '').trim().toLowerCase();
+  const prevRole = String(prevSignals.buyerRole || '').trim().toLowerCase();
+  const explicitWholesaleRole = aiRole === 'importer_distributor' || (curText && WHOLESALE_ROLE_RE.test(curText));
+  const isEndUser = aiRole === 'end_user'
+    || isEndUserText(curText)
+    || (!explicitWholesaleRole && curQty === null && prevRole === 'end_user');
+  const retailOrBelowMoq = !!(belowMoq || isEndUser);
+  let reason = '';
+  if (belowMoq && isEndUser) reason = 'retail_end_user_below_moq';
+  else if (belowMoq) reason = 'below_moq';
+  else if (isEndUser) reason = 'end_user';
+  return { retailOrBelowMoq, belowMoq, isEndUser, quantityPcs, reason };
+}
+
+function hasAskedRetailMoqQuestion(previousQuestions) {
+  return (previousQuestions || []).some(q => WHOLESALE_BULK_Q_RE.test(String(q || '')));
+}
+
+function hasRetailMoqGuidance(text) {
+  const s = String(text || '').trim();
+  if (!s || hasChinese(s)) return false;
+  const qs = s.match(/[^.!?\n。！？؟]+[?？؟]/g) || [];
+  if (qs.length !== 1) return false;
+  const hasMoq200 = /\bmoq\b|起订|الحد الأدنى/i.test(s) && MOQ_200_TEXT_RE.test(s) && /\b200\b/.test(s);
+  const hasNoMixOrModel = NO_MIX_TEXT_RE.test(s);
+  const asksWholesale = qs.some(q => WHOLESALE_BULK_Q_RE.test(q));
+  return !!(hasMoq200 && hasNoMixOrModel && asksWholesale);
+}
 
 const FEATURE_SPEC_RULES = [
   ['fingerprint', /\b(?:fingerprint|biometric)\b|指纹/i, /fingerprint|指纹/i],
@@ -140,16 +251,20 @@ function isUnverifiedFeatureInquiry(customerText, businessContext) {
   return asked.some(([, , evidenceRe]) => !evidenceRe.test(scope));
 }
 
-/** 客户询价/要报价且型号（或具体产品）与数量均已给齐 → 触发转人工报价强提醒 */
-function isQuoteModelQtyReady(verdict, opts) {
+/** 客户询价/要报价且型号（或具体产品）与批发数量（>=MOQ 200 且非 end_user）均已给齐 → 触发转人工报价强提醒 */
+function isQuoteModelQtyReady(verdict, opts, existingQual) {
   const v = verdict || {};
   const signals = v.signals || {};
   const purpose = normalizePurpose(v.purpose);
   const text = String((opts && opts.customerText) || '');
+  const retailCheck = isRetailOrBelowMoq(v, existingQual, opts);
+  if (retailCheck.retailOrBelowMoq) return false;
   const wantsQuote = purpose === 'quote' || (text && QUOTE_INTENT_TEXT_RE.test(text));
   if (!wantsQuote) return false;
   const hasProduct = !!signals.productSpecific || (text && MODEL_CODE_IN_TEXT_RE.test(text));
-  const hasQty = !!signals.quantityGiven || (text && QUANTITY_GIVEN_RE.test(text));
+  const hasQty = !!signals.quantityGiven
+    || (text && QUANTITY_GIVEN_RE.test(text))
+    || (retailCheck.quantityPcs !== null && retailCheck.quantityPcs >= MOQ_MIN_PCS);
   return !!(hasProduct && hasQty);
 }
 
@@ -172,6 +287,7 @@ const questionTopics = [
   QUANTITY_Q_RE,
   IMPORT_EXP_Q_RE,
   FORWARDER_WAREHOUSE_Q_RE,
+  WHOLESALE_BULK_Q_RE,
 ];
 
 function hasAskedForwarderQuestion(previousQuestions) {
@@ -549,12 +665,18 @@ function decideQualification(verdict, current, cfg, opts) {
   const riskFlags = normalizeRiskFlags(verdict.riskFlags);
   const signals = verdict.signals || {};
   const forwarderState = resolveForwarderState(verdict, current, opts);
-  const priority = forwarderState.priority;
+  const retailState = isRetailOrBelowMoq(verdict, current, opts);
+  const priority = retailState.retailOrBelowMoq ? 'low' : forwarderState.priority;
+  const lowPriorityReason = retailState.retailOrBelowMoq
+    ? retailState.reason
+    : forwarderState.lowPriorityReason;
   const fwMeta = {
     priority,
     forwarderWarehouse: forwarderState.forwarderWarehouse,
-    lowPriorityReason: forwarderState.lowPriorityReason,
+    lowPriorityReason,
     forwarderAsked: forwarderState.forwarderAsked,
+    retailOrBelowMoq: retailState.retailOrBelowMoq,
+    orderQuantityPcs: retailState.quantityPcs,
   };
   if (opts?.customerBound) {
     return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, ...fwMeta, reason: '已绑定客户，仅人工处理' };
@@ -602,8 +724,8 @@ function decideQualification(verdict, current, cfg, opts) {
   if (signals.wantsSampleOrTour) {
     return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, ...fwMeta, notify: true, holdKind: 'sample', reason: '客户要样品或视频看厂，转人工' };
   }
-  // 4) 询价/报价场景且型号（产品）+ 数量已齐：强制转人工报价并弹强提醒，不只停留在追问
-  if (isQuoteModelQtyReady({ ...verdict, purpose, signals }, opts)) {
+  // 4) 询价/报价场景且型号（产品）+ 批发数量（>=MOQ 200 且非 end_user）已齐：强制转人工报价并弹强提醒，不只停留在追问
+  if (isQuoteModelQtyReady({ ...verdict, purpose, signals }, opts, current)) {
     return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, ...fwMeta, notify: true, holdKind: 'quote', reason: '客户报价需求已含具体型号与数量，转人工核价报价' };
   }
   // 确认精准（high）→ 按目的分发素材（含已判定 high 的客户发送 CATALOGUE）
@@ -612,13 +734,15 @@ function decideQualification(verdict, current, cfg, opts) {
   }
   // 信息不足 → 追问，但不超过上限（未判 high 绝不直接发目录）
   if (rounds < maxRounds) {
-    if (purpose === 'catalog' && priority !== 'low') {
+    if (purpose === 'catalog' && priority !== 'low' && !retailState.retailOrBelowMoq) {
       const handoff = catalogHandoffReason(signals, rounds);
       if (handoff) {
         return { action: 'hold', status: 'review', precision, purpose, confidence, riskFlags, ...fwMeta, notify: true, reason: handoff };
       }
     }
-    const lowNote = priority === 'low' ? '（无货代仓/回避，低优先级）' : '';
+    const lowNote = retailState.retailOrBelowMoq
+      ? '（零售/低于MOQ200，低优先级筛选）'
+      : (priority === 'low' ? '（无货代仓/回避，低优先级）' : '');
     return { action: 'ask', status: 'pending', precision, purpose, confidence, riskFlags, ...fwMeta, ask_rounds: rounds + 1, reason: '信息不足，追问第 ' + (rounds + 1) + ' 轮' + lowNote };
   }
   // 追问到上限仍不明 → 转人工，附上已挖到的信息摘要（不丢信息；这类客户没给具体需求，不弹强通知）
@@ -845,6 +969,9 @@ module.exports = {
   FORWARDER_FIRST_ASK_EN, FORWARDER_FIRST_ASK, forwarderFirstAsk, isForwarderFirstAsk,
   hasAskedForwarderQuestion, ensureForwarderFirstAskReply, hasForwarderMention, resolveForwarderState,
   FORWARDER_NONE_RE, FORWARDER_PROVIDED_RE,
+  MOQ_MIN_PCS, PCS_PER_CARTON, RETAIL_MOQ_REPLY_EN, RETAIL_MOQ_REPLIES, retailMoqReply,
+  extractOrderQuantityPcs, isEndUserText, isRetailOrBelowMoq, hasAskedRetailMoqQuestion, hasRetailMoqGuidance,
+  END_USER_TEXT_RE, WHOLESALE_ROLE_RE, WHOLESALE_BULK_Q_RE,
   isCatalogOrPriceUrl, isBlockedCatalogOrPriceFile, hasCatalogOrPriceDelivery, detectFallbackLanguage, safeFallbackReply,
   HOLD_ACK_REPLIES, holdAckReply, CUSTOMS_DOC_INQUIRY_RE, isCustomsDocInquiry,
   isUnverifiedFeatureInquiry, isQuoteModelQtyReady, hasFalseFingerprintClaim,

@@ -1,5 +1,9 @@
 # 开源选型记录
 
+## 2026-12-29 · CRM 自动回复修复3：零售小量 MOQ 200 门槛筛选与 12-28 审计回归
+
+需求：修复零售终端小量询价（如 14 套自用要价目表）被 `isQuoteModelQtyReady` 误判为正式批发报价单并触发 `qualified_handoff` 强提醒、且未告知 MOQ 200 pcs/model 门槛的问题；同时保留真实批发报价（具体型号 + >=200 pcs 或明确批发商）转人工强提醒不退化，并基于 2026-12-28 全量审计脱敏问题模式（全目录文件/链接、中文回复、5 箱旧口径、人工接手后 AI 继续）做离线/隔离回归验证。候选对比：规则引擎对比 [json-rules-engine](https://github.com/CacheControl/json-rules-engine)（ISC，约 4.5k 星）与数量单位解析对比 [convert-units](https://github.com/convert-units/convert-units)（MIT，约 0.9k 星）。本需求仅涉及固定阈值 MOQ 200 pcs/model、20 pcs/ctn 换算、终端自用角色判断与 7 语种固定 MOQ 引导话术，沿用仓库现有 `auto-reply/logic.js` 纯函数状态机与 `Zod 4.6.7`（MIT）即可零依赖实现并保持零构建局域网部署。选中方案：零新增依赖，在 `auto-reply/logic.js` 新增 `extractOrderQuantityPcs`、`isEndUserText`、`isRetailOrBelowMoq`、`retailMoqReply`、`hasRetailMoqGuidance` 并加固 `isQuoteModelQtyReady` 与 `decideQualification`，联动更新 `auto-reply/qualify.js`、`auto-reply/worker.js`、`auto-reply/icebreakers.md`、`tools/run-bot-adversarial.js`、`auto-reply/selftest.js` 与 `tools/test-adversarial-harness.js`。
+
 ## 2026-12-28 · CRM 自动回复筛选首问改为进口经验+货代仓筛选与降优先级机制
 
 需求：将 CRM 自动回复补筛选（qualify）的句首问改为进口经验+货代仓两问（英文原文精确为 `Have you imported from China before? Which forwarder warehouse do you use?`，按客户语言发等义句、永不中文、不可识别默认英文）；答不出/没有或回避货代仓时降优先级（记录低优先级信号、不触发 qualified 强提醒转人工、不反复追问、补上货代仓可恢复正常优先级）；保持置顶绝不碰及既有硬规则不退化。候选对比：对话槽位/资格评分引擎对比 [Botpress](https://github.com/botpress/botpress)（MIT）与 [XState](https://github.com/statelyai/xstate)（MIT，状态机），多语种短句模板对比 [i18next](https://github.com/i18next/i18next)（MIT）。现有 `auto-reply/logic.js` + `auto-reply/qualify.js` + `Zod 4.6.7` + `node:sqlite` 已覆盖完整状态机、严格 JSON Schema 校验与轻量多语种字典，无需引入额外框架或前端构建链。选中方案：零新增依赖，沿用现有 `Zod 4.6.7`（MIT）与 `node:sqlite`，在 `auto-reply/replyProvider.js` 扩展 `signals.forwarderWarehouse` 枚举，在 `auto-reply/state.db` 的 `qualification` 表幂等补列 `priority`（同步 `src/autoReplyFollowupQueue.js`），更新 `auto-reply/logic.js`、`auto-reply/qualify.js`、`auto-reply/icebreakers.md`、`auto-reply/worker.js` 及离线/隔离回归测试。

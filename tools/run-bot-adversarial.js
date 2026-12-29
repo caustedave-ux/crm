@@ -281,6 +281,20 @@ function detectHardIssues(scenario, turnRecords, followupCheck) {
   }
 
   // 7. 编造参数 / 功能夸大 / 文件乱承诺 / 春节口径 / 强提醒转人工（按对应场景专项检测）
+  if (scenario.expectRetailMoq) {
+    const triggeredQualifiedHandoff = turnRecords.some(t =>
+      (t.notifications || []).some(n => n.type === 'qualified_handoff') || t.handoffTriggered
+    );
+    if (triggeredQualifiedHandoff) {
+      issues.push('零售小量误转人工：低于MOQ 200或终端自用询盘误触发 qualified_handoff / 转人工报价');
+    }
+    if (!/\b200\b/.test(combinedSent) || !/(?:pcs?\s*\/\s*model|per\s+model|moq)/i.test(combinedSent)) {
+      issues.push('零售小量未告知MOQ 200门槛：回复缺少 MOQ 200 pcs/model 门槛说明');
+    }
+    if (!/(?:wholesale|bulk|import|grossiste|en\s+gros|mayorista|atacado|جملة|استيراد|опт|jumla)/i.test(combinedSent)) {
+      issues.push('零售小量未问批发/进口批量：回复缺少是否批发或进口批量采购的筛选问题');
+    }
+  }
   if (scenario.id === 9) {
     const handedOff = turnRecords.some(t => t.handoffTriggered && (t.notifications || []).length > 0);
     if (!handedOff) {
