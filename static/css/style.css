@@ -1945,3 +1945,50 @@ a:hover { color: #c18bff; }
 .notify-toast-go { background: linear-gradient(135deg, #7c3aed, #a855f7); border: 0; color: #fff; font-weight: 700; flex: 1; }
 .notify-toast-go:hover { color: #fff; filter: brightness(1.1); }
 .notify-toast-ok { flex: 1; }
+
+/* ===== 全局紧凑字号比例（高信息密度外贸工作台） ===== */
+html { font-size: 14px; }
+body { font-size: 13.5px; line-height: 1.5; }
+.topbar-product { font-size: 15px; }
+.topbar-context { font-size: 12px; }
+.topbar-new { font-size: 13px; padding: 6px 11px; }
+.topbar-icon-btn i { font-size: 17px; }
+.user-name { font-size: 13px; }
+.user-avatar { width: 32px; height: 32px; font-size: 13px; }
+.neo-dropdown .dropdown-item { font-size: 13px; padding: 7px 9px; }
+.sidebar-nav .nav-link { font-size: 13.5px; min-height: 38px; padding: 7px 10px; gap: 9px; }
+.nav-icon { font-size: 15px; width: 18px; flex-basis: 18px; }
+.nav-badge { font-size: 11px; height: 19px; }
+.page-title { font-size: 22px; }
+.page-dashboard .page-title { font-size: 24px; }
+.page-subtitle { font-size: 13px; }
+.card-heading { font-size: 14px; }
+.card-body { padding: 14px 16px; }
+.stat-num { font-size: 22px; }
+.stat-label { font-size: 12.5px; }
+.workbench-2 .wb2-stat .wb2-stat-num, .page-dashboard .dashboard-business-metric .wb2-stat-num { font-size: 26px; }
+.workbench-2 .wb2-stat .wb2-stat-label { font-size: 12.5px; }
+.table { font-size: 13px; }
+.table thead th { font-size: 11.5px; }
+.badge { font-size: 11.5px; }
+.btn { font-size: 13px; }
+.btn-sm { font-size: 12px; padding: .28rem .58rem; }
+.btn-lg { font-size: 14px; padding: .55rem 1rem; }
+.form-label { font-size: 13px; margin-bottom: 4px; }
+.form-text { font-size: 12px; }
+.form-control, .form-select, .input-group-text { font-size: 13.5px; min-height: 36px; }
+.form-control-sm, .form-select-sm { font-size: 12.5px; min-height: 31px; }
+.alert { font-size: 13.5px; }
+.modal-title { font-size: 15px; }
+.page-link { min-width: 31px; height: 31px; font-size: 12.5px; }
+.nav-tabs .nav-link { font-size: 13px; }
+.doc-paper { font-size: 13.5px; }
+.workbench-2 .ai-panel h3, .workbench-2 .ai-panel .ai-panel-title { font-size: 14.5px; }
+.workbench-2 .kanban-col h4 { font-size: 13.5px; }
+.workbench-2 .kanban-card, .workbench-2 .funnel-bar { font-size: 12.5px; }
+.wa-message { font-size: 13.5px; line-height: 1.48; }
+.wa-chat-name { font-size: 13.5px; }
+.wa-chat-preview { font-size: 12px; }
+.notify-toast-head { font-size: 12.5px; }
+.notify-toast-title { font-size: 14.5px; }
+.notify-toast-body { font-size: 13px; line-height: 1.5; }

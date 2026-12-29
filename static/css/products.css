@@ -5,7 +5,7 @@
   --pc-accent: #cfbaff;
   --pc-border: 1px solid var(--wb2-line);
   color: var(--wb2-text);
-  font-size: 14px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -21,7 +21,7 @@
 }
 .pc-head, .pc-foot { justify-content: space-between; flex-wrap: wrap; }
 .pc-head { margin: 0 0 20px; }
-.pc-head h1 { font-size: 26px; font-weight: 750; line-height: 1.4; margin: 0; }
+.pc-head h1 { font-size: 21px; font-weight: 750; line-height: 1.35; margin: 0; }
 .pc-head h1 small { margin-left: 8px; vertical-align: middle; }
 .pc-sheet, .pc-import-body { background: var(--wb2-surface); border: var(--pc-border); border-radius: 12px; }
 .pc-import-body { margin-bottom: 16px; padding: 18px; flex-wrap: wrap; gap: 12px 24px; }
@@ -31,7 +31,7 @@
 .pc-toolbar, .pc-extra-fields { display: grid; gap: 10px; align-items: center; }
 .pc-toolbar { grid-template-columns: minmax(210px, 1fr) minmax(145px, .62fr) 156px auto auto auto; }
 .pc-extra-fields { grid-template-columns: repeat(4, minmax(0, 1fr)) auto; margin-top: 12px; }
-.pc-filters :is(.btn, .form-control, .form-select), .pc-panel :is(.btn, .form-control) { min-height: 38px; height: 38px; font-size: 14px; }
+.pc-filters :is(.btn, .form-control, .form-select), .pc-panel :is(.btn, .form-control) { min-height: 34px; height: 34px; font-size: 13px; }
 .pc-filters .form-select, .pc-pager .form-select {
   background-image: var(--bs-form-select-bg-img);
   background-repeat: no-repeat;
@@ -60,7 +60,7 @@
 .product-list-item + .product-list-item, .pc-foot { border-top: var(--pc-border); }
 .product-list-item:hover, .product-list-item:focus-within { background: #242436; }
 .pc-product { gap: 14px; }
-.pc-product strong { font-size: 16px; font-weight: 650; }
+.pc-product strong { font-size: 14px; font-weight: 650; }
 .pc-thumb { display: grid; place-items: center; flex: 0 0 58px; height: 58px; background: var(--wb2-surface-2); border-radius: 7px; overflow: hidden; }
 .pc-thumb img { width: 58px; height: 58px; object-fit: cover; }
 .pc-english { color: #d3d2e3; }
