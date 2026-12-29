@@ -26,6 +26,19 @@ const TT1073D_SPECS = Object.freeze({
 const TT1073D_DESC = 'TT1073D smart lock supports keypad (PIN/password) and RFID card unlock only. It does NOT have fingerprint unlock.';
 const TT1073D_NOTES = '硬参数：TT1073D 仅支持键盘密码+刷卡（Keypad + RFID Card），无指纹功能（No fingerprint），严禁向客户确认指纹功能。';
 
+const CHAT_TECHNIQUES_TITLE = '外贸WhatsApp筛选与成交聊天技巧（2026-12-29实战版）';
+const CHAT_TECHNIQUES_CATEGORY = '问答';
+const CHAT_TECHNIQUES_TAGS = '聊天技巧,筛选提问顺序,一次一问,进口经验,货代仓,精选3-5款,转人工时机,catalog,catalogue,price list,wholesale,moq,压价,价格对比';
+const CHAT_TECHNIQUES_CONTENT = [
+  '【外贸WhatsApp机器人筛选与成交五大核心聊天技巧】',
+  '1. 进口经验/货代仓首问：新客户（非零售自用/非低于MOQ200）首次筛选必问进口经验与货代仓（英文逐字："Have you imported from China before? Which forwarder warehouse do you use?"；法/阿/西/葡等外语发自然等义两问；中文或未知语言默认英文，永不发中文）。答出货代仓后简短承接推进；答不出/无货代仓或回避则降为低优先级，严禁反复追问。',
+  '2. 筛选提问顺序（已知项严格跳过不重问）：首问进口经验+货代仓 → ①具体品类/款式（执手/锁体/锁芯/合页/智能锁）→ ②市场定位（高端精品 vs 大众高流通）→ ③单批采购量 → ④现有供应商最想优化的短板（交期/品质/款式/服务）。',
+  '3. 一次一问与自然承接：除首次进口经验+货代仓两问外，其余每轮严格最多 1 个问号；先简短承接客户刚说的产品、货代仓或顾虑，再抛 1 个最关键的未回答问题，避免审问感和模板重复开头。',
+  '4. 精选 3–5 款替代全目录：无论客户多强硬催全目录 PDF、目录链接或全套价目表，严禁发送全目录/价目表/链接，也不报具体价；礼貌说明“全线款式多，为帮您节省时间，按市场定位先为您精选 3–5 款最匹配型号”，把拒发全目录转化为专业选品服务。',
+  '5. 转人工黄金时机：出现以下任一即转人工强提醒并发对应外语承接语（绝不静默）：①批发采购量已报（>=200 pcs/model）或型号+数量齐要正式报价；②要样品或视频看厂；③问询清关/认证文件（SONCAP/Form M/SABER/SASO/CO/SGS 等，严禁承诺免费或包过）；④问询产品库无核实数据的功能参数（防火/盐雾/承重/循环次数等，严禁编造）；⑤追问满 6 轮。零售终端自用或数量 <200 pcs/model 不误转人工，礼貌告知 MOQ 200 pcs/model 不混款并确认是否批发/进口批量。',
+  '6. 压价应对：不确认或匹配同行低价、不贬低同行；先对齐配置/定位与单批采购量，待需求明确后转人工核算阶梯报价。',
+].join('\n');
+
 function tableColumns(db, table) {
   try {
     return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name));
@@ -43,9 +56,9 @@ function insertWithExistingCols(db, table, record) {
   return true;
 }
 
-/** 幂等写入/补齐 2027 春节交期知识库文章与 TT1073D 产品参数 */
+/** 幂等写入/补齐 2027 春节交期知识库文章、TT1073D 产品参数与实战聊天技巧知识库 */
 function applyBotDataSeeds(db, opts) {
-  const result = { springArticle: 'unchanged', tt1073d: 'unchanged' };
+  const result = { springArticle: 'unchanged', tt1073d: 'unchanged', chatTechniques: 'unchanged' };
   if (!db) return result;
   const stamp = (opts && opts.now) || nowStr();
 
@@ -161,6 +174,51 @@ function applyBotDataSeeds(db, opts) {
     }
   } catch (e) {}
 
+  // 3) 外贸WhatsApp实战聊天技巧知识库（筛选顺序、一次一问、进口经验/货代仓首问、精选3-5款、转人工时机）
+  try {
+    const kbCols = tableColumns(db, 'knowledge_articles');
+    if (kbCols.size) {
+      const existing = db.prepare(
+        'SELECT id, tags, content FROM knowledge_articles WHERE title=? LIMIT 1'
+      ).get(CHAT_TECHNIQUES_TITLE);
+      if (!existing) {
+        let adminId = 1;
+        try {
+          const u = db.prepare("SELECT id FROM users WHERE role='admin' AND active=1 ORDER BY id LIMIT 1").get();
+          if (u && Number(u.id) > 0) adminId = Number(u.id);
+        } catch (e) {}
+        insertWithExistingCols(db, 'knowledge_articles', {
+          title: CHAT_TECHNIQUES_TITLE,
+          category: CHAT_TECHNIQUES_CATEGORY,
+          tags: CHAT_TECHNIQUES_TAGS,
+          content: CHAT_TECHNIQUES_CONTENT,
+          product_id: null,
+          created_by: adminId,
+          created_at: stamp,
+          updated_at: stamp,
+        });
+        result.chatTechniques = 'inserted';
+      } else {
+        const curContent = String(existing.content || '');
+        if (!curContent.includes('精选 3–5 款') || !curContent.includes('转人工黄金时机')) {
+          db.prepare('UPDATE knowledge_articles SET tags=?, content=?, updated_at=? WHERE id=?')
+            .run(CHAT_TECHNIQUES_TAGS, CHAT_TECHNIQUES_CONTENT, stamp, existing.id);
+          result.chatTechniques = 'updated';
+        }
+      }
+      // 顺手幂等纠偏旧问答中“判定 high 后发完整目录”的遗留矛盾表述
+      const legacyCatalogArticles = db.prepare(
+        "SELECT id, content FROM knowledge_articles WHERE content LIKE '%判定 high 后发完整目录%'"
+      ).all();
+      for (const row of legacyCatalogArticles) {
+        const patched = String(row.content || '')
+          .replace(/判定\s*high\s*后发完整目录/g, '严禁发全目录，按客户定位精选 3–5 款匹配型号，报批发采购量后转人工核价');
+        db.prepare('UPDATE knowledge_articles SET content=?, updated_at=? WHERE id=?')
+          .run(patched, stamp, row.id);
+      }
+    }
+  } catch (e) {}
+
   return result;
 }
 
@@ -172,5 +230,9 @@ module.exports = {
   TT1073D_SPECS,
   TT1073D_DESC,
   TT1073D_NOTES,
+  CHAT_TECHNIQUES_TITLE,
+  CHAT_TECHNIQUES_CATEGORY,
+  CHAT_TECHNIQUES_TAGS,
+  CHAT_TECHNIQUES_CONTENT,
   applyBotDataSeeds,
 };

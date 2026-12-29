@@ -16,7 +16,8 @@ const icebreakersRef = { value: {} }; // 由 icebreakers.md 解析出的场景�
 const {
   hasBlockedQuestion, trimRepeatedGreeting, hasChinese, normalizeReplyLanguage,
   hasFalseFingerprintClaim, hasBlockingRisk, FORWARDER_FIRST_ASK_EN, isForwarderFirstAsk, ensureForwarderFirstAskReply,
-  isRetailOrBelowMoq, hasAskedRetailMoqQuestion, hasRetailMoqGuidance, retailMoqReply, RETAIL_MOQ_REPLY_EN,
+  isRetailOrBelowMoq, hasAskedRetailMoqQuestion, hasRetailMoqGuidance, hasLegacyMoqAcceptance, retailMoqReply, RETAIL_MOQ_REPLY_EN,
+  retailMoqReiterateReply, isSpringFestivalInquiry, springFestivalNotice, hasSpringFestivalDates,
 } = require('./logic');
 const { chatCompletion } = require('../src/aiProvider');
 const { shopAddress, verifiedCompanyAddress, companyLocationPrompt, renderCompanyLocation } = require('../src/waCompanyLocation');
@@ -110,14 +111,15 @@ function getHttpDispatcher(url) {
   } catch (e) { return undefined; }
 }
 
-const PROMPT_VERSION = 'v2.19';
+const PROMPT_VERSION = 'v2.20';
 const CONVERSATION_RULES = [
   '【本账号人工回复习惯】用简短日常口语，通常一两句。能直接回答就先答，不复述整段需求。英文常用 I、you、pcs、cartons，其他语言自然表达。示例只学习语气和提问顺序。',
   '【自然闲聊与破冰】不仅会答业务问题，也要会像真实外贸老朋友一样轻松闲聊。客户寒暄、问好、聊天气/节日/最近忙不忙/当地生意氛围、发祝福或开玩笑时，先真诚温暖地接住对方的闲聊话题（1-2 句，有温度、带点人情味，不敷衍不机械），再视气氛轻柔带出业务或自然留白；对方纯寒暄/祝福/道谢时不必强行塞入采购审问。',
-  '【筛选首问规则】新客户或待补筛选会话的第一个筛选问题，必须是进口经验 + 货代仓两问（这是唯一允许 2 个问号的轮次）：英文（以及客户发中文或无法识别语言时）必须逐字使用 "Have you imported from China before? Which forwarder warehouse do you use?"；客户使用阿拉伯语、法语、西班牙语、葡萄牙语、俄语、斯瓦希里语等非中文外语时，发送自然等义两问；绝不发中文。答复完该首问（或客户已主动给出货代仓）后，再按顺序每次 1 个问号了解：①具体品类/款式（未明时）→ ②市场定位（高端精品/大众流通）→ ③单批采购量 → ④现有供应商最想优化的短板（已知项跳过）。',
+  '【筛选首问与提问顺序】新客户或待补筛选会话的第一个筛选问题，必须是进口经验 + 货代仓两问（这是唯一允许 2 个问号的轮次）：英文（以及客户发中文或无法识别语言时）必须逐字使用 "Have you imported from China before? Which forwarder warehouse do you use?"；客户使用阿拉伯语、法语、西班牙语、葡萄牙语、俄语、斯瓦希里语等非中文外语时，发送自然等义两问；绝不发中文。客户强硬要目录或价目表时，第一句先礼貌说明全线款式多、为省时间先按市场精选 3–5 款最匹配型号，再接该首问。答复完该首问（或客户已主动给出货代仓）后，再按顺序严格每次 1 个问号了解：①具体品类/款式（未明时）→ ②市场定位（高端精品/大众流通）→ ③单批采购量 → ④现有供应商最想优化的短板（已知项严格跳过，严禁重复问已答过的品类、定位或数量）。',
+  '【压价应对与转人工时机】客户拿同行低价压价时，严禁确认或匹配价格、严禁贬低同行、严禁自报具体价；先自然承接并说明价格取决于配置与采购量，一次一问了解其配置或单批采购量。当客户报出批发采购量（>=200 pcs/model）、型号+数量齐要报价、要样品/视频看厂、问询清关/认证文件、或问询产品库无核实数据的参数时，礼貌承接并交人工跟进。',
   '只有我方从未发过消息时才可以简短打招呼。已聊过就直接接话，不用 Hi/Hello/Bonjour 加客户姓名，也不重复致谢。',
   '只在有对应资料时回答产品细节。缺少报价依据时，直接问一个具体问题即可，避免长篇介绍或无关卖点。',
-  '除首次“进口经验+货代仓”筛选首问允许使用该固定两问外，其余轮次每次严格最多 1 个问号（严禁一次两问），语气像真实外贸业务员在 WhatsApp 上聊天，总共 1-3 句短句；已知信息不要重复询问（例如客户已报 10000 sets 绝不再问数量）。已问过但客户没回答或客户答不出货代仓的问题绝不再换个说法反复追问，例如客户已说 lock body/handle/hinge/cylinder/rim lock 时，禁止再问智能锁还是机械锁。',
+  '除首次“进口经验+货代仓”筛选首问允许使用该固定两问外，其余轮次每次严格最多 1 个问号（严禁一次两问），语气像真实外贸业务员在 WhatsApp 上聊天，总共 1-3 句短句；已知信息不要重复询问（例如客户已报 10000 sets 或已说大众高流通款，绝不再问数量或定位）。已问过但客户没回答或客户答不出货代仓的问题绝不再换个说法反复追问，例如客户已说 lock body/handle/hinge/cylinder/rim lock 时，禁止再问智能锁还是机械锁。',
   '主动变换句式和开头，不要连续多轮都用“Got it —”“Sure —”等同一个模板开头。',
   '需要了解客户市场或到货地点时，直接问具体城市。客户已说过相关城市时直接使用。不要问客户来自哪个国家。',
   '号码区号只用于识别号码所属国家或地区，是背景线索，不能证明客户当前所在国家或发货目的地。客户明确说过的地点优先。',
@@ -133,6 +135,8 @@ function conversationContext(ctx) {
   if (ctx.knownFacts) lines.push('已知累计线索（严禁重复询问这些内容）：' + ctx.knownFacts);
   if (ctx.needsRetailMoqReply) {
     lines.push('【本次必须执行零售/小量 MOQ 200 门槛筛选】客户疑似终端自用（end_user）或询价数量低于 MOQ 200 pcs/model。绝不发价目表、全目录或具体价格，也不要当成正式批发报价转人工；reply 必须先礼貌告知我方是批发工厂、标准起订量 200 pcs/model 且不支持混款（no mixed models），再用严格 1 个问号询问对方是否为批发或进口批量采购（例如英文："' + RETAIL_MOQ_REPLY_EN + '"；非中文外语用等义句；中文或未知语言默认英文，绝不发中文）。');
+  } else if (ctx.retailLowPriority) {
+    lines.push('【零售/低于MOQ200后续轮次提示】此前已向该客户说明 MOQ 200 pcs/model 不混款并询问是否批发批量；若客户本轮仍要求小量、零售自用或少箱混款，绝不发价目表/具体价、绝不接受少箱/混款、也不要追问货代仓或重复问是否批发，礼貌重申我方为批发工厂、MOQ 严格为 200 pcs/model 不混款（交期 15–20 天）即可（0 个问号或只回复其新问题）。若客户本轮明确升级为 >=200 pcs/model 批发采购，再按正常批发流程承接。');
   } else if (ctx.needsForwarderFirstAsk) {
     lines.push('【本次必须执行筛选首问】本会话尚未问过进口经验+货代仓，且客户尚未说明货代仓。若需进入追问（unknown/ask），reply 必须问进口经验+货代仓两问：英文、中文来信或无法识别语言时必须逐字使用 "' + FORWARDER_FIRST_ASK_EN + '"；非中文外语（如 ar/fr/es/pt/ru/sw）发等义两问；绝不发中文。');
   } else if (ctx.forwarderLowPriority) {
@@ -302,7 +306,22 @@ async function judge(ctx, previousFailure = '') {
   let language = forceEnglishForChinese ? 'en' : normalizeReplyLanguage(verdict.language);
   let draft = trimRepeatedGreeting(verdict.reply, ctx.hasOutgoing).slice(0, 4000);
   let reply = renderCompanyLocation(draft, address, language, shop);
-  if (reply === null) return { ok: true, locationBlocked: true };
+  if (reply === null) {
+    // 地址校验拦截时先自动带纠偏提示重写 1 次，避免因放假/客户货代仓歧义表述导致直接静默
+    const locRetry = await runWithJsonRetry('上一版 reply 触发了我方地址核验拦截。请不要自行编造我方地址或城市（如提我方工厂请用 [[FACTORY_CITY]]，提义乌公司请用 [[COMPANY_CITY]]），只围绕客户业务问题用客户语言简洁回复，绝不含中文。', '', 1);
+    if (locRetry.ok) {
+      const retryLang = forceEnglishForChinese ? 'en' : normalizeReplyLanguage(locRetry.value.language || language);
+      const retryDraft = trimRepeatedGreeting(locRetry.value.reply, ctx.hasOutgoing).slice(0, 4000);
+      const retryLoc = renderCompanyLocation(retryDraft, address, retryLang, shop);
+      if (retryLoc !== null) {
+        r = locRetry;
+        verdict = locRetry.value;
+        language = retryLang;
+        reply = retryLoc;
+      }
+    }
+    if (reply === null) return { ok: true, locationBlocked: true, language, verdict };
+  }
   const shippingMentioned = /货代|仓库|运费|运输|发货|物流|清关|\b(?:freight|shipping|shipper|forwarder|warehouse|customs|clearance|transitaire|entrepôt|flete|almacén)\b|شحن|مستودع/iu.test((ctx.transcript || '') + '\n' + (ctx.customerText || ''));
   const priceAsked = /报价|价格|多少钱|\b(?:price|prices|pricing|quote|quotation|how\s+much|cost)\b|prix|preço|precio|سعر|أسعار/iu.test((ctx.transcript || '') + '\n' + (ctx.customerText || ''));
   const isRetailTurn = (v) => {
@@ -312,8 +331,18 @@ async function judge(ctx, previousFailure = '') {
       && !hasBlockingRisk(v.riskFlags)
       && !hasAskedRetailMoqQuestion(ctx.previousQuestions || []));
   };
+  const isRetailFollowupTurn = (v) => {
+    const rs = isRetailOrBelowMoq(v, null, { customerText: ctx.customerText || '' });
+    return !!(ctx.retailLowPriority
+      && rs.retailOrBelowMoq
+      && v && v.precision !== 'low'
+      && !hasBlockingRisk(v.riskFlags)
+      && hasAskedRetailMoqQuestion(ctx.previousQuestions || []));
+  };
   const needsFirstAsk = (v) => !!(ctx.needsForwarderFirstAsk
+    && !ctx.retailLowPriority
     && !isRetailTurn(v)
+    && !isRetailFollowupTurn(v)
     && v && v.precision !== 'low'
     && !hasBlockingRisk(v.riskFlags)
     && !['provided', 'none'].includes(String(v.signals && v.signals.forwarderWarehouse || '')));
@@ -322,18 +351,23 @@ async function judge(ctx, previousFailure = '') {
     if (qs.length !== 2) return false;
     return lang === 'en' ? String(text || '').includes(FORWARDER_FIRST_ASK_EN) : isForwarderFirstAsk(text);
   };
+  const springAsked = isSpringFestivalInquiry(ctx.customerText || '');
   const checkOpts = (v) => ({
     quantityGiven: !!(v && v.signals && v.signals.quantityGiven),
+    positioningGiven: !!ctx.positioningGiven,
     customerText: ctx.recentCustomerText || ctx.customerText || '',
     allowShippingQuestion: shippingMentioned || priceAsked || (v && v.purpose === 'quote'),
     allowForwarderFirstAsk: needsFirstAsk(v),
     forwarderLowPriority: !!ctx.forwarderLowPriority,
   });
   let falseFpClaim = hasFalseFingerprintClaim(ctx.customerText || '', reply, ctx.businessContext || '');
+  let legacyMoqHit = hasLegacyMoqAcceptance(reply);
   let missingRetailMoq = isRetailTurn(verdict) && !hasRetailMoqGuidance(reply);
+  let missingRetailReiterate = isRetailFollowupTurn(verdict) && !/\b200\b/.test(String(reply || ''));
   let missingFirstAsk = needsFirstAsk(verdict) && !firstAskOk(reply, language);
-  let suppressed = hasChinese(reply) || falseFpClaim || missingRetailMoq || missingFirstAsk || hasBlockedQuestion(reply, ctx.previousQuestions || [], checkOpts(verdict));
-  // 若草稿含中文、误确认无指纹款带指纹、零售小量漏报MOQ200、首问未按进口经验+货代仓口径或命中重复/多问拦截，自动带纠错提示重写 1 次
+  let missingSpringDates = springAsked && !hasSpringFestivalDates(reply);
+  let suppressed = hasChinese(reply) || falseFpClaim || legacyMoqHit || missingRetailMoq || missingRetailReiterate || missingFirstAsk || missingSpringDates || hasBlockedQuestion(reply, ctx.previousQuestions || [], checkOpts(verdict));
+  // 若草稿含中文、误确认无指纹款带指纹、零售小量漏报MOQ200、春节交期漏日期、首问未按进口经验+货代仓口径或命中重复/多问拦截，自动带纠错提示重写 1 次
   if (suppressed && verdict.precision !== 'low') {
     const chineseHit = hasChinese(reply);
     const hint = chineseHit
@@ -342,30 +376,38 @@ async function judge(ctx, previousFailure = '') {
         ? '上一版 reply 错误确认了指纹功能！产品库明确记录该型号（如 TT1073D）仅支持键盘密码 + 刷卡（Keypad + Card），不支持指纹（NO fingerprint）。请如实明确说明不支持指纹、仅支持键盘密码+刷卡，绝不含中文。'
         : (missingRetailMoq
           ? '上一版 reply 未按零售/小量 MOQ 门槛口径回复！客户为终端自用或询价数量低于 200 pcs/model：请礼貌告知我方是批发工厂、标准 MOQ 为 200 pcs/model 且不支持混款（no mixed models），并用严格 1 个问号询问对方是否为批发或进口批量采购；严禁发价目表、目录链接或具体价格，绝不含中文。参考英文："' + RETAIL_MOQ_REPLY_EN + '"'
-          : (missingFirstAsk
-            ? '上一版 reply 未按筛选首问口径询问进口经验与货代仓！本次必须发送进口经验+货代仓两问：' + (language === 'en'
-              ? '请先简短承接（最多1句，如有硬规则先答清），再逐字附上 "' + FORWARDER_FIRST_ASK_EN + '"，不要加第三个问句，绝不含中文。'
-              : '请用客户语言（' + language + '）先简短承接，再发送与 "' + FORWARDER_FIRST_ASK_EN + '" 完全等义的两问，不要加第三个问句，绝不含中文。')
-            : '上一版 reply 未通过检查（原因可能是：包含两个及以上问号、重复已问问题/重复追问货代仓、客户已报数量仍反问数量、或询问国家）。请严格只留 1 个问号，按「品类→市场定位→采购量→供应商短板」顺序选一个尚未回答的问题重写 reply，且绝不可含中文。')));
+          : (missingSpringDates
+            ? '上一版 reply 遗漏了 2027 春节停工硬口径！客户正在询问春节/1-2月交期或复工时间，请用客户语言（' + language + '）明确说明工厂 1月15日（January 15）放假、2月25日（February 25）正式开工，节前不承诺必发，最多 1 个问号，绝不含中文。'
+            : (missingFirstAsk
+              ? '上一版 reply 未按筛选首问口径询问进口经验与货代仓！本次必须发送进口经验+货代仓两问：' + (language === 'en'
+                ? '请先简短承接（最多1句，如有硬规则先答清），再逐字附上 "' + FORWARDER_FIRST_ASK_EN + '"，不要加第三个问句，绝不含中文。'
+                : '请用客户语言（' + language + '）先简短承接，再发送与 "' + FORWARDER_FIRST_ASK_EN + '" 完全等义的两问，不要加第三个问句，绝不含中文。')
+              : '上一版 reply 未通过检查（原因可能是：包含两个及以上问号、重复已问问题/重复追问货代仓或市场定位、客户已报数量仍反问数量、或询问国家）。请严格最多 1 个问号，跳过所有已回答项（含品类/定位/数量/货代仓），绝不可含中文。'))));
     const retry = await runWithJsonRetry(hint, '', 1);
     if (retry.ok) {
       const retryLang = forceEnglishForChinese ? 'en' : normalizeReplyLanguage(retry.value.language || language);
       const retryDraft = trimRepeatedGreeting(retry.value.reply, ctx.hasOutgoing).slice(0, 4000);
       const retryReply = renderCompanyLocation(retryDraft, address, retryLang, shop);
       const retryFalseFp = hasFalseFingerprintClaim(ctx.customerText || '', retryReply, ctx.businessContext || '');
+      const retryLegacyMoq = hasLegacyMoqAcceptance(retryReply);
       const retryMissingRetail = isRetailTurn(retry.value) && !hasRetailMoqGuidance(retryReply);
+      const retryMissingRetailReiterate = isRetailFollowupTurn(retry.value) && !/\b200\b/.test(String(retryReply || ''));
       const retryMissingFirst = needsFirstAsk(retry.value) && !firstAskOk(retryReply, retryLang);
-      if (retryReply !== null && !hasChinese(retryReply) && !retryFalseFp && !retryMissingRetail && !retryMissingFirst
+      const retryMissingSpring = springAsked && !hasSpringFestivalDates(retryReply);
+      if (retryReply !== null && !hasChinese(retryReply) && !retryFalseFp && !retryLegacyMoq && !retryMissingRetail && !retryMissingRetailReiterate && !retryMissingFirst && !retryMissingSpring
           && !hasBlockedQuestion(retryReply, ctx.previousQuestions || [], checkOpts(retry.value))) {
         r = retry;
         verdict = retry.value;
         language = retryLang;
         reply = retryReply;
         falseFpClaim = false;
+        legacyMoqHit = false;
         missingRetailMoq = false;
+        missingRetailReiterate = false;
         missingFirstAsk = false;
+        missingSpringDates = false;
         suppressed = false;
-      } else if (retryReply !== null && !retryFalseFp) {
+      } else if (retryReply !== null && !retryFalseFp && !retryLegacyMoq) {
         r = retry;
         verdict = retry.value;
         language = retryLang;
@@ -373,11 +415,30 @@ async function judge(ctx, previousFailure = '') {
         falseFpClaim = false;
       }
     }
-    // 确定性兜底：零售小量/自用轮次若重写后仍未包含 MOQ 200 + 批发/进口批量问句，按目标语言规范化补齐
+    // 确定性兜底：零售小量/自用首轮若重写后仍未包含 MOQ 200 + 批发/进口批量问句，按目标语言规范化补齐
     if (suppressed && !falseFpClaim && isRetailTurn(verdict)) {
       const enforcedRetail = retailMoqReply(language);
       if (enforcedRetail && !hasChinese(enforcedRetail) && !hasBlockedQuestion(enforcedRetail, ctx.previousQuestions || [], checkOpts(verdict))) {
         reply = enforcedRetail;
+        suppressed = false;
+      }
+    }
+    // 确定性兜底：零售小量/自用后续轮次（如追问少箱混款/30套单价）绝不静默，礼貌重申 MOQ 200 pcs/model 不混款
+    if (suppressed && !falseFpClaim && isRetailFollowupTurn(verdict)) {
+      const enforcedReiterate = retailMoqReiterateReply(language);
+      if (enforcedReiterate && !hasChinese(enforcedReiterate)) {
+        reply = enforcedReiterate;
+        suppressed = false;
+      }
+    }
+    // 确定性兜底：春节交期问询若重写后仍漏 1-15/2-25，前置对应语种春节停工硬口径
+    if (suppressed && !falseFpClaim && springAsked && !hasSpringFestivalDates(reply)) {
+      const notice = springFestivalNotice(language);
+      const merged = reply && !hasChinese(reply) && !hasBlockedQuestion(reply, ctx.previousQuestions || [], checkOpts(verdict))
+        ? notice + ' ' + reply
+        : notice;
+      if (!hasChinese(merged)) {
+        reply = merged;
         suppressed = false;
       }
     }

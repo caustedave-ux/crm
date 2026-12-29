@@ -439,7 +439,7 @@ t('问满 6 轮仍不明（没给具体需求）→ 转人工但不弹强通知'
 });
 t('判定提示词写明挖到具体需求为止、最多 6 轮', () => {
   assert(qualify.includes('挖到具体需求') && qualify.includes('最多 6 轮'));
-  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.19');
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.20');
   assert(qualify.includes('自然闲聊与破冰') && icebreakers.includes('[small_talk]'));
   assert(qualify.includes('Importer / Wholesaler') && qualify.includes('200 pcs / model'));
   assert(qualify.includes('身份待核实') && qualify.includes('身份真实'));
@@ -498,7 +498,7 @@ t('跟进先答客户问题，并严禁发送目录链接/全目录/价目表', 
   assert(qualify.includes('不要让客户重复发已经看清'));
   assert(qualify.includes('严禁发目录链接/全目录/价目表'));
   assert(qualify.includes('不要把两项信息拼成一个问句'));
-  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.19');
+  assert.strictEqual(require('./qualify').PROMPT_VERSION, 'v2.20');
 });
 t('付款安全疑虑停止自动回复和主动跟进', () => {
   for (const text of [
@@ -806,9 +806,11 @@ t('修复2：文件问询转人工 + 春节口径种子 + TT1073D参数/无数�
   const s1 = applyBotDataSeeds(mem);
   assert.strictEqual(s1.springArticle, 'inserted');
   assert.strictEqual(s1.tt1073d, 'inserted');
+  assert.strictEqual(s1.chatTechniques, 'inserted');
   const s2 = applyBotDataSeeds(mem);
   assert.strictEqual(s2.springArticle, 'unchanged');
   assert.strictEqual(s2.tt1073d, 'unchanged');
+  assert.strictEqual(s2.chatTechniques, 'unchanged');
 
   const springCtx = C.formatBusinessContext(mem, 'If I order Jan 10, when will you ship?');
   assert(springCtx.includes('2027年1月15日') && springCtx.includes('2027年2月25日'));
@@ -1037,6 +1039,52 @@ t('修复3：零售小量/end_user 不触发 qualified_handoff，告知 MOQ 200 
   assert.strictEqual(L.retailMoqReply('zh'), L.RETAIL_MOQ_REPLY_EN);
   assert.strictEqual(L.hasRetailMoqGuidance('Our MOQ is 200 pcs/model (no mixed models). Are you buying for wholesale or import bulk orders?'), true);
   assert.strictEqual(L.hasRetailMoqGuidance('What models do you want?'), false);
+});
+
+t('2026-12-29 第1天对抗训练回归：阿语放假不误杀地址、春节hold必带1-15/2-25、定位不重问、葡语数量与零售二轮不死锁', () => {
+  const { renderCompanyLocation, verifiedCompanyAddress } = require('../src/waCompanyLocation');
+  const address = verifiedCompanyAddress('International Trade Mart, Yiwu, Zhejiang, China');
+  // 1) 阿语“工厂在放假”不应触发未核实地址拦截；真正阿语假地址仍拦截
+  const arHoliday = 'مصنعنا في إجازة عيد الربيع من 15 يناير إلى 25 فبراير.';
+  assert.strictEqual(renderCompanyLocation(arHoliday, address, 'ar'), arHoliday);
+  assert.strictEqual(renderCompanyLocation('مصنعنا في قوانغتشو', address, 'ar'), null);
+
+  // 2) 春节问询识别与 7 语种春节硬口径（含 1-15 放假 / 2-25 开工，零中文，通过 unsafeDraft）
+  assert.strictEqual(L.isSpringFestivalInquiry('我1月10号下600套8550锁体，春节前一定能出货吗？'), true);
+  assert.strictEqual(L.isSpringFestivalInquiry('إذا أكدت الطلب يوم 12 يناير، هل تشحنون قبل العيد الصيني؟'), true);
+  assert.strictEqual(L.isSpringFestivalInquiry('We plan to order in February after your holiday—when do you reopen?'), true);
+  for (const lang of ['en', 'fr', 'ar', 'es', 'pt', 'ru', 'sw', 'zh', '']) {
+    const notice = L.springFestivalNotice(lang);
+    assert.ok(notice && !L.hasChinese(notice), 'springFestivalNotice 不可含中文: ' + lang);
+    assert.strictEqual(L.hasSpringFestivalDates(notice), true, 'springFestivalNotice 必含 1-15 与 2-25: ' + lang);
+    assert.strictEqual(L.unsafeDraft(notice), '', 'springFestivalNotice 必须通过 unsafeDraft: ' + lang);
+    const ackWithCny = L.holdAckReply(lang, 'quote', { includeSpringFestival: true });
+    assert.strictEqual(L.hasSpringFestivalDates(ackWithCny), true, 'holdAckReply(quote+CNY) 必带春节停工日期: ' + lang);
+    assert.strictEqual(L.unsafeDraft(ackWithCny), '', 'holdAckReply(quote+CNY) 必须通过 unsafeDraft: ' + lang);
+    const curated = L.holdAckReply(lang, 'curated_catalog');
+    assert.ok(curated && !L.hasChinese(curated) && L.unsafeDraft(curated) === '', 'curated_catalog 承接语合法: ' + lang);
+    const reiterate = L.retailMoqReiterateReply(lang);
+    assert.ok(reiterate && !L.hasChinese(reiterate) && L.unsafeDraft(reiterate) === '' && /\b200\b/.test(reiterate), '零售二轮重申合法: ' + lang);
+  }
+
+  // 3) 葡语数量解析（400 peças）
+  assert.strictEqual(L.extractOrderQuantityPcs('Quero cotação para 400 peças da TT1073D'), 400);
+
+  // 4) 客户已明确大众高流通定位时，hasBlockedQuestion 禁止重复反问定位
+  assert.strictEqual(L.hasBlockedQuestion('Vous visez plutôt un positionnement haut de gamme ou des modèles grand public ?', [], { positioningGiven: true }), true);
+  assert.strictEqual(L.hasBlockedQuestion('What is the main issue with your current supplier?', [], { positioningGiven: true }), false);
+
+  // 5) 无货代仓低优先级不触发 isQuoteModelQtyReady 强提醒
+  const noFwVerdict = {
+    precision: 'unknown', purpose: 'quote', confidence: 0.72, riskFlags: [],
+    signals: { purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, forwarderWarehouse: 'none' },
+  };
+  assert.strictEqual(L.isQuoteModelQtyReady(noFwVerdict, { customerText: 'No forwarder warehouse, 300 pcs in Feb' }), false);
+
+  // 6) sanitizeKnowledgeForBot 净化“判定 high 后发完整目录”旧句
+  const sanitized = C.sanitizeKnowledgeForBot('硬规则：未判 high 前不直接扔整本目录。判定 high 后发完整目录。');
+  assert.ok(!sanitized.includes('判定 high 后发完整目录'));
+  assert.ok(sanitized.includes('精选 3–5 款'));
 });
 
 if (!process.exitCode) console.log('\n全部 ' + pass + ' 项通过 ✓');

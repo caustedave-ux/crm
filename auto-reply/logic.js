@@ -40,6 +40,44 @@ const RETAIL_MOQ_REPLIES = {
   ru: 'Мы оптовая фабрика, и наш стандартный MOQ составляет 200 pcs/model (без смешивания моделей). Вы планируете оптовую или импортную закупку?',
   sw: 'Sisi ni kiwanda cha jumla na MOQ yetu ya kawaida ni 200 pcs/model (bila kuchanganya modeli). Je, unanunua kwa jumla au kwa kiasi kikubwa cha uagizaji?',
 };
+const RETAIL_MOQ_REITERATE_REPLIES = {
+  en: 'Sorry, we are a wholesale factory and cannot accept retail quantities or mixed-model carton orders. Our MOQ is strictly 200 pcs/model (no mixed models) with a standard 15–20 day lead time; feel free to reach out anytime if you plan a wholesale order in the future.',
+  fr: "Désolé, nous sommes une usine de vente en gros et nous ne pouvons pas accepter de petites quantités au détail ni de cartons panachés. Notre MOQ est strictement de 200 pcs/model (sans panachage de modèles) avec un délai standard de 15 à 20 jours ; n'hésitez pas à nous recontacter pour une commande en gros.",
+  ar: 'نعتذر، نحن مصنع للبيع بالجملة ولا يمكننا قبول كميات التجزئة أو خلط الموديلات في الكراتين. الحد الأدنى للطلب هو 200 pcs/model بدون خلط موديلات ومدة الإنتاج 15–20 يومًا، ويسعدنا خدمتك في أي وقت لطلبات الجملة.',
+  es: 'Lo sentimos, somos una fábrica mayorista y no podemos aceptar pedidos minoristas ni cajas surtidas con modelos mezclados. Nuestro MOQ es estrictamente de 200 pcs/model (sin mezclar modelos) con un plazo estándar de 15 a 20 días; contáctenos cuando planee un pedido al por mayor.',
+  pt: 'Desculpe, somos uma fábrica atacadista e não aceitamos quantidades de varejo nem caixas com modelos misturados. Nosso MOQ é estritamente de 200 pcs/model (sem misturar modelos) com prazo padrão de 15 a 20 dias; fale conosco quando precisar de pedido no atacado.',
+  ru: 'Извините, мы оптовая фабрика и не принимаем розничные заказы или сборные коробки с разными моделями. Наш MOQ строго 200 pcs/model (без смешивания моделей), стандартный срок производства 15–20 дней; обращайтесь к нам при оптовом заказе.',
+  sw: 'Samahani, sisi ni kiwanda cha jumla na hatupokei oda za rejareja au katoni za modeli mchanganyiko. MOQ yetu ni 200 pcs/model (bila kuchanganya modeli) na muda wa uzalishaji ni siku 15–20; karibu tena ukiwa tayari kwa oda ya jumla.',
+};
+
+const SPRING_FESTIVAL_INQUIRY_RE = /(?:春节|过年|新年假期|放假|开工|复工|节前(?:出货|发货|交货)?|节后(?:发货|排产)?|\bspring\s*festival\b|\bchinese\s+new\s+year\b|\blunar\s+new\s+year\b|\bcny\b|\breopen(?:ing)?\b|(?:before|after|during)\s+(?:your\s+|the\s+)?holiday|(?:jan(?:uary)?\.?\s*\d{1,2}|\d{1,2}\s*(?:th\s+)?(?:of\s+)?jan(?:uary)?|1月\d{0,2}|feb(?:ruary)?\.?\s*\d{0,2}|\d{1,2}\s*(?:th\s+)?(?:of\s+)?feb(?:ruary)?|2月\d{0,2}|يناير|فبراير|janvier|f[ée]vrier|enero|febrero|janeiro|fevereiro|январ|феврал).{0,50}(?:ship|deliver|order|lead\s*time|holiday|reopen|open|schedule|出货|发货|下单|放假|开工|تشحن|الشحن|العيد|الإجازة|exp[ée]di|livrais|env[ií]o|entrega|envio)|(?:ship|deliver|order|holiday|reopen|出货|发货|放假|开工|تشحن|الشحن|العيد|الإجازة|exp[ée]di|livrais|env[ií]o|entrega).{0,50}(?:jan(?:uary)?|feb(?:ruary)?|1月|2月|يناير|فبراير|janvier|f[ée]vrier|enero|febrero|janeiro|fevereiro|holiday|reopen|عيد|nouvel\s+an\s+chinois|a[ñn]o\s+nuevo\s+chino|ano\s+novo\s+chin[êe]s))/i;
+const SPRING_FESTIVAL_NOTICES = {
+  en: 'Our factory closes for the Spring Festival holiday on January 15 and officially reopens on February 25. Orders confirmed before Jan 15 follow production scheduling, so we cannot guarantee pre-holiday shipment without checking the schedule.',
+  fr: "Notre usine ferme pour les congés du Nouvel An chinois le 15 janvier et reprend officiellement le 25 février. Les commandes confirmées avant le 15 janvier suivent le planning de production, sans garantie d'expédition avant les congés sans vérification.",
+  ar: 'يغلق المصنع لإجازة عيد الربيع الصيني من 15 يناير ويستأنف العمل رسمياً في 25 فبراير. تُرتّب الطلبات المؤكدة قبل 15 يناير حسب جدول الإنتاج، ولا يمكننا ضمان الشحن قبل الإجازة دون مراجعة الجدول.',
+  es: 'Nuestra fábrica cierra por el Festival de Primavera el 15 de enero y reabre oficialmente el 25 de febrero. Los pedidos confirmados antes del 15 de enero siguen la programación de producción y no podemos garantizar el envío antes del feriado sin verificar el calendario.',
+  pt: 'Nossa fábrica fecha para o feriado do Festival da Primavera em 15 de janeiro e reabre oficialmente em 25 de fevereiro. Pedidos confirmados antes de 15 de janeiro seguem o cronograma de produção, sem garantia de envio antes do feriado sem verificação.',
+  ru: 'Наша фабрика закрывается на праздники Весны с 15 января и официально возобновляет работу 25 февраля. Заказы, подтвержденные до 15 января, размещаются по графику производства без гарантии отгрузки до праздников без проверки.',
+  sw: 'Kiwanda chetu kinafungwa kwa likizo ya Mwaka Mpya wa Kichina tarehe 15 Januari na kufunguliwa rasmi tarehe 25 Februari. Maagizo yanayothibitishwa kabla ya 15 Januari hupangwa kulingana na ratiba ya uzalishaji bila dhamana ya kusafirisha kabla ya likizo.',
+};
+const JAN_15_RE = /(?:jan(?:uary)?\.?\s*15|15\s*(?:th\s+)?(?:of\s+)?(?:jan(?:uary)?|janvier|يناير|de\s+enero|enero|de\s+janeiro|janeiro|января|januari)|1月15|01-15)/i;
+const FEB_25_RE = /(?:feb(?:ruary)?\.?\s*25|25\s*(?:th\s+)?(?:of\s+)?(?:feb(?:ruary)?|f[ée]vrier|فبراير|de\s+febrero|febrero|de\s+fevereiro|fevereiro|февраля|februari)|2月25|02-25)/i;
+
+function isSpringFestivalInquiry(text) {
+  return SPRING_FESTIVAL_INQUIRY_RE.test(String(text || '').normalize('NFKC'));
+}
+function springFestivalNotice(language) {
+  const key = normalizeReplyLanguage(language).split(/[-_]/)[0];
+  return SPRING_FESTIVAL_NOTICES[key] || SPRING_FESTIVAL_NOTICES.en;
+}
+function hasSpringFestivalDates(text) {
+  const s = String(text || '').normalize('NFKC');
+  return JAN_15_RE.test(s) && FEB_25_RE.test(s);
+}
+function retailMoqReiterateReply(language) {
+  const key = normalizeReplyLanguage(language).split(/[-_]/)[0];
+  return RETAIL_MOQ_REITERATE_REPLIES[key] || RETAIL_MOQ_REITERATE_REPLIES.en;
+}
 
 function hasChinese(text) {
   return /\p{Script=Han}/u.test(String(text || ''));
@@ -91,7 +129,7 @@ const QUOTE_INTENT_TEXT_RE = /\b(?:how\s+much|price|prices|pricing|quote|quotati
 const MODEL_CODE_IN_TEXT_RE = /\b(?:\d{4}[a-z]{0,3}|[a-z]{1,4}[-_]?\d{2,5}[a-z]{0,3})\b/i;
 
 const CONTAINER_QTY_RE = /\b(?:\d[\d,]*\s*x?\s*)?(?:20\s*ft|40\s*ft|40\s*hq|20\s*gp|40\s*gp|container|fcl)\b|整柜|货柜/i;
-const PIECE_QTY_RE = /(?:^|[^\d.])(\d[\d,]*)\s*(?:sets?|pcs?|pieces?|pi[èe]ces?|units?|unit[ée]s?|unidades?|pairs?|paires?|pares?|doors?|portes?|puertas?|portas?|ensembles?|juegos?|conjuntos?|套|件|个|对|扇|把|шт\.?|штук|قطعة|قطع|طقم|أطقم|مجموعة)(?![a-z\u00C0-\u024F])(?!\s*(?:\/|per\s+)(?:ctn|carton|box|箱))/giu;
+const PIECE_QTY_RE = /(?:^|[^\d.])(\d[\d,]*)\s*(?:sets?|pcs?|pieces?|pi[èe]ces?|pe[çc]as?|units?|unit[ée]s?|unidades?|pairs?|paires?|pares?|doors?|portes?|puertas?|portas?|ensembles?|juegos?|conjuntos?|套|件|个|对|扇|把|шт\.?|штук|قطعة|قطع|طقم|أطقم|مجموعة)(?![a-z\u00C0-\u024F])(?!\s*(?:\/|per\s+)(?:ctn|carton|box|箱))/giu;
 const PLURAL_LOCK_QTY_RE = /(?:^|[^\d.])(\d[\d,]*)\s+(?:(?:door|lever|smart|handle|mortise|rim)\s+)?locks\b/gi;
 const CARTON_QTY_RE = /(?:^|[^\d.])(\d[\d,]*)\s*(?:cartons?|ctns?|boxes?|bo[îi]tes?|cajas?|caixas?|箱|короб\p{L}*|كرتون|كراتين)(?![a-z\u00C0-\u024F])/giu;
 const LABELED_QTY_RE = /\b(?:qty|quantity)\s*[:=]?\s*(\d[\d,]*)\b/gi;
@@ -188,6 +226,13 @@ function hasRetailMoqGuidance(text) {
   return !!(hasMoq200 && hasNoMixOrModel && asksWholesale);
 }
 
+function hasLegacyMoqAcceptance(text) {
+  const s = String(text || '').normalize('NFKC');
+  if (!s.trim()) return false;
+  return /(?:5\s*cartons?|five\s*cartons?).{0,40}(?:ok|okay|yes|can|possible|accept|start|available|support|fine|sure|mix)/i.test(s)
+    || /(?:yes|sure|of\s+course|you\s+can).{0,45}(?:5\s*cartons?|mix(?:ed)?\s*models?)/i.test(s);
+}
+
 const FEATURE_SPEC_RULES = [
   ['fingerprint', /\b(?:fingerprint|biometric)\b|指纹/i, /fingerprint|指纹/i],
   ['wifi', /\b(?:wi-?fi)\b/i, /wi-?fi|联网/i],
@@ -251,7 +296,7 @@ function isUnverifiedFeatureInquiry(customerText, businessContext) {
   return asked.some(([, , evidenceRe]) => !evidenceRe.test(scope));
 }
 
-/** 客户询价/要报价且型号（或具体产品）与批发数量（>=MOQ 200 且非 end_user）均已给齐 → 触发转人工报价强提醒 */
+/** 客户询价/要报价且型号（或具体产品）与批发数量（>=MOQ 200 且非 end_user 且非无货代低优先级）均已给齐 → 触发转人工报价强提醒 */
 function isQuoteModelQtyReady(verdict, opts, existingQual) {
   const v = verdict || {};
   const signals = v.signals || {};
@@ -259,6 +304,8 @@ function isQuoteModelQtyReady(verdict, opts, existingQual) {
   const text = String((opts && opts.customerText) || '');
   const retailCheck = isRetailOrBelowMoq(v, existingQual, opts);
   if (retailCheck.retailOrBelowMoq) return false;
+  const forwarderCheck = resolveForwarderState(v, existingQual, opts);
+  if (forwarderCheck.forwarderWarehouse === 'none') return false;
   const wantsQuote = purpose === 'quote' || (text && QUOTE_INTENT_TEXT_RE.test(text));
   if (!wantsQuote) return false;
   const hasProduct = !!signals.productSpecific || (text && MODEL_CODE_IN_TEXT_RE.test(text));
@@ -281,10 +328,13 @@ function hasFalseFingerprintClaim(customerText, replyText, businessContext) {
   return /(?:yes\b|confirm(?:ed)?\b|has\s+(?:a\s+)?fingerprint|supports?\s+fingerprint|with\s+fingerprint|fingerprint\s+unlock\s+is\s+(?:supported|included|available))/i.test(r);
 }
 
+const POSITIONING_Q_RE = /\b(?:high[\s-]?end|boutique|fast[\s-]?moving|mass[\s-]?market|market\s+positioning|haut\s+de\s+gamme|grand\s+public|positionnement|alta\s+gama|gama\s+alta|mercado\s+masivo|alto\s+padr[ãa]o|alto\s+giro)\b|(?:高端|精品|大众|高流通|市场定位|فاخر|اقتصادي|شعبي)/i;
+
 const questionTopics = [
   /\b(?:smart locks?|mechanical locks?|digital locks?|electronic locks?|what (?:type|kind) of (?:door )?locks?|quel type de serrure)\b|(?:智能锁|机械锁|哪种锁|什么类型的锁|أقفال ذكية|أقفال ميكانيكية)/i,
   /\b(?:which city|what city|city are you|city should|city for delivery|quelle ville|dans quelle ville|qu[eé] ciudad)\b|(?:哪个城市|哪座城市|几线城市|أي مدينة|أيّ مدينة)/i,
   QUANTITY_Q_RE,
+  POSITIONING_Q_RE,
   IMPORT_EXP_Q_RE,
   FORWARDER_WAREHOUSE_Q_RE,
   WHOLESALE_BULK_Q_RE,
@@ -406,6 +456,8 @@ function hasBlockedQuestion(text, previousQuestions, opts) {
     if (/\b(?:what country|which country|what is your country|country are you|quel pays|qu[eé] pa[ií]s)\b|(?:哪个国家|哪国|أي بلد|أي دولة)/i.test(question)) return true;
     // 客户已报数量时禁止再反问采购量（如已说 10000 sets 仍问 how many sets）
     if (hasQty && QUANTITY_Q_RE.test(question)) return true;
+    // 客户已说明市场定位（高端/大众高流通）时禁止再反问定位
+    if (o.positioningGiven && POSITIONING_Q_RE.test(question)) return true;
     // 已降为低优先级（无货代仓/回避）时，禁止反复追问进口经验或货代仓
     if (o.forwarderLowPriority && (FORWARDER_WAREHOUSE_Q_RE.test(question) || IMPORT_EXP_Q_RE.test(question))) return true;
     // 非首问且客户未提及物流/发货阶段时禁止主动问货代或中国仓库
@@ -847,12 +899,25 @@ const HOLD_ACK_REPLIES = {
     ru: 'Спасибо за запрос. Позвольте мне уточнить условия по образцам у нашей команды, и я скоро отвечу.',
     sw: 'Asante kwa kuuliza. Naomba nithibitishe utaratibu wa sampuli na timu yetu na nitakujibu hivi karibuni.',
   },
+  curated_catalog: {
+    en: 'Thanks, I have noted your market positioning and order quantity. Our sales specialist is selecting 3–5 matching models and preparing the quotation for you shortly.',
+    fr: "Merci, j'ai bien noté votre positionnement marché et votre quantité. Notre spécialiste commercial vous sélectionne 3 à 5 modèles adaptés avec un devis et vous répond rapidement.",
+    ar: 'شكرًا، لقد سجلت توجه السوق والكمية المطلوبة. يقوم مختص المبيعات لدينا باختيار 3 إلى 5 موديلات مناسبة وتجهيز عرض السعر لك قريبًا.',
+    es: 'Gracias, he tomado nota de su enfoque de mercado y cantidad. Nuestro especialista de ventas está seleccionando 3 a 5 modelos adecuados y preparando su cotización en breve.',
+    pt: 'Obrigado, anotei seu posicionamento de mercado e quantidade. Nosso especialista de vendas está selecionando de 3 a 5 modelos ideais e preparando sua cotação em breve.',
+    ru: 'Спасибо, я записал ваше направление рынка и объем заказа. Наш специалист подбирает 3–5 подходящих моделей и скоро пришлет вам предложение.',
+    sw: 'Asante, nimechukua mwelekeo wa soko lako na idadi ya oda. Mtaalamu wetu wa mauzo anakuchagulia modeli 3–5 zinazofaa na kukuandalia bei hivi karibuni.',
+  },
 };
 
-function holdAckReply(language, kind) {
+function holdAckReply(language, kind, opts) {
   const key = normalizeReplyLanguage(language).split(/[-_]/)[0];
   const table = HOLD_ACK_REPLIES[kind] || HOLD_ACK_REPLIES.default;
-  return table[key] || table.en;
+  const base = table[key] || table.en;
+  if (opts && opts.includeSpringFestival) {
+    return springFestivalNotice(key) + ' ' + base;
+  }
+  return base;
 }
 
 function normalizeUrlToken(u) {
@@ -970,7 +1035,10 @@ module.exports = {
   hasAskedForwarderQuestion, ensureForwarderFirstAskReply, hasForwarderMention, resolveForwarderState,
   FORWARDER_NONE_RE, FORWARDER_PROVIDED_RE,
   MOQ_MIN_PCS, PCS_PER_CARTON, RETAIL_MOQ_REPLY_EN, RETAIL_MOQ_REPLIES, retailMoqReply,
-  extractOrderQuantityPcs, isEndUserText, isRetailOrBelowMoq, hasAskedRetailMoqQuestion, hasRetailMoqGuidance,
+  RETAIL_MOQ_REITERATE_REPLIES, retailMoqReiterateReply,
+  SPRING_FESTIVAL_INQUIRY_RE, SPRING_FESTIVAL_NOTICES, isSpringFestivalInquiry, springFestivalNotice, hasSpringFestivalDates,
+  POSITIONING_Q_RE,
+  extractOrderQuantityPcs, isEndUserText, isRetailOrBelowMoq, hasAskedRetailMoqQuestion, hasRetailMoqGuidance, hasLegacyMoqAcceptance,
   END_USER_TEXT_RE, WHOLESALE_ROLE_RE, WHOLESALE_BULK_Q_RE,
   isCatalogOrPriceUrl, isBlockedCatalogOrPriceFile, hasCatalogOrPriceDelivery, detectFallbackLanguage, safeFallbackReply,
   HOLD_ACK_REPLIES, holdAckReply, CUSTOMS_DOC_INQUIRY_RE, isCustomsDocInquiry,

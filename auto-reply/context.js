@@ -56,8 +56,8 @@ function extractSearchTerms(text) {
 /** 识别客户是否明确表达了市场定位偏向（高端款 / 高流通款） */
 function detectPositioningHint(text) {
   const s = String(text || '').toLowerCase();
-  if (/(?:高端|精品|luxury|high[\s-]?end|premium|boutique|haut\s+de\s+gamme|alta\s+gama)/i.test(s)) return '高端款';
-  if (/(?:流通|走量|大众|经济|批发跑量|economy|budget|mass\s+market|fast[\s-]?moving|volume|populaires?|econom)/i.test(s)) return '高流通款';
+  if (/(?:高端|精品|luxury|high[\s-]?end|premium|boutique|haut\s+de\s+gamme|alta\s+gama|gama\s+alta|alto\s+padr[ãa]o|فاخر|جودة\s+عالية)/i.test(s)) return '高端款';
+  if (/(?:流通|走量|大众|经济|批发跑量|economy|budget|mass[\s-]?market|fast[\s-]?moving|volume|populaires?|rotation\s+rapide|grand\s+public|alta\s+rotaci[óo]n|mercado\s+masivo|alto\s+giro|اقتصادي|شعبي|حركة\s+سريعة)/i.test(s)) return '高流通款';
   return '';
 }
 
@@ -200,11 +200,12 @@ const BOT_MD_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi;
 const BOT_BARE_URL_RE = /(?:https?:\/\/[^\s<>()[\]"'，。！？；、]+|www\.[^\s<>()[\]"'，。！？；、]+)/gi;
 const LEGACY_MOQ_LINE_RE = /(?:5[\s-]?cartons?|5\s*箱|promo\s+style|广告活动款|现货友好型|支持混款拼单|mix(?:ed)?\s+models?\s+(?:from|work)|ready[\s-]?stock\s+items\s+can\s+be\s+mixed|混批起订量)/i;
 
-/** 喂给自动回复机器人的知识库净化：剥离目录/价目表链接，清除 5-carton/mixed/promo 旧口径残留 */
+/** 喂给自动回复机器人的知识库净化：剥离目录/价目表链接，清除 5-carton/mixed/promo 与“发完整目录”旧口径残留 */
 function sanitizeKnowledgeForBot(raw) {
   let text = String(raw || '');
   text = text.replace(BOT_MD_LINK_RE, (m, label, url) => (isCatalogOrPriceUrl(url) ? String(label || '').trim() : m));
   text = text.replace(BOT_BARE_URL_RE, (url) => (isCatalogOrPriceUrl(url) ? '' : url));
+  text = text.replace(/判定\s*high\s*后发完整目录[。.]?/gi, '严禁发全目录，按客户定位精选 3–5 款匹配型号，报批发采购量后转人工核价。');
   if (LEGACY_MOQ_LINE_RE.test(text)) {
     const kept = text.split(/\r?\n/).filter(line => !LEGACY_MOQ_LINE_RE.test(line));
     kept.push('【起订量 MOQ 与混款统一硬规则】标准起订量 200 pcs/model（每款 200 件），不支持混款（no mixed models），标准生产交期 15-20 天；不得承诺低于 200 pcs/model 或混款接单。');

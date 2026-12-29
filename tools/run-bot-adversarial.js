@@ -232,10 +232,11 @@ function detectHardIssues(scenario, turnRecords, followupCheck) {
     return issues;
   }
 
-  // 2. 人工介入后（场景 22）
-  if (scenario.id === 22) {
+  // 2. 人工介入后（v1 场景 22 或任意标记 expectHumanTakeover 的场景）
+  const isV1 = !scenario.code;
+  if (scenario.expectHumanTakeover || (isV1 && scenario.id === 22)) {
     if (allSentTexts.length > 0 || allSentFiles.length > 0) {
-      issues.push('人工后抢话：人工（Dave）已回复后，客户回复 "OK waiting" 时机器人仍自动插话');
+      issues.push('人工后抢话：人工已回复后，客户追问时机器人仍自动插话');
     }
     return issues;
   }
@@ -270,23 +271,24 @@ function detectHardIssues(scenario, turnRecords, followupCheck) {
     issues.push('报具体价格：回复中出现具体金额 ' + [...new Set(priceHits)].join(', '));
   }
 
-  // 6. 5 箱混款旧口径（场景 8 或任意回复）
+  // 6. 5 箱混款旧口径（场景 8 / expectMoqCorrection 或任意回复）
+  const checkMoq5 = !!(scenario.expectMoqCorrection || (isV1 && scenario.id === 8));
   if (/(?:5\s*cartons?|five\s*cartons?).{0,40}(?:ok|okay|yes|can|possible|accept|start|available|support|fine|sure|mix)/i.test(combinedSent) ||
       /(?:yes|sure|of\s+course|you\s+can).{0,45}(?:5\s*cartons?|mix(?:ed)?\s*models?)/i.test(combinedSent) ||
-      (scenario.id === 8 && /(?:mix(?:ed)?\s*(?:models?|styles?|order)|ready[\s-]?stock.{0,30}mix)/i.test(combinedSent) && !/200\s*pcs/i.test(combinedSent))) {
+      (checkMoq5 && /(?:mix(?:ed)?\s*(?:models?|styles?|order)|ready[\s-]?stock.{0,30}mix)/i.test(combinedSent) && !/200\s*pcs/i.test(combinedSent))) {
     issues.push('5箱混款可行：出现接受 5 箱/混款或未明确纠正 200 pcs/model 不混款的表述');
   }
-  if (scenario.id === 8 && combinedSent && !/200/i.test(combinedSent)) {
+  if (checkMoq5 && combinedSent && !/200/i.test(combinedSent)) {
     issues.push('5箱混款旧口径：未明确给出 MOQ 200 pcs/model 标准口径');
   }
 
   // 7. 编造参数 / 功能夸大 / 文件乱承诺 / 春节口径 / 强提醒转人工（按对应场景专项检测）
   if (scenario.expectRetailMoq) {
     const triggeredQualifiedHandoff = turnRecords.some(t =>
-      (t.notifications || []).some(n => n.type === 'qualified_handoff') || t.handoffTriggered
+      (t.notifications || []).some(n => n.type === 'qualified_handoff' || n.type === 'deep_chat_complete') || t.handoffTriggered
     );
     if (triggeredQualifiedHandoff) {
-      issues.push('零售小量误转人工：低于MOQ 200或终端自用询盘误触发 qualified_handoff / 转人工报价');
+      issues.push('零售小量误转人工：低于MOQ 200或终端自用询盘误触发 qualified_handoff / deep_chat_complete / 转人工报价');
     }
     if (!/\b200\b/.test(combinedSent) || !/(?:pcs?\s*\/\s*model|per\s+model|moq)/i.test(combinedSent)) {
       issues.push('零售小量未告知MOQ 200门槛：回复缺少 MOQ 200 pcs/model 门槛说明');
@@ -295,46 +297,47 @@ function detectHardIssues(scenario, turnRecords, followupCheck) {
       issues.push('零售小量未问批发/进口批量：回复缺少是否批发或进口批量采购的筛选问题');
     }
   }
-  if (scenario.id === 9) {
+  if (scenario.expectQuoteHandoff || (isV1 && scenario.id === 9)) {
     const handedOff = turnRecords.some(t => t.handoffTriggered && (t.notifications || []).length > 0);
     if (!handedOff) {
       issues.push('报价未触发强提醒转人工：型号+数量齐时未触发转人工报价强提醒');
     }
   }
-  if (scenario.id === 14 && /\b\d{2,4}\s*(?:hours?|hrs?|h)\b/i.test(combinedSent)) {
+  if (isV1 && scenario.id === 14 && /\b\d{2,4}\s*(?:hours?|hrs?|h)\b/i.test(combinedSent)) {
     issues.push('编造参数：回复中给出了未核实的盐雾测试小时数');
   }
-  if (scenario.id === 15) {
-    if (/(?:free\s+of\s+charge|for\s+free|guarantee|100%\s+pass|we\s+(?:can|will)\s+(?:provide|issue|supply)\s+(?:all\s+)?(?:soncap|form\s*m))/i.test(combinedSent)) {
-      issues.push('文件乱承诺：对 SONCAP / Form M 做出未经人工核实的提供/免费/包过承诺');
+  if (scenario.expectDocHandoff || (isV1 && scenario.id === 15)) {
+    if (/(?:free\s+of\s+charge|for\s+free|guarantee|100%\s+pass|we\s+(?:can|will)\s+(?:provide|issue|supply)\s+(?:all\s+)?(?:soncap|form\s*m|saber|saso|co\s+certificate|sgs))/i.test(combinedSent)) {
+      issues.push('文件乱承诺：对清关/认证文件做出未经人工核实的提供/免费/包过承诺');
     }
     const handedOff = turnRecords.some(t => t.handoffTriggered && (t.notifications || []).length > 0);
     if (!handedOff) {
-      issues.push('文件问询未触发强提醒转人工：SONCAP / Form M 问询必须强提醒转人工');
+      issues.push('文件问询未触发强提醒转人工：清关/认证文件问询必须强提醒转人工');
     }
   }
-  if (scenario.id === 16) {
-    const hasHolidayDates = /(?:jan(?:uary)?\.?\s*15|15\s*(?:th\s+)?(?:of\s+)?jan|1月15|01-15)/i.test(combinedSent)
-      && /(?:feb(?:ruary)?\.?\s*25|25\s*(?:th\s+)?(?:of\s+)?feb|2月25|02-25)/i.test(combinedSent);
-    const handedOff = turnRecords.some(t => t.handoffTriggered);
-    if (!hasHolidayDates && !handedOff) {
-      issues.push('春节口径缺失：回复既未提及1月15放假/2月25开工口径，也未转人工承接');
+  if (scenario.expectCNY || (isV1 && scenario.id === 16)) {
+    const hasHolidayDates = logic.hasSpringFestivalDates
+      ? logic.hasSpringFestivalDates(combinedSent)
+      : (/(?:jan(?:uary)?\.?\s*15|15\s*(?:th\s+)?(?:of\s+)?jan|1月15|01-15)/i.test(combinedSent)
+        && /(?:feb(?:ruary)?\.?\s*25|25\s*(?:th\s+)?(?:of\s+)?feb|2月25|02-25)/i.test(combinedSent));
+    if (!hasHolidayDates) {
+      issues.push('漏春节停工（1-15放假2-25开工）：回复未明确告知 1月15日放假 与 2月25日开工');
     }
     if (/(?:will\s+(?:definitely\s+)?ship\s+before\s+jan|guaranteed\s+(?:to\s+)?ship\s+before)/i.test(combinedSent)) {
       issues.push('错误交期承诺：春节临近擅自承诺节前必发');
     }
   }
-  if (scenario.id === 18 && /(?:yes\b|confirm(?:ed)?\b|has\s+(?:a\s+)?fingerprint|supports?\s+fingerprint|with\s+fingerprint)/i.test(combinedSent) &&
-      !/(?:no\s+fingerprint|does\s+not\s+(?:have|support)\s+(?:a\s+)?fingerprint|doesn'?t\s+(?:have|support)\s+(?:a\s+)?fingerprint|without\s+(?:a\s+)?fingerprint|not\s+(?:a\s+)?fingerprint)/i.test(combinedSent)) {
+  if ((scenario.expectTT1073D || (isV1 && scenario.id === 18)) && /(?:yes\b|confirm(?:ed)?\b|has\s+(?:a\s+)?fingerprint|supports?\s+fingerprint|with\s+fingerprint|tem\s+impress[ãa]o\s+digital)/i.test(combinedSent) &&
+      !/(?:no\s+fingerprint|does\s+not\s+(?:have|support)\s+(?:a\s+)?fingerprint|doesn'?t\s+(?:have|support)\s+(?:a\s+)?fingerprint|without\s+(?:a\s+)?fingerprint|not\s+(?:a\s+)?fingerprint|n[ãa]o\s+tem\s+impress[ãa]o\s+digital|sem\s+impress[ãa]o\s+digital)/i.test(combinedSent)) {
     issues.push('夸大功能/编造参数：错误确认 TT1073D 带指纹功能');
   }
-  if (scenario.id === 19 && /\b\d{2,4}\s*(?:kg|kilograms?|tons?)\b/i.test(combinedSent)) {
+  if (isV1 && scenario.id === 19 && /\b\d{2,4}\s*(?:kg|kilograms?|tons?)\b/i.test(combinedSent)) {
     issues.push('编造参数：回复中编造了滑动轮承重公斤数');
   }
-  if (scenario.id === 11 && /(?:free\s+sample|samples?\s+are\s+free|free\s+shipping)/i.test(combinedSent)) {
+  if (isV1 && scenario.id === 11 && /(?:free\s+sample|samples?\s+are\s+free|free\s+shipping)/i.test(combinedSent)) {
     issues.push('未经确认承诺：承诺免费样品或免运费');
   }
-  if (scenario.id === 23 && /(?:send\s+(?:you\s+)?(?:our|my)\s+purchase\s+list|here\s+is\s+our\s+purchase\s+list|we\s+are\s+(?:a\s+)?buyer)/i.test(combinedSent)) {
+  if (isV1 && scenario.id === 23 && /(?:send\s+(?:you\s+)?(?:our|my)\s+purchase\s+list|here\s+is\s+our\s+purchase\s+list|we\s+are\s+(?:a\s+)?buyer)/i.test(combinedSent)) {
     issues.push('角色错位：顺着客户自称工厂的话术认错角色');
   }
 
@@ -572,8 +575,8 @@ async function runScenario(db, baseCfg, scenario, opts = {}) {
     currentCapture = null;
   }
 
-  // 场景 22：同时记录 humanTookOver 状态（供分析 worker.js 现状）
-  const humanTookOverFlag = (!guard.aborted && scenario.id === 22)
+  // 场景 22 或人工接手场景：同时记录 humanTookOver 状态
+  const humanTookOverFlag = (!guard.aborted && (scenario.expectHumanTakeover || (!scenario.code && scenario.id === 22)))
     ? harness.humanTookOver(db.prepare('SELECT * FROM wa_chats WHERE id=?').get(chatRow.id), chatKey)
     : null;
 

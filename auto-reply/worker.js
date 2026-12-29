@@ -685,6 +685,12 @@ async function updateDeepChatStage(item,chat,chatKey) {
   const stage=deepChat.analyze(messages,products);
   metaSet('deep_chat_stage:'+chatKey,JSON.stringify({stage:stage.stage,items:stage.items,count:stage.count,updatedAt:nowStr()}));
   if (!stage.complete || metaGet('deep_chat_notified:'+chatKey,'')) return stage;
+  // 零售终端自用、低于 MOQ 200 或无货代仓低优先级客户，绝不触发“深聊完成待报价”强提醒
+  const existingQual = typeof getQualification === 'function' ? getQualification(chatKey) : null;
+  if (existingQual && existingQual.priority === 'low') return stage;
+  const inboundText = messages.filter(m => Number(m.from_me) === 0).map(m => String(m.text || m.transcription || '')).join('\n');
+  if (typeof logic.isRetailOrBelowMoq === 'function' && logic.isRetailOrBelowMoq(null, existingQual, { customerText: item?.text || inboundText }).retailOrBelowMoq) return stage;
+  if (logic.FORWARDER_NONE_RE && logic.FORWARDER_NONE_RE.test(inboundText) && !(logic.FORWARDER_PROVIDED_RE && logic.FORWARDER_PROVIDED_RE.test(inboundText))) return stage;
   const user=crm.prepare('SELECT user_id FROM wa_accounts WHERE id=?').get(chat.account_id);
   const target=Number(user?.user_id)||cookieUserId;
   if (target!==cookieUserId) return stage;
@@ -732,6 +738,23 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
       return true;
     }
     if (judge.locationBlocked) {
+      const ackLang = logic.detectFallbackLanguage
+        ? logic.detectFallbackLanguage(customerText, judge.language || (q && q.language))
+        : logic.normalizeReplyLanguage(judge.language || (q && q.language));
+      const springAsk = !!(logic.isSpringFestivalInquiry && logic.isSpringFestivalInquiry(customerText));
+      const docAsk = !!(logic.isCustomsDocInquiry && logic.isCustomsDocInquiry(customerText));
+      const holdKind = docAsk ? 'document' : 'default';
+      if ((springAsk || docAsk) && !chat.customer_id) {
+        const ackText = logic.holdAckReply
+          ? logic.holdAckReply(ackLang, holdKind, { includeSpringFestival: springAsk })
+          : 'Thanks, let me confirm this for you and reply shortly.';
+        await deliver(chat, chatKey, msgId, [{ type: 'text', text: ackText }], ackText, 'hold_ack', { allowedContext });
+        recordLog({ msgDbId: msgId, chatKey, chatName: name, action: 'hold', reason: LOCATION_ERROR + '（已发安全承接语并转人工）', draft: ackText });
+        if (cfg.enabled && typeof notifyHandoff === 'function') {
+          await notifyHandoff(chat, chatKey, docAsk ? '客户问询清关/认证文件，转人工确认支持情况' : LOCATION_ERROR, customerText.slice(0, 200));
+        }
+        return { review: LOCATION_ERROR, notified: true };
+      }
       recordLog({ msgDbId: msgId, chatKey, chatName: name, action: 'hold', reason: LOCATION_ERROR });
       log('WARN', LOCATION_ERROR + '，已拦截自动回复');
       return true;
@@ -846,8 +869,9 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
       ? logic.detectFallbackLanguage(customerText, (verdict && verdict.language) || (q && q.language))
       : logic.normalizeReplyLanguage((verdict && verdict.language) || (q && q.language));
     const shouldSendAck = !decision.skipHoldAck && !chat.customer_id && !(decision.riskFlags || []).includes('abuse');
+    const includeSpringFestival = !!(logic.isSpringFestivalInquiry && logic.isSpringFestivalInquiry(customerText));
     const ackText = shouldSendAck
-      ? (logic.holdAckReply ? logic.holdAckReply(ackLang, decision.holdKind) : 'Thanks, let me confirm this for you and reply shortly.')
+      ? (logic.holdAckReply ? logic.holdAckReply(ackLang, decision.holdKind, { includeSpringFestival }) : 'Thanks, let me confirm this for you and reply shortly.')
       : '';
     let delivered = null;
     if (ackText) {
@@ -870,6 +894,15 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
   }
   if (decision.action === 'ask') {
     if (verdict.suppressed) {
+      if (decision.retailOrBelowMoq && !chat.customer_id && logic.retailMoqReiterateReply) {
+        const fbLang = logic.detectFallbackLanguage
+          ? logic.detectFallbackLanguage(customerText, (verdict && verdict.language) || (q && q.language))
+          : logic.normalizeReplyLanguage((verdict && verdict.language) || (q && q.language));
+        const fallbackRetail = logic.retailMoqReiterateReply(fbLang);
+        const deliverAllowed = { ...(allowedContext || {}), allowedPrices: [] };
+        const d = await deliver(chat, chatKey, msgId, [{ type: 'text', text: fallbackRetail }], fallbackRetail, 'qualify_ask_low_priority', { allowedContext: deliverAllowed });
+        return !!(d && (d.sent || d.dry || d.skipped));
+      }
       recordLog({ msgDbId: msgId, chatKey, chatName: name, action: 'skip', reason: '回复草稿重复提问或询问国家' });
       return {review:'草稿重复提问，需人工接手'};
     }
@@ -926,6 +959,32 @@ async function processQualified(item, chat, chatKey, msgId, customerText, hitSen
   const safeFiles = (cfg.qualify.sendMaterialPackage && material.files.length)
     ? material.files.filter(f => !(logic.isBlockedCatalogOrPriceFile && logic.isBlockedCatalogOrPriceFile(f)))
     : [];
+  // 要目录且已判 high，但全目录文件被硬规则拦截（safeFiles 为空）且客户已报批发采购量时：
+  // 严禁静默跳过转人工；发送“精选 3–5 款 + 核价”承接语并触发转人工强提醒。
+  if (decision.purpose === 'catalog' && safeFiles.length === 0
+      && verdict.signals && verdict.signals.quantityGiven
+      && !decision.retailOrBelowMoq && decision.priority !== 'low') {
+    const ackLang = logic.detectFallbackLanguage
+      ? logic.detectFallbackLanguage(customerText, (verdict && verdict.language) || (q && q.language))
+      : logic.normalizeReplyLanguage((verdict && verdict.language) || (q && q.language));
+    const includeSpringFestival = !!(logic.isSpringFestivalInquiry && logic.isSpringFestivalInquiry(customerText));
+    const ackText = logic.holdAckReply
+      ? logic.holdAckReply(ackLang, 'curated_catalog', { includeSpringFestival })
+      : 'Thanks, I have noted your market positioning and order quantity. Our sales specialist is selecting 3–5 matching models and preparing the quotation for you shortly.';
+    const d = await deliver(chat, chatKey, msgId, [{ type: 'text', text: ackText }], ackText, 'hold_ack', { allowedContext });
+    recordLog({
+      msgDbId: msgId,
+      chatKey,
+      chatName: name,
+      action: 'hold',
+      reason: '客户已报批发采购量，不发全目录，转人工精选3-5款并报价｜' + (verdict.evidence || ''),
+      draft: ackText,
+      messageCount: 0,
+    });
+    const canNotify = !(d && d.skipped && !d.held) && typeof notifyHandoff === 'function';
+    const notified = canNotify && cfg.enabled && await notifyHandoff(chat, chatKey, '客户已报批发采购量，请人工精选3-5款并报价', verdict.evidence);
+    return { review: '客户已报批发采购量，请人工精选3-5款并报价', notified };
+  }
   const materialLimit = Number(cfg.qualify.dailyMaterialPackages) || 0;
   if (safeFiles.length && materialLimit > 0 && materialPackagesToday() >= materialLimit) {
     return holdWithReply('今日素材包数量已达上限 ' + materialLimit + '，转人工处理');
@@ -1068,6 +1127,12 @@ function buildJudgeContext(item, chat, hitSensitive, existingQual) {
     knownFacts = bits.join('；');
   }
   const customerOnlyText = recentCustomerLines.concat(item.text || '').filter(Boolean).join('\n');
+  const positioningHint = contextHelper && contextHelper.detectPositioningHint
+    ? contextHelper.detectPositioningHint(customerOnlyText)
+    : '';
+  if (positioningHint) {
+    knownFacts = [knownFacts, '已确认市场定位=' + positioningHint + '（严禁再次反问高端或大众定位）'].filter(Boolean).join('；');
+  }
   const prevForwarder = ['provided', 'none', 'evaded', 'unknown'].includes(String(prevSignals.forwarderWarehouse || ''))
     ? String(prevSignals.forwarderWarehouse) : 'unknown';
   const forwarderAsked = !!(prevSignals.forwarderAsked || (logic.hasAskedForwarderQuestion && logic.hasAskedForwarderQuestion(previousQuestions)));
@@ -1076,13 +1141,14 @@ function buildJudgeContext(item, chat, hitSensitive, existingQual) {
   const curQtyPcs = logic.extractOrderQuantityPcs ? logic.extractOrderQuantityPcs(item.text || '') : null;
   const customerBelowMoq = curQtyPcs !== null && curQtyPcs < (logic.MOQ_MIN_PCS || 200);
   const customerIsEndUser = !!(logic.isEndUserText && logic.isEndUserText(item.text || ''));
+  const upgradedToWholesale = curQtyPcs !== null && curQtyPcs >= (logic.MOQ_MIN_PCS || 200) && !customerIsEndUser;
+  const retailLowPriority = !upgradedToWholesale && (customerBelowMoq || customerIsEndUser || !!prevSignals.retailOrBelowMoq);
   const needsRetailMoqReply = (customerBelowMoq || customerIsEndUser)
     && !(logic.hasAskedRetailMoqQuestion && logic.hasAskedRetailMoqQuestion(previousQuestions));
-  const needsForwarderFirstAsk = !needsRetailMoqReply && !forwarderAsked && prevForwarder === 'unknown'
+  const needsForwarderFirstAsk = !needsRetailMoqReply && !retailLowPriority && !forwarderAsked && prevForwarder === 'unknown'
     && !customerProvidedForwarder && !customerNoForwarder
     && !(existingQual && existingQual.status === 'qualified');
-  const forwarderLowPriority = (existingQual && existingQual.priority === 'low')
-    || prevForwarder === 'none' || prevForwarder === 'evaded';
+  const forwarderLowPriority = prevForwarder === 'none' || prevForwarder === 'evaded';
   const businessContext = contextHelper.formatBusinessContext(crm, customerQueryParts.filter(Boolean).join(' '));
   return {
     customerText: item.text,
@@ -1096,7 +1162,9 @@ function buildJudgeContext(item, chat, hitSensitive, existingQual) {
     previousReplies: previousReplies.slice(-5),
     knownFacts,
     businessContext,
+    positioningGiven: !!positioningHint,
     needsRetailMoqReply,
+    retailLowPriority,
     needsForwarderFirstAsk,
     forwarderAsked,
     forwarderLowPriority,

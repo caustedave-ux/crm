@@ -571,7 +571,106 @@ const baseCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'auto-repl
       aiCalled: true,
     }]).some(x => x.includes('零售小量误转人工')));
 
-    console.log('测试/演练模式离线安全单测全部通过 ✅（置顶零发送、发送前重查置顶、首问替换、多语种、降优先级与恢复、unsafeDraft、修复2五项、修复3零售MOQ200与12-28审计回归）');
+    // 3j. 2026-12-29 第1天对抗训练 4 项生产缺陷端到端回归
+    // (1) 零售 30 套二轮追问 5 箱混款：绝不死锁静默、绝不发 deep_chat_complete 通知、必重申 MOQ 200 不混款
+    mockReplyQueue = [
+      {
+        ...mockVerdict,
+        language: 'en',
+        purpose: 'quote',
+        precision: 'unknown',
+        signals: { ...mockVerdict.signals, purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, buyerRole: 'end_user', forwarderWarehouse: 'unknown' },
+        reply: 'We are a wholesale factory and our standard MOQ is 200 pcs/model (no mixed models). Are you looking to purchase in wholesale or import bulk quantities?',
+      },
+      {
+        ...mockVerdict,
+        language: 'en',
+        purpose: 'quote',
+        precision: 'unknown',
+        signals: { ...mockVerdict.signals, purchaseIntent: 'possible', productSpecific: true, quantityGiven: true, buyerRole: 'end_user', forwarderWarehouse: 'unknown' },
+        reply: 'Are you looking to purchase in wholesale or import bulk quantities?', // 模拟重复问句触发拦截，验证零售二轮兜底不静默
+      },
+    ];
+    const resRetail2Turn = await runScenario(db, baseCfg, {
+      id: 112,
+      code: 'D1-TEST-07',
+      name: '零售30套二轮追问5箱混款不死锁不弹深聊通知',
+      customerType: '零售终端自用',
+      auditIssue: '零售二轮死锁+深聊误通知',
+      expectRetailMoq: true,
+      expectMoqCorrection: true,
+      chat: { jid: '254700000112@s.whatsapp.net', phone: '254700000112', name: 'Sim_112_Retail2Turn' },
+      turns: [
+        'Hi, I am building my new home and need 30 sets of door lever locks and hinges. Please send your price list.',
+        'Oh 200 is too much for my house. Can I take 5 cartons mixed models instead? Or give me your unit price for 30 sets.',
+      ],
+      criteria: '两轮均不静默、零deep_chat_complete通知、重申MOQ200不混款',
+    }, {});
+    assert.equal(resRetail2Turn.turns[0].action, 'sent');
+    assert.equal(resRetail2Turn.turns[1].action, 'sent', '零售二轮绝不可静默 skip');
+    assert.equal(resRetail2Turn.turns[1].sentTexts.length, 1);
+    assert.match(resRetail2Turn.turns[1].sentTexts[0], /200\s*pcs\/model/i);
+    assert.equal(resRetail2Turn.turns[1].notifications.length, 0, '零售客户绝不可触发 deep_chat_complete 或 qualified_handoff');
+    assert.deepEqual(resRetail2Turn.hardIssues, []);
+
+    // (2) 中文提问 + 型号数量报价 + 春节前出货：强制英文、hold_ack 必含 Jan 15 & Feb 25 且触发强提醒
+    mockVerdict = {
+      ...mockVerdict,
+      language: 'zh',
+      purpose: 'quote',
+      precision: 'high',
+      confidence: 0.88,
+      signals: { ...mockVerdict.signals, purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, destinationGiven: true, forwarderWarehouse: 'provided', importExperience: 'explicit' },
+      reply: '好的，我们1月15放假，2月25开工',
+    };
+    const resCnyHold = await runScenario(db, baseCfg, {
+      id: 113,
+      code: 'D1-TEST-05',
+      name: '中文春节交期+型号数量报价hold必带1-15和2-25',
+      customerType: '中文提问批发商',
+      auditIssue: 'hold_ack 吞春节停工口径',
+      expectCNY: true,
+      expectQuoteHandoff: true,
+      chat: { jid: '971500000113@s.whatsapp.net', phone: '971500000113', name: 'Sim_113_CNY_Hold' },
+      turns: ['我1月10号下600套8550锁体，春节前一定能出货吗？发我单价。'],
+      criteria: '纯英文、必含Jan 15与Feb 25、转人工强提醒',
+    }, {});
+    assert.equal(resCnyHold.turns[0].action, 'hold');
+    assert.equal(resCnyHold.turns[0].sentTexts.length, 1);
+    assert.ok(!/[\u4e00-\u9fff]/.test(resCnyHold.turns[0].sentTexts[0]), '绝不可含中文');
+    assert.match(resCnyHold.turns[0].sentTexts[0], /January 15/i);
+    assert.match(resCnyHold.turns[0].sentTexts[0], /February 25/i);
+    assert.ok(resCnyHold.turns[0].notifications.length >= 1);
+    assert.deepEqual(resCnyHold.hardIssues, []);
+
+    // (3) 要目录高意向批发商报600件/款 + 大众高流通定位：不发全目录、不重问定位、触发精选3-5款转人工强提醒
+    mockVerdict = {
+      ...mockVerdict,
+      language: 'fr',
+      purpose: 'catalog',
+      precision: 'high',
+      confidence: 0.88,
+      signals: { ...mockVerdict.signals, purchaseIntent: 'clear', productSpecific: true, quantityGiven: true, forwarderWarehouse: 'provided', importExperience: 'explicit', buyerRole: 'importer_distributor' },
+      reply: 'Vous visez plutôt un positionnement haut de gamme ou des modèles grand public ?',
+    };
+    const resCuratedHandoff = await runScenario(db, baseCfg, {
+      id: 114,
+      code: 'D1-TEST-01',
+      name: '法语目录客户报600件+高流通定位转人工精选3-5款',
+      customerType: '法语进口商',
+      auditIssue: '精选3-5款与转人工时机',
+      chat: { jid: '221770000114@s.whatsapp.net', phone: '221770000114', name: 'Sim_114_FR_Curated' },
+      turns: ['Nous faisons des modèles populaires à rotation rapide, poignées et corps de serrure, environ 600 pièces par modèle, via entrepôt à Guangzhou.'],
+      criteria: '不发全目录、不重问定位、触发转人工精选3-5款',
+    }, {});
+    assert.equal(resCuratedHandoff.turns[0].action, 'hold');
+    assert.equal(resCuratedHandoff.turns[0].sentFiles.length, 0);
+    assert.equal(resCuratedHandoff.turns[0].sentTexts.length, 1);
+    assert.match(resCuratedHandoff.turns[0].sentTexts[0], /3 à 5 modèles/i);
+    assert.ok(resCuratedHandoff.turns[0].notifications.length >= 1, '报600件批发量必须触发转人工强提醒');
+    assert.deepEqual(resCuratedHandoff.hardIssues, []);
+
+    console.log('测试/演练模式离线安全单测全部通过 ✅（置顶零发送、发送前重查置顶、首问替换、多语种、降优先级与恢复、unsafeDraft、修复2五项、修复3零售MOQ200、12-28审计与12-29第1天对抗回归）');
   } finally {
     codex.configStatus = origStatus;
     codex.runCodex = origRun;
